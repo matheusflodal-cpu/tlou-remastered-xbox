@@ -1,0 +1,23 @@
+name: Xbox probe
+on:
+  push:
+    branches: ['xbox/uwp-bringup']
+    paths: ['xbox/**', '.github/workflows/xbox-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure UWP
+        run: cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0.22621.0
+      - name: Compile and link
+        run: cmake --build out/xbox-probe --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xbox-probe-unpackaged
+          path: out/xbox-probe/Release/tlou_uwp_probe.exe
+          if-no-files-found: error
