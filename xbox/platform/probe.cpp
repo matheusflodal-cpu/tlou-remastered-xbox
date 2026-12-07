@@ -11,8 +11,8 @@
 #include <wrl/client.h>
 #include <sstream>
 using namespace winrt;
-using namespace Windows::ApplicationModel::Core;
-using namespace Windows::UI::Core;
+using namespace winrt::Windows::ApplicationModel::Core;
+using namespace winrt::Windows::UI::Core;
 struct ProbeView : implements<ProbeView, IFrameworkView> {
     bool closed = false;
     CoreWindow window{nullptr};
@@ -28,7 +28,7 @@ struct ProbeView : implements<ProbeView, IFrameworkView> {
         std::wostringstream report;
         report << L"TLOU Xbox diagnostic host (no game loaded)\n";
         try {
-            report << L"Memory limit MiB: " << (Windows::System::MemoryManager::AppMemoryUsageLimit() >> 20) << L"\n";
+            report << L"Memory limit MiB: " << (winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() >> 20) << L"\n";
             Microsoft::WRL::ComPtr<ID3D12Device> device;
             HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf()));
             report << L"D3D12CreateDevice: 0x" << std::hex << static_cast<unsigned>(hr) << L"\n";
@@ -39,11 +39,11 @@ struct ProbeView : implements<ProbeView, IFrameworkView> {
         OutputDebugStringW(text.c_str());
         try {
             // Synchronous wait on an MTA worker, not the UI thread.
-            auto worker = Windows::System::Threading::ThreadPool::RunAsync([text](auto const&) {
+            auto worker = winrt::Windows::System::Threading::ThreadPool::RunAsync([text](auto const&) {
                 try {
-                    auto folder = Windows::Storage::ApplicationData::Current().LocalFolder();
-                    auto file = folder.CreateFileAsync(L"probe.log", Windows::Storage::CreationCollisionOption::ReplaceExisting).get();
-                    Windows::Storage::FileIO::WriteTextAsync(file, hstring{text}).get();
+                    auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+                    auto file = folder.CreateFileAsync(L"probe.log", winrt::Windows::Storage::CreationCollisionOption::ReplaceExisting).get();
+                    winrt::Windows::Storage::FileIO::WriteTextAsync(file, hstring{text}).get();
                 } catch (hresult_error const& e) { OutputDebugStringW(e.message().c_str()); }
             });
             (void)worker;
