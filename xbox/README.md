@@ -5,8 +5,9 @@ No game files are included. The desktop runtime remains unchanged.
 
 ## Milestone 0: compile/link probe
 
-This is a WindowsStore-targeted D3D12 link probe, not an installable UWP app.
-It has no activation host, manifest, signing, Vulkan driver, or guest loader.
+This is a WindowsStore-targeted CoreApplication diagnostic host, not an installable UWP app yet.
+It queries the app memory budget, attempts D3D12 device creation, and writes probe.log after activation. It has no manifest, signing, Vulkan driver, or guest loader.
+The Xbox probe workflow compiles and uploads an unpackaged executable; compilation is not yet verified.
 It must not be advertised as a playable build.
 
 On Windows with Visual Studio 2022 C++ UWP tooling and SDK 10.0.22621.0:
@@ -17,7 +18,7 @@ cmake --build out/xbox-probe --config Release
 
 ## Next milestones
 
-1. Package a proper CoreApplication activation host with local logs.
+1. Verify CI compilation and package the CoreApplication host with a unique test identity, manifest, assets and signing.
 2. Validate executable guest memory and System V ABI using clang-cl.
 3. Compare gow3_pc/src runtime interfaces against Cosmo/gow3_xbox; preserve TLOU-specific red-zone, memory, input and rendering fixes.
 4. Integrate Cosmo's UWP Dozen and test required Vulkan features before connecting the renderer.
