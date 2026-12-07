@@ -3,22 +3,22 @@
 Experimental branch based on ravencaio/tlou-remastered-pc (CUSA00552 update 1.11).
 No game files are included. The desktop runtime remains unchanged.
 
-## Milestone 0: compile/link probe
+## Diagnostic host
 
-This is a WindowsStore-targeted CoreApplication diagnostic host, not an installable UWP app yet.
-It queries the app memory budget, attempts D3D12 device creation, and writes probe.log after activation. It has no manifest, signing, Vulkan driver, or guest loader.
-The Xbox probe workflow compiles and uploads an unpackaged executable; compilation is not yet verified.
-It must not be advertised as a playable build.
+The CoreApplication host queries the app memory budget, attempts D3D12 device creation and writes probe.log in LocalState after activation. No guest loader or Vulkan driver yet. The unpackaged x64 executable compiled and linked on Windows CI run 47933090612 (SDK 10.0.26100.0). This is not a playable build.
 
-On Windows with Visual Studio 2022 C++ UWP tooling and SDK 10.0.22621.0:
+On Windows with Visual Studio 2022 C++ UWP tooling and a Windows 10 SDK:
 ```powershell
-cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION=10.0.22621.0
+cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0"
 cmake --build out/xbox-probe --config Release
+./xbox/scripts/package-probe.ps1 -Exe out/xbox-probe/Release/tlou_uwp_probe.exe -Out out/xbox-package
 ```
+
+Packaging uses MakeAppx and a fresh self-signed test certificate; the public certificate is exported with the APPX, never the private key. SignTool verifies with temporary trust in the build user's certificate store, then removes that trust. The package identity is separate from the game and the VCLibs dependency is bundled if present. Packaging is not yet validated by CI. This is only a diagnostic package, not a release. A new build uses a new signing certificate; in-place upgrades are not guaranteed. Use a trusted test device and only a certificate from a verified build. No console installation or activation has been verified.
 
 ## Next milestones
 
-1. Verify CI compilation and package the CoreApplication host with a unique test identity, manifest, assets and signing.
+1. Validate packaging and, when a console is available, check activation and LocalState/probe.log in Dev Mode with App type Game.
 2. Validate executable guest memory and System V ABI using clang-cl.
 3. Compare gow3_pc/src runtime interfaces against Cosmo/gow3_xbox; preserve TLOU-specific red-zone, memory, input and rendering fixes.
 4. Integrate Cosmo's UWP Dozen and test required Vulkan features before connecting the renderer.

@@ -1,0 +1,65 @@
+#requires -Version 7.2
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [Parameter(Mandatory)][string]$Out
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$exePath = (Resolve-Path -LiteralPath $Exe).Path
+$outDir = [IO.Path]::GetFullPath($Out)
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$stage = Join-Path ([IO.Path]::GetTempPath()) ('tlou-probe-' + [guid]::NewGuid().ToString('N'))
+$cert = $null
+$trusted = $false
+try {
+    New-Item -ItemType Directory -Path (Join-Path $stage 'Assets') -Force | Out-Null
+    Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage 'tlou_uwp_probe.exe')
+    Copy-Item -LiteralPath (Join-Path $root 'AppxManifest.xml') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path (Split-Path $root -Parent) 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
+    Add-Type -AssemblyName System.Drawing
+    foreach ($size in @(44,50,150)) {
+        $name = switch ($size) { 44 {'Square44x44Logo.png'} 50 {'StoreLogo.png'} 150 {'Square150x150Logo.png'} }
+        $bitmap = [Drawing.Bitmap]::new($size,$size)
+        $g = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $g.Clear([Drawing.Color]::FromArgb(24,24,24))
+            $g.FillRectangle([Drawing.Brushes]::White,[int]($size*0.2),[int]($size*0.2),[int]($size*0.6),[int]($size*0.13))
+            $g.FillRectangle([Drawing.Brushes]::White,[int]($size*0.43),[int]($size*0.2),[int]($size*0.14),[int]($size*0.6))
+            $bitmap.Save((Join-Path $stage "Assets\$name"),[Drawing.Imaging.ImageFormat]::Png)
+        } finally { $g.Dispose(); $bitmap.Dispose() }
+    }
+    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    $sdk = Get-ChildItem -LiteralPath $kits -Directory |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\signtool.exe')) } |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+    if (!$sdk) { throw 'Windows SDK x64 packaging tools not found' }
+    $makeappx = Join-Path $sdk.FullName 'x64\makeappx.exe'
+    $signtool = Join-Path $sdk.FullName 'x64\signtool.exe'
+    $package = Join-Path $outDir 'TLOU-Xbox-Probe-x64.appx'
+    $cer = Join-Path $outDir 'TLOU-Xbox-Probe.cer'
+    & $makeappx pack /d $stage /p $package /o
+    if ($LASTEXITCODE) { throw 'MakeAppx failed' }
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=TLOU Xbox Probe' -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(90)
+    Export-Certificate -Cert $cert -FilePath $cer -Force | Out-Null
+    & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $package
+    if ($LASTEXITCODE) { throw 'SignTool sign failed' }
+    # Trust only this ephemeral certificate in the CI user's root store for verification.
+    Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+    $trusted = $true
+    & $signtool verify /pa /v $package
+    if ($LASTEXITCODE) { throw 'SignTool verify failed' }
+    $vclibs = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\Appx\Retail\x64\Microsoft.VCLibs.x64.14.00.appx'
+    if (Test-Path -LiteralPath $vclibs) {
+        Copy-Item -LiteralPath $vclibs -Destination $outDir
+    } else {
+        Write-Warning 'VCLibs framework not found; a compatible x64 retail dependency may need to be provided separately.'
+    }
+    Get-ChildItem -LiteralPath $outDir -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+} finally {
+    if ($cert) {
+        if ($trusted) { Remove-Item -LiteralPath ("Cert:\CurrentUser\Root\" + $cert.Thumbprint) -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}

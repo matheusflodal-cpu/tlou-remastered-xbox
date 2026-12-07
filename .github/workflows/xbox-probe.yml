@@ -21,3 +21,10 @@ jobs:
           name: xbox-probe-unpackaged
           path: out/xbox-probe/Release/tlou_uwp_probe.exe
           if-no-files-found: error
+      - name: Package and verify diagnostic APPX
+        run: ./xbox/scripts/package-probe.ps1 -Exe out/xbox-probe/Release/tlou_uwp_probe.exe -Out out/xbox-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xbox-probe-appx
+          path: out/xbox-package/*
+          if-no-files-found: error
