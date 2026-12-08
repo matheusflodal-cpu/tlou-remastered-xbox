@@ -18,7 +18,11 @@ class WindowSDL;
 
 namespace Vulkan {
 
+#ifdef TLOU_UWP
+constexpr u32 TargetVulkanApiVersion = VK_API_VERSION_1_2;
+#else
 constexpr u32 TargetVulkanApiVersion = VK_API_VERSION_1_3;
+#endif
 
 vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& emu_window);
 
@@ -32,6 +36,7 @@ concept VulkanHandleType = vk::isVulkanHandleType<T>::value;
 
 template <VulkanHandleType HandleType>
 void SetObjectName(vk::Device device, const HandleType& handle, std::string_view debug_name) {
+    if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkSetDebugUtilsObjectNameEXT) return;
     const vk::DebugUtilsObjectNameInfoEXT name_info = {
         .objectType = HandleType::objectType,
         .objectHandle = reinterpret_cast<u64>(static_cast<typename HandleType::NativeType>(handle)),
