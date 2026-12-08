@@ -1,0 +1,92 @@
+name: Xbox original shader compiler
+on:
+  push:
+    branches: ['xbox/uwp-bringup']
+    paths:
+      - 'xbox/renderer-compiler/**'
+      - 'gow3_pc/gpu/shadps4/shader_recompiler/**'
+      - 'gow3_pc/gpu/shadps4/video_core/amdgpu/**'
+      - '.github/workflows/xbox-compiler.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile-original:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: fmtlib/fmt
+          ref: 11ddbcb7898d2d3445d431a54814367b21dee6ad
+          path: out/renderer-fmt
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Neargye/magic_enum
+          ref: e046b69a3736d314fad813e159b1c192eaef92cd
+          path: out/renderer-magic-enum
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: herumi/xbyak
+          ref: cd6bad3cad2e07a3e277c23d2b1f065320024717
+          path: out/renderer-xbyak
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zyantific/zydis
+          ref: 120e0e705f8e3b507dc49377ac2879979f0d545c
+          path: out/renderer-zydis
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zyantific/zycore-c
+          ref: 38d4f0285e6157ee840ea82a9b90aba71c8a705d
+          path: out/renderer-zycore
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Cyan4973/xxHash
+          ref: e573d4d2aaeaba0f3e5a0a9a54144a1f2b4b56e7
+          path: out/renderer-xxhash
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 29f979ee5aa58b7b005f805ea8df7a855c39ff37
+          path: out/vulkan-headers
+          persist-credentials: false
+      - name: Fetch Boost and robin-map headers
+        timeout-minutes: 6
+        run: python xbox/scripts/fetch-renderer-boost.py
+      - name: Configure original compiler
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where clang-cl || exit /b 1
+          cmake -S xbox/renderer-compiler -B out/xbox-compiler -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl || exit /b 1
+      - name: Compile all original translation units
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake --build out/xbox-compiler --target tlou_shader_compiler --parallel 3 -- -k 0 > out/compiler-build.log 2>&1
+          set RESULT=%ERRORLEVEL%
+          type out\compiler-build.log
+          exit /b %RESULT%
+      - name: Upload compiler build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-compiler-build-log
+          path: |
+            out/compiler-build.log
+            out/xbox-compiler/compile_commands.json
+          if-no-files-found: warn
+      - name: Upload original static archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-shader-compiler-lib
+          path: out/xbox-compiler/tlou_shader_compiler.lib
+          if-no-files-found: error
