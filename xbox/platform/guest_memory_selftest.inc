@@ -1,43 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Real TLOU memory APIs, small synthetic data only. Called once on the
  * diagnostic worker; no asynchronous pager and no game fault handler yet. */
-/* The app-family SDK does not declare the process-wide vectored handler
- * registration APIs. For this diagnostic, scoped x64 SEH tests the same
- * page recovery logic without importing those APIs or relaxing SDK guards.
- * Unrelated exceptions continue through the normal exception machinery. */
-static LONG smoke_memory_filter(PEXCEPTION_POINTERS exception,uintptr_t start,
-                                uint64_t size,unsigned *faults) {
-    EXCEPTION_RECORD *record=exception->ExceptionRecord;
-    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
-       record->NumberParameters<2 || *faults>=1)
-        return EXCEPTION_CONTINUE_SEARCH;
-    uintptr_t at=(uintptr_t)record->ExceptionInformation[1];
-    ULONG_PTR access=record->ExceptionInformation[0];
-    if(at<start || at-start>=size || (access!=0 && access!=1))
-        return EXCEPTION_CONTINUE_SEARCH;
-    if(!runtime_memory_handle_commit_fault(at,(int)access))
-        return EXCEPTION_CONTINUE_SEARCH;
-    ++*faults;
-    return EXCEPTION_CONTINUE_EXECUTION;
-}
-static int smoke_fault_store(void *base,uint32_t value) {
-    unsigned faults=0;
-    __try {
-        *(volatile uint32_t *)base=value;
-    } __except(smoke_memory_filter(GetExceptionInformation(),(uintptr_t)base,PAGE,&faults)) {
-        return 0;
-    }
-    return faults==1;
-}
-static int smoke_fault_load(void *base,uint32_t *value) {
-    unsigned faults=0;
-    __try {
-        *value=*(volatile uint32_t *)base;
-    } __except(smoke_memory_filter(GetExceptionInformation(),(uintptr_t)base,PAGE,&faults)) {
-        return 0;
-    }
-    return faults==1;
-}
+/* The scoped fault bridge is built with MSVC, not clang-cl. */
+extern int smoke_fault_store(void*,uint32_t);
+extern int smoke_fault_load(void*,uint32_t*);
 
 int tlou_memory_selftest(void (*log)(const char*)) {
     const uint32_t a=UINT32_C(0x13579bdf),b=UINT32_C(0x2468ace0);
