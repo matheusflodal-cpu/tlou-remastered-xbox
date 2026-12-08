@@ -111,8 +111,10 @@ extern "C" int tlou_full_compiler_fragment(uint32_t* out,size_t capacity,size_t*
     catch(...) { return 5; }
 }
 
-extern "C" int tlou_full_compiler_srt(void (*log)(const char*)) noexcept {
-    if(!log) return 1;
+extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* count,
+    uint32_t* flat_a,uint32_t* flat_b,void (*log)(const char*)) noexcept {
+    if(!code||!count||!flat_a||!flat_b||!log) return 1;
+    *count=0;
     try {
         // Hand-authored GCN: load s2 from [s0:s1 + 4], use it as red
         // in MRT0. The original pass must generate a real SRT walker.
@@ -166,8 +168,21 @@ extern "C" int tlou_full_compiler_srt(void (*log)(const char*)) noexcept {
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
         if(binary.size()<5||binary[0]!=0x07230203u||bindings.buffer!=1||
            bindings.unified!=1||info.buffers.size()!=1||
-           info.buffers[0].buffer_type!=Shader::BufferType::Flatbuf) return 6;
+           info.buffers[0].buffer_type!=Shader::BufferType::Flatbuf||
+           bindings.user_data||binary.size()>capacity||Shader::FlatbufUniform()) return 6;
         char msg[120];std::snprintf(msg,sizeof(msg),"Original resource-backed SPIR-V generation: PASS (%zu words; 1 flat buffer)",binary.size());log(msg);
+        // Two actual walker snapshots for the same translated shader. Do not
+        // synthesize or patch the SPIR-V or its flattened constant offset.
+        table[1]=0x3f800000u;
+        info.RefreshFlatBuf();
+        if(info.flattened_ud_buf[16]!=table[1]) return 9;
+        std::memcpy(flat_a,info.flattened_ud_buf.data(),17*sizeof(u32));
+        table[1]=0;
+        info.RefreshFlatBuf();
+        if(info.flattened_ud_buf[16]!=0) return 10;
+        std::memcpy(flat_b,info.flattened_ud_buf.data(),17*sizeof(u32));
+        std::memcpy(code,binary.data(),binary.size()*sizeof(u32));
+        *count=binary.size();
         return 0;
     } catch(const std::exception& e) {log(e.what());return 7;}
     catch(...) {return 8;}
