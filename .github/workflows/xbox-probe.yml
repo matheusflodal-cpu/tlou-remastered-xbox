@@ -38,6 +38,9 @@ jobs:
           ref: e046b69a3736d314fad813e159b1c192eaef92cd
           path: out/renderer-magic-enum
           persist-credentials: false
+      - name: Fetch pinned Boost renderer headers
+        timeout-minutes: 6
+        run: python xbox/scripts/fetch-renderer-boost.py
       - name: Compile synthetic Vulkan shaders
         timeout-minutes: 5
         run: ./xbox/scripts/compile-probe-shaders.ps1 -Out out/probe-shaders
@@ -47,7 +50,7 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           where clang-cl || exit /b 1
           clang-cl --version || exit /b 1
-          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" "-DTLOU_VULKAN_HEADERS=%CD%/out/vulkan-headers" "-DTLOU_PROBE_SHADERS=%CD%/out/probe-shaders" "-DTLOU_RENDERER_FMT=%CD%/out/renderer-fmt" "-DTLOU_RENDERER_MAGIC_ENUM=%CD%/out/renderer-magic-enum" || exit /b 1
+          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" "-DTLOU_VULKAN_HEADERS=%CD%/out/vulkan-headers" "-DTLOU_PROBE_SHADERS=%CD%/out/probe-shaders" "-DTLOU_RENDERER_FMT=%CD%/out/renderer-fmt" "-DTLOU_RENDERER_MAGIC_ENUM=%CD%/out/renderer-magic-enum" "-DTLOU_RENDERER_BOOST=%CD%/out/renderer-boost" || exit /b 1
       - name: Compile and link
         shell: cmd
         run: |
