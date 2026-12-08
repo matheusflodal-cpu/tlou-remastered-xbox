@@ -2,6 +2,13 @@
 // Direct packaged ICD loading follows Cosmo/gow3_xbox's UWP present_bridge.cpp.
 // No desktop Vulkan loader, registry ICD discovery, or software fallback.
 #include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <memory>
+#include <cstring>
+#include <utility>
+#define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <vector>
@@ -9,12 +16,110 @@
 #include <cstdio>
 
 
+
+// The single-frame interop path mirrors Cosmo's UWP present_bridge.cpp:
+// match adapter LUID, export a D3D12 resource, release Vulkan ownership,
+// copy on a native direct queue, then present through CoreWindow.
+using Microsoft::WRL::ComPtr;
+struct NativeDisplay {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<IDXGISwapChain3> swapchain;
+    ComPtr<ID3D12Resource> source,dest;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    HANDLE event=nullptr;
+    ~NativeDisplay() { if(event) CloseHandle(event); }
+};
+static NativeDisplay *retained_display=nullptr;
+static int present_shared(VkPhysicalDevice physical,VkDevice device,VkDeviceMemory memory,
+        PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
+        IUnknown *window,void (*log)(const char*),bool& pending) {
+    if(!window || retained_display) return 50;
+    auto props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get(instance,"vkGetPhysicalDeviceProperties2"));
+    auto export_handle=reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR>(proc(device,"vkGetMemoryWin32HandleKHR"));
+    if(!props||!export_handle) return 51;
+    VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p.pNext=&ids;
+    props(physical,&p);
+    if(!ids.deviceLUIDValid) return 52;
+    LUID luid{}; static_assert(sizeof(luid)==VK_LUID_SIZE);
+    std::memcpy(&luid,ids.deviceLUID,sizeof(luid));
+    auto state=std::make_unique<NativeDisplay>();
+    auto check=[&](HRESULT hr,const char* action) {
+        if(SUCCEEDED(hr)) return true;
+        char msg[192]; snprintf(msg,sizeof(msg),"%s: HRESULT 0x%08lx",action,static_cast<unsigned long>(hr));
+        log(msg); return false;
+    };
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    if(!check(CreateDXGIFactory2(0,IID_PPV_ARGS(&factory)),"DXGI factory") ||
+       !check(factory->EnumAdapterByLuid(luid,IID_PPV_ARGS(&adapter)),"Dozen LUID adapter") ||
+       !check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&state->device)),"Presentation D3D12 device")) return 53;
+    log("Dozen and D3D12 adapter LUID match: PASS");
+    VkMemoryGetWin32HandleInfoKHR hi{VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
+    hi.memory=memory; hi.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT;
+    HANDLE shared=nullptr;
+    if(export_handle(device,&hi,&shared)!=VK_SUCCESS || !shared) return 54;
+    HRESULT opened=state->device->OpenSharedHandle(shared,IID_PPV_ARGS(&state->source));
+    CloseHandle(shared);
+    if(!check(opened,"D3D12 OpenSharedHandle")) return 55;
+    log("Dozen shared D3D12 resource: PASS");
+    D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if(!check(state->device->CreateCommandQueue(&qd,IID_PPV_ARGS(&state->queue)),"Native copy queue")) return 56;
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    sd.Width=1280; sd.Height=720; sd.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.SampleDesc.Count=1; sd.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount=2; sd.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.Scaling=DXGI_SCALING_STRETCH;
+    ComPtr<IDXGISwapChain1> chain;
+    log("CoreWindow swapchain: START");
+    if(!check(factory->CreateSwapChainForCoreWindow(state->queue.Get(),window,&sd,nullptr,&chain),"Create CoreWindow swapchain") ||
+       !check(chain.As(&state->swapchain),"Query CoreWindow swapchain")) return 57;
+    log("CoreWindow 720p swapchain: PASS");
+    if(!check(state->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&state->allocator)),"Copy allocator") ||
+       !check(state->device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,state->allocator.Get(),nullptr,IID_PPV_ARGS(&state->list)),"Copy command list") ||
+       !check(state->device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&state->fence)),"Copy fence") ||
+       !check(state->swapchain->GetBuffer(state->swapchain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&state->dest)),"CoreWindow backbuffer")) return 58;
+    state->event=CreateEventExW(nullptr,nullptr,0,EVENT_ALL_ACCESS);
+    if(!state->event) return 59;
+    D3D12_RESOURCE_BARRIER barriers[2]{};
+    for(auto& b:barriers) { b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+    barriers[0].Transition={state->source.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE};
+    barriers[1].Transition={state->dest.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST};
+    state->list->ResourceBarrier(2,barriers);
+    state->list->CopyResource(state->dest.Get(),state->source.Get());
+    for(auto& b:barriers) std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+    state->list->ResourceBarrier(2,barriers);
+    if(!check(state->list->Close(),"Close native copy list")) return 60;
+    // Keep the native display and all in-flight resources alive even on failure.
+    retained_display=state.release();
+    ID3D12CommandList* lists[]={retained_display->list.Get()};
+    log("D3D12 copy and CoreWindow Present: START");
+    pending=true;
+    retained_display->queue->ExecuteCommandLists(1,lists);
+    HRESULT presented=retained_display->swapchain->Present(1,0);
+    if(!check(retained_display->queue->Signal(retained_display->fence.Get(),1),"Signal native fence") ||
+       !check(retained_display->fence->SetEventOnCompletion(1,retained_display->event),"Native fence event") ||
+       WaitForSingleObject(retained_display->event,10000)!=WAIT_OBJECT_0 ||
+       retained_display->fence->GetCompletedValue()!=1) return 61;
+    pending=false;
+    if(!check(presented,"Present CoreWindow frame") || presented!=S_OK) return 62;
+    retained_display->source.Reset();
+    retained_display->dest.Reset();
+    retained_display->list.Reset();
+    retained_display->allocator.Reset();
+    log("Vulkan -> shared D3D12 image -> CoreWindow PRESENTED: PASS");
+    return 0;
+}
+
 // Validate real GPU execution without a surface or shader compiler. A 720p
 // optimal-tiled RGBA image is cleared, copied to a host-visible buffer,
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr) {
+    const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
 #define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name) return 20
@@ -56,11 +161,18 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         ii.samples=VK_SAMPLE_COUNT_1_BIT; ii.tiling=VK_IMAGE_TILING_OPTIMAL;
         ii.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE; ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        VkExternalMemoryImageCreateInfo external_info{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        external_info.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT;
+        if(external) ii.pNext=&external_info;
         if(vkCreateImage(device,&ii,nullptr,&image)!=VK_SUCCESS) return 22;
         VkMemoryRequirements ir{}; vkGetImageMemoryRequirements(device,image,&ir);
         uint32_t it=choose(ir.memoryTypeBits,0,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if(it==UINT32_MAX) return 23;
         VkMemoryAllocateInfo ia{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ia.allocationSize=ir.size; ia.memoryTypeIndex=it;
+        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO}; dedicated.image=image;
+        VkExportMemoryAllocateInfo export_info{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO}; export_info.pNext=&dedicated;
+        export_info.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT;
+        if(external) ia.pNext=&export_info;
         if(vkAllocateMemory(device,&ia,nullptr,&image_mem)!=VK_SUCCESS) return 24;
         if(vkBindImageMemory(device,image,image_mem,0)!=VK_SUCCESS) return 25;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size=bytes;
@@ -99,6 +211,12 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         host.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         host.buffer=buffer; host.offset=0; host.size=VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
+        if(external) {
+            barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; barrier.newLayout=VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask=0;
+            barrier.srcQueueFamilyIndex=family; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_EXTERNAL;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        }
         if(vkEndCommandBuffer(cmd)!=VK_SUCCESS) return 33;
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if(vkCreateFence(device,&fi,nullptr,&fence)!=VK_SUCCESS) return 34;
@@ -124,6 +242,11 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
             }
         }
         log("Dozen 1280x720 image clear and 921600-pixel readback: PASS");
+        if(external) {
+            vkUnmapMemory(device,buffer_mem); mapped=nullptr;
+            log("Dozen shared image presentation: START");
+            return present_shared(physical,device,image_mem,get,instance,proc,window,log,pending);
+        }
         return 0;
     }();
     // If the fence did not finish, retain resources/device until process exit.
@@ -140,7 +263,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     return result;
 }
 
-extern "C" int tlou_dozen_probe(void (*log)(const char*)) noexcept {
+extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexcept {
     HMODULE driver=LoadPackagedLibrary(L"vulkan_dzn.dll",0);
     if(!driver) {
         char msg[128];
@@ -213,6 +336,19 @@ extern "C" int tlou_dozen_probe(void (*log)(const char*)) noexcept {
                     qi.queueFamilyIndex=q; qi.queueCount=1; qi.pQueuePriorities=&priority;
                     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
                     di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
+                    auto enumerate_extensions=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get(instance,"vkEnumerateDeviceExtensionProperties"));
+                    bool external_supported=false;
+                    if(enumerate_extensions) {
+                        uint32_t ext_count=0;
+                        if(enumerate_extensions(physical[i],nullptr,&ext_count,nullptr)==VK_SUCCESS && ext_count<=4096) {
+                            std::vector<VkExtensionProperties> extensions(ext_count);
+                            if(enumerate_extensions(physical[i],nullptr,&ext_count,extensions.data())==VK_SUCCESS)
+                                for(uint32_t e=0;e<ext_count;++e)
+                                    if(std::strcmp(extensions[e].extensionName,VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)==0) external_supported=true;
+                        }
+                    }
+                    const char *external_name=VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+                    if(external_supported) { di.enabledExtensionCount=1; di.ppEnabledExtensionNames=&external_name; }
                     if(make_device(physical[i],&di,nullptr,&device)!=VK_SUCCESS) return 9;
                     destroy_device=reinterpret_cast<PFN_vkDestroyDevice>(device_proc(device,"vkDestroyDevice"));
                     if(!destroy_device) return 10;
@@ -221,7 +357,10 @@ extern "C" int tlou_dozen_probe(void (*log)(const char*)) noexcept {
                     VkQueue queue=VK_NULL_HANDLE; get_queue(device,q,0,&queue);
                     if(!queue) return 12;
                     log("Dozen hardware graphics queue: PASS");
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending);
+                    int clear=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending);
+                    if(clear) return clear;
+                    if(!external_supported || !window) { log("CoreWindow interop unavailable: external memory Win32 extension or window missing"); return 40; }
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window);
                 }
             }
             return 13;
