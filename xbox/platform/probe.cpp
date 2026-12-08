@@ -32,7 +32,8 @@ extern "C" int tlou_red_zone_selftest(void);
 extern "C" int tlou_guest_tls_selftest(void);
 extern "C" int tlou_runtime_thread_selftest(void);
 #ifdef TLOU_DOZEN_PROBE
-extern "C" int tlou_dozen_probe(void (*log)(const char*)) noexcept;
+extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexcept;
+static winrt::agile_ref<CoreWindow> presentation_window;
 #endif
 extern "C" int tlou_memory_selftest(void (*log)(const char*));
 extern "C" void* tlou_uwp_low_map(size_t size, int prot);
@@ -270,7 +271,8 @@ static void run_diagnostics() {
         checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 && memory_test == 0 && boot_header == 0 && boot_image == 0 && boot_linked == 0 && red_zone_test == 0 && tls_test == 0 && thread_test == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
 #ifdef TLOU_DOZEN_PROBE
         checkpoint("Optional Dozen driver diagnostic: START");
-        const int dozen=tlou_dozen_probe([](const char* text) { checkpoint(text); });
+        auto core_window=presentation_window.get();
+        const int dozen=tlou_dozen_probe(reinterpret_cast<IUnknown*>(winrt::get_abi(core_window)),[](const char* text) { checkpoint(text); });
         checkpoint(dozen==0 ? "Dozen initialization: PASS" :
             dozen==1 ? "Dozen initialization: FAILED (packaged driver absent or unloadable)" :
             "Dozen initialization: FAILED stage " + std::to_string(dozen));
@@ -298,6 +300,9 @@ struct ProbeView : implements<ProbeView, IFrameworkView> {
     void SetWindow(CoreWindow const& value) {
         checkpoint("SetWindow");
         window = value;
+#ifdef TLOU_DOZEN_PROBE
+        presentation_window=winrt::agile_ref(value);
+#endif
         window.Closed([this](auto const&, auto const&) { closed = true; });
     }
     void Load(hstring const&) { checkpoint("Load"); }
@@ -327,7 +332,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v20 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v21 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
