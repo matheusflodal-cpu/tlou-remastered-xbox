@@ -13,7 +13,9 @@
 #include <string.h>
 #include <inttypes.h>
 #include <limits.h>
+#ifndef TLOU_UWP
 #include <pthread.h>
+#endif
 #include <time.h>
 #include <errno.h>
 #ifdef _WIN32
@@ -165,7 +167,9 @@ static int host_prot(int prot) {
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
 }
-#ifdef _WIN32
+#if defined(TLOU_UWP)
+#include "guest_memory.inc"
+#elif defined(_WIN32)
 /* ---- host mappings (Windows) ----
  * [USER_MIN,USER_MAX) is covered by regions, each one placeholder or one view of the
  * section. Mapping a range carves it out as a single placeholder first: views overlapping
@@ -493,10 +497,21 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
     uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
+#ifdef TLOU_UWP
+    while(at<USER_MAX && size<=USER_MAX-at) {
+        size_t i=vma_index(at);
+        if(i<vma_count && vmas[i].start<at+size) { at=align_up(vmas[i].end,alignment); continue; }
+        uintptr_t available=uwp_available(at,size);
+        if(!available || available<at) return 0;
+        if(available!=at) { at=align_up(available,alignment); continue; }
+        return at;
+    }
+#else
     for (size_t i=vma_index(at); at+size<=USER_MAX; ++i) {
         if (i==vma_count || vmas[i].start>=at+size) return at;
         at=align_up(vmas[i].end,alignment);
     }
+#endif
     return 0;
 }
 static void drop_range(uintptr_t start, uintptr_t end) {
@@ -552,9 +567,13 @@ static int direct_range_allocated(uint64_t phys, uint64_t size) {
  * Remastered expects a retail console's 4608 MiB and takes any other size for a development kit
  * (it then reserves a 768 MiB "Game Debug" area that does not fit). */
 static ABI uint64_t direct_size(void) {
+#ifdef TLOU_UWP
+    return UINT64_C(4608)*1024*1024;
+#else
     const char *env = getenv("GOW3_DMEM_REPORT_MB");
     uint64_t mb = env ? strtoull(env, NULL, 10) : 0;
     return mb && mb * 1024 * 1024 <= POOL_SIZE ? mb * 1024 * 1024 : POOL_SIZE;
+#endif
 }
 static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
                                   uint64_t alignment, int type, int64_t *out) {
@@ -1001,6 +1020,7 @@ uint64_t runtime_disabled_optimizations;
 /* Speculative readers of guest memory (GPU draw-preparation workers) register a recovery
  * point: a fault on that thread jumps back to it instead of terminating (probe.c). */
 __thread sigjmp_buf *runtime_fault_recover;
+#ifndef TLOU_UWP
 static void *toggle_watcher(void *path) {
     for (unsigned long long last=ULLONG_MAX;;) {
         FILE *f=fopen(path,"r");
@@ -1019,10 +1039,13 @@ static void *toggle_watcher(void *path) {
     }
     return NULL;
 }
+#endif
 void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalidate) {
+#ifndef TLOU_UWP
     const char *toggles=getenv("GOW3_TOGGLE_FILE");
     static pthread_t watcher;
     if (toggles && !watcher) pthread_create(&watcher,NULL,toggle_watcher,(void *)toggles);
+#endif
     write_lock();
     hook_map=map; hook_unmap=unmap; hook_invalidate=invalidate;
     for (size_t i=0;i<vma_count;++i) if (vmas[i].kind!=KIND_RESERVED) queue_hook(HOOK_MAP,vmas[i].start,vmas[i].end-vmas[i].start);
@@ -1044,7 +1067,11 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+#ifdef TLOU_UWP
+        if(!uwp_backing_write(at,(const unsigned char *)data+(at-address),n)) { ok=0; break; }
+#else
         memcpy(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
+#endif
         at+=n;
     }
     read_unlock();
@@ -1060,7 +1087,11 @@ int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+#ifdef TLOU_UWP
+        if(!uwp_backing_read(at,(unsigned char *)data+(at-address),n)) { ok=0; break; }
+#else
         memcpy((unsigned char *)data+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),n);
+#endif
         at+=n;
     }
     read_unlock();
@@ -1082,8 +1113,14 @@ void runtime_memory_copy_backing(uintptr_t address, void *dest, uint64_t size) {
         if (i<vma_count && vmas[i].start<=at) {
             next=vmas[i].end<end ? vmas[i].end : end;
             if (vmas[i].kind==KIND_RESERVED) memset(out+(at-address),0,next-at);
+#ifdef TLOU_UWP
+            else if(!uwp_backing_read(at,out+(at-address),next-at)) {
+                fputs("STOP: UWP backing read failed\n",stderr); exit(21);
+            }
+#else
             else if (backing_base) memcpy(out+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),next-at);
             else memcpy(out+(at-address),(const void *)at,next-at);
+#endif
         } else {
             if (i<vma_count && vmas[i].start<end) next=vmas[i].start;
             memset(out+(at-address),0,next-at);
@@ -1172,9 +1209,16 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     return result;
 }
 void runtime_memory_report(void) {
+#ifdef TLOU_UWP
+    uwp_memory_report();
+#endif
     printf("Runtime: direct memory allocations=%zu, maps=%zu, live=%" PRIu64 ", budget=%" PRIu64 "\n",
            allocations, maps, live_bytes, POOL_SIZE);
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
 }
 
+
+#ifdef TLOU_UWP
+#include "guest_memory_selftest.inc"
+#endif
