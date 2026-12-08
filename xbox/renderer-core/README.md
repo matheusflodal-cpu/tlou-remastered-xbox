@@ -15,3 +15,5 @@ the packaged ICD (rather than desktop Vulkan loader), enforce optional features
 draw path and guest memory/PM4 bridge. The original shader archive and its
 physical tests remain the baseline; full buffer/texture caches, rasterizer,
 presentation and HLE integration are still pending.
+
+CI #1 (48183548838) configured successfully but failed compiling cache_storage.cpp (missing miniz.h) and blob_pack.cpp (desktop-only CreateFileW / WIN32_MEMORY_RANGE_ENTRY). Fix: fetch exact original miniz gitlink 2948eebafc5b9f1c69bebed80333e403a09bd62d, build its static library through its own CMake (generated miniz_export.h), and use CreateFile2/CreateFileMappingFromApp/MapViewOfFileFromApp for UWP read-only pack mappings. Only optional desktop prefetch hint is omitted on UWP; pack validation/index/hash semantics and desktop paths preserved. Compile verification pending; no physical cache pack test or renderer link yet.
