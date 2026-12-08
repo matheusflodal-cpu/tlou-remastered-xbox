@@ -207,7 +207,7 @@ extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* cou
     catch(...) {return 8;}
 }
 
-extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t* count,void (*log)(const char*)) noexcept {
+extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t* count,int sample,void (*log)(const char*)) noexcept {
     if(!log||!code||!count) return 1;
     *count=0;
     try {
@@ -216,8 +216,9 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
         constexpr auto mov=[](u32 dst,u32 src){return 0x7e000200u|(dst<<17)|src;};
         const std::array<u32,12> words{
             0xbeeb03ffu,0u,
-            mov(0,128),mov(1,128),mov(2,128),mov(3,128),
-            0xf0000f00u,0x00000400u,0xbf8c0000u,
+            mov(0,sample?240:128),mov(1,sample?240:128),mov(2,128),mov(3,128),
+            sample?(0xf0000f00u|(39u<<18)):0xf0000f00u,
+            sample?0x00400400u:0x00000400u,0xbf8c0000u,
             0xf800080fu,0x07060504u,0xbf810000u};
         // Use the original T# descriptor type, not a hard-coded Vulkan
         // image layout. The address is a synthetic guest address and is
@@ -231,12 +232,22 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
         std::array<u32,16> ud{};
         static_assert(sizeof(image)==8*sizeof(u32));
         std::memcpy(ud.data(),&image,sizeof(image));
+        AmdGpu::Sampler sampler{};
+        if(sample) {
+            sampler.clamp_x.Assign(AmdGpu::ClampMode::ClampLastTexel);
+            sampler.clamp_y.Assign(AmdGpu::ClampMode::ClampLastTexel);
+            sampler.clamp_z.Assign(AmdGpu::ClampMode::ClampLastTexel);
+            sampler.xy_mag_filter.Assign(AmdGpu::Filter::Bilinear);
+            sampler.xy_min_filter.Assign(AmdGpu::Filter::Bilinear);
+            static_assert(sizeof(sampler)==4*sizeof(u32));
+            std::memcpy(ud.data()+8,&sampler,sizeof(sampler));
+        }
         Shader::Info info{};
         info.hw_stage=Shader::HwStage::Fragment;info.sw_stage=Shader::SwStage::Fragment;
         info.pgm_base=reinterpret_cast<VAddr>(words.data());info.user_data=ud;
         Shader::RuntimeInfo runtime{};
         runtime.Initialize(info.hw_stage,info.sw_stage);
-        runtime.props.num_allocated_vgprs=8;runtime.props.num_user_data=8;
+        runtime.props.num_allocated_vgprs=8;runtime.props.num_user_data=sample?12:8;
         auto& cb=runtime.hw.fs.color_buffers[0];
         cb.data_format=AmdGpu::DataFormat::Format8_8_8_8;
         cb.num_format=AmdGpu::NumberFormat::Unorm;
@@ -248,11 +259,11 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
         profile.supported_spirv=0x00010300;profile.subgroup_size=64;
         profile.max_shared_memory_size=32768;
         profile.max_viewport_width=1280;profile.max_viewport_height=720;
-        log("Original GCN IMAGE_LOAD translation: START");
+        log(sample?"Original GCN IMAGE_SAMPLE_LZ translation: START":"Original GCN IMAGE_LOAD translation: START");
         Shader::Pools pools;
         auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
         if(info.translation_failed||program.blocks.empty()||info.uses_dma||
-           info.images.size()!=1||!info.samplers.empty()||info.mrt_mask!=1) {
+           info.images.size()!=1||info.samplers.size()!=size_t(sample?1:0)||info.mrt_mask!=1) {
             char msg[180];std::snprintf(msg,sizeof(msg),
                 "Original texture metadata: failed=%u dma=%u images=%zu samplers=%zu mrt=%u",
                 unsigned(info.translation_failed),unsigned(info.uses_dma),
@@ -280,10 +291,16 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
            sharp.width!=1||sharp.height!=1) return 3;
         for(u32 c=0;c<4;++c)
             if(!info.stores.Get(Shader::IR::Attribute::RenderTarget0,c)) return 4;
-        log("Original GCN IMAGE_LOAD and T# resource discovery: PASS");
+        if(sample) {
+            const auto actual=info.samplers[0].GetSharp(info);
+            if(!(actual==sampler)||actual.force_unnormalized.Value()!=0||resource.needs_native) {
+                char msg[128];std::snprintf(msg,sizeof(msg),"Original sampler mismatch raw=%llx/%llx",static_cast<unsigned long long>(actual.raw0),static_cast<unsigned long long>(actual.raw1));log(msg);return 11;
+            }
+            log("Original GCN IMAGE_SAMPLE_LZ and T#/S# linear clamp sampler discovery: PASS");
+        } else log("Original GCN IMAGE_LOAD and T# resource discovery: PASS");
         Shader::Backend::Bindings bindings{};
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
-        if(binary.size()<5||binary[0]!=0x07230203u||bindings.unified!=bindings.buffer+1||
+        if(binary.size()<5||binary[0]!=0x07230203u||bindings.unified!=bindings.buffer+(sample?2u:1u)||
            bindings.buffer!=info.buffers.size()) return 5;
         // Check actual emitted OpImageFetch (SPIR-V opcode 95), not merely
         // the presence of an image resource or a successful compiler return.
@@ -291,15 +308,15 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
         for(size_t i=5;i<binary.size();) {
             const u32 header=binary[i];const size_t length=header>>16;
             if(!length||length>binary.size()-i)return 6;
-            if((header&0xffffu)==95u)++fetches;
+            if((header&0xffffu)==(sample?88u:95u))++fetches;
             i+=length;
         }
         if(fetches!=1)return 7;
-        if(bindings.buffer||bindings.user_data||bindings.unified!=1||binary.size()>capacity)return 10;
+        if(bindings.buffer||bindings.user_data||bindings.unified!=(sample?2u:1u)||binary.size()>capacity)return 10;
         std::memcpy(code,binary.data(),binary.size()*sizeof(u32));
         *count=binary.size();
         char msg[180];std::snprintf(msg,sizeof(msg),
-            "Original texture SPIR-V OpImageFetch: PASS (%zu words; images=1 buffers=%u user_data=%u)",
+            sample?"Original texture SPIR-V OpImageSampleExplicitLod: PASS (%zu words; images=1 buffers=%u user_data=%u)":"Original texture SPIR-V OpImageFetch: PASS (%zu words; images=1 buffers=%u user_data=%u)",
             binary.size(),unsigned(bindings.buffer),unsigned(bindings.user_data));log(msg);
         return 0;
     } catch(const std::exception& e) {log(e.what());return 8;}
