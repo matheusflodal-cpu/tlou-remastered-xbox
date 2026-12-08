@@ -2272,6 +2272,8 @@ int main(int argc, char **argv) {
     const char *table_error=tlou_boot_tables_read(boot_file_read,f,&boot,page_size,
         segments,relocs,names,modules,&module_count,main_tls,&procparam,bindings,binding_kinds);
     if(table_error) fail(table_error);
+    uint64_t nb=0;
+    for(uint64_t i=0;i<import_count;++i) if(bindings[i]) ++nb;
     /* The red-zone stubs follow the image (rel32 jmps reach them). */
     if (red_zone_file) red_zone=red_zone_load(red_zone_file);
     if (red_zone && red_zone->rz_code_offset!=round_page(size)) {
