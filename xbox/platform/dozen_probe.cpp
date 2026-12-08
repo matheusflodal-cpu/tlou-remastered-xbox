@@ -217,7 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
-extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
     VkDevice device;
@@ -382,7 +382,8 @@ struct ProbeDraw {
         // Preserve the resource-free translation check above. Render the
         // resource-backed shader instead, using two actual walker snapshots.
         uint32_t flat[2][17]{};
-        int srt_result=tlou_full_compiler_srt(translated.data(),translated.size(),&translated_words,flat[0],flat[1],log);
+        uint32_t aux[32]{};
+        int srt_result=tlou_full_compiler_srt(translated.data(),translated.size(),&translated_words,flat[0],flat[1],aux,log);
         if(srt_result) {char msg[100];snprintf(msg,sizeof(msg),"Original SRT diagnostic FAILED stage %d",srt_result);log(msg);return 140+srt_result;}
         int flat_result=prepare_flat(flat,log);
         if(flat_result)return flat_result;
@@ -465,7 +466,6 @@ struct ProbeDraw {
         vkCmdBeginRenderingKHR(cmd,&ri);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 #ifdef TLOU_FULL_COMPILER_PROBE
-        const uint32_t aux[32]{};
         vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(aux),aux);
         for(unsigned i=0;i<2;++i) {
             VkRect2D quarter{{static_cast<int32_t>(i*width/4),0},{width/4,height}};
