@@ -218,6 +218,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_texture(uint32_t*,size_t,size_t*,int,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_vertex(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
@@ -495,6 +496,15 @@ struct ProbeDraw {
         log("Dozen SPIR-V shader modules: START");
         VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         sm.codeSize=sizeof(probe_vert_spv); sm.pCode=probe_vert_spv;
+#ifdef TLOU_FULL_COMPILER_PROBE
+        std::vector<uint32_t> translated_vertex(4096);
+        if(sampler_test) {
+            size_t count=0;
+            int result=tlou_full_compiler_vertex(translated_vertex.data(),translated_vertex.size(),&count,log);
+            if(result) {char msg[100];snprintf(msg,sizeof(msg),"Original GCN vertex FAILED stage %d",result);log(msg);return 190+result;}
+            sm.codeSize=count*sizeof(uint32_t);sm.pCode=translated_vertex.data();
+        }
+#endif
         if(vkCreateShaderModule(device,&sm,nullptr,&vert)!=VK_SUCCESS) return 71;
 #ifdef TLOU_ORIGINAL_SIRIT
         log("Original Sirit runtime SPIR-V assembly: START");
@@ -537,7 +547,10 @@ struct ProbeDraw {
         sm.codeSize=translated_words*4; sm.pCode=translated.data();
 #endif
         if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
-        log("Dozen SPIR-V shader modules: PASS (original renderer fs_tri.vert)");
+        log("Dozen SPIR-V shader modules: PASS");
+#ifdef TLOU_FULL_COMPILER_PROBE
+        if(sampler_test)log("Original GCN vertex and fragment shader modules: PASS");
+#endif
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 #ifdef TLOU_FULL_COMPILER_PROBE
         VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,128};
@@ -805,6 +818,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         }
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
+        if(use_draw&&sampler_test)log("Original GCN vertex triangle rasterization and fragment output: PASS (921600 pixels)");
         if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
 #ifdef TLOU_DOZEN_SHADERS
