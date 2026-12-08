@@ -266,8 +266,14 @@ uintptr_t IOFile::GetFileMapping() {
     HANDLE mapping = nullptr;
 
     if (file_access_mode == FileAccessMode::ReadWrite) {
+#ifdef TLOU_HOSTED_COMPILER_TEST
+        // The hosted compiler test uses an ordinary file-backed section.
+        // No extended parameters or explicit section size are needed here.
+        mapping = CreateFileMappingW(hfile, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+#else
         mapping = CreateFileMapping2(hfile, NULL, FILE_MAP_WRITE, PAGE_READWRITE, SEC_COMMIT, 0,
                                      NULL, NULL, 0);
+#endif
     } else {
         mapping = hfile;
     }
