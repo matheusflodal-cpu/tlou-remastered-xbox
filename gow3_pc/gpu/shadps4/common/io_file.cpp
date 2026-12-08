@@ -11,7 +11,9 @@
 #include "common/path_util.h"
 
 #ifdef _WIN32
+#ifndef TLOU_UWP_COMPILER_PROBE
 #include "common/ntapi.h"
+#endif
 
 #include <io.h>
 #include <share.h>
@@ -237,6 +239,9 @@ void IOFile::Unlink() {
     // Mark the file for deletion
     // TODO: Also remove the file path?
 #ifdef _WIN64
+#ifdef TLOU_UWP_COMPILER_PROBE
+    UNREACHABLE_MSG("Compiler probe does not unlink files");
+#else
     FILE_DISPOSITION_INFORMATION disposition;
     IO_STATUS_BLOCK iosb;
 
@@ -246,6 +251,7 @@ void IOFile::Unlink() {
     disposition.DeleteFile = TRUE;
     NtSetInformationFile(hfile, &iosb, &disposition, sizeof(disposition),
                          FileDispositionInformation);
+#endif
 #else
     if (unlink(file_path.c_str()) != 0) {
         const auto ec = std::error_code{errno, std::generic_category()};
@@ -266,7 +272,9 @@ uintptr_t IOFile::GetFileMapping() {
     HANDLE mapping = nullptr;
 
     if (file_access_mode == FileAccessMode::ReadWrite) {
-#ifdef TLOU_HOSTED_COMPILER_TEST
+#if defined(TLOU_UWP_COMPILER_PROBE)
+        mapping = CreateFileMappingFromApp(hfile, nullptr, PAGE_READWRITE, 0, nullptr);
+#elif defined(TLOU_HOSTED_COMPILER_TEST)
         // The hosted compiler test uses an ordinary file-backed section.
         // No extended parameters or explicit section size are needed here.
         mapping = CreateFileMappingW(hfile, nullptr, PAGE_READWRITE, 0, 0, nullptr);
