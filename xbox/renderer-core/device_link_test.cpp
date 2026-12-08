@@ -5,10 +5,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <exception>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <vk_mem_alloc.h>
 
+#ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
 bool ShouldLog(Level) { return true; }
 void Write(std::string_view cls,Level,const char* file,int line,const char*,std::string&& msg) {
@@ -17,6 +19,7 @@ void Write(std::string_view cls,Level,const char* file,int line,const char*,std:
 }
 void assert_fail_impl() { std::abort(); }
 [[noreturn]] void unreachable_impl() { std::abort(); }
+#endif
 
 // This test owns one buffer and no texture cache, reaper or guest memory.
 // These symbols are scoped to this executable, never the renderer archive.
@@ -25,11 +28,12 @@ void FlushImageReaper() {}
 void DescribeGpuMemory(u64,u64) { std::abort(); }
 }
 
-int main() {
+static int test_device(void (*log)(const char*)) {
+    log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
     if (!instance.GetDevice() || !instance.GetGraphicsQueue() || !instance.GetAllocator())
         return 1;
-    std::puts("Original headless Vulkan device and VMA: PASS");
+    log("Original headless Vulkan device and VMA: PASS");
     VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer_info.size=4096;
     buffer_info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -52,6 +56,20 @@ int main() {
             result=4;
     }
     vmaDestroyBuffer(allocator,buffer,allocation);
-    if(!result) std::puts("Original VMA host-visible buffer allocation and flush: PASS");
+    if(!result) log("Original VMA host-visible buffer allocation and flush: PASS");
     return result;
 }
+
+#ifdef TLOU_PACKAGED_DEVICE_TEST
+extern "C" void tlou_renderer_log_sink(void (*)(const char*)) noexcept;
+extern "C" int tlou_renderer_device_selftest(void (*log)(const char*)) noexcept {
+    if(!log) return 10;
+    struct Reset { ~Reset(){tlou_renderer_log_sink(nullptr);} } reset;
+    tlou_renderer_log_sink(log);
+    try { return test_device(log); }
+    catch(const std::exception& e) { log(e.what()); return 11; }
+    catch(...) { log("Original renderer device exception"); return 12; }
+}
+#else
+int main() { return test_device([](const char* s){std::puts(s);}); }
+#endif
