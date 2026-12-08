@@ -1,0 +1,26 @@
+name: Xbox runtime ABI smoke
+on:
+  push:
+    branches: ['xbox/uwp-bringup']
+    paths: ['.github/ci/abi/**', '.github/workflows/xbox-abi.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop-abi:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and execute synthetic ABI test
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where clang-cl || exit /b 1
+          clang-cl --version || exit /b 1
+          if not exist out\xbox-abi mkdir out\xbox-abi
+          pushd out\xbox-abi
+          clang-cl /nologo /TC /O2 /W4 /WX /c /clang:-mno-red-zone ..\..\.github\ci\abi\guest.c ..\..\.github\ci\abi\host.c || exit /b 1
+          clang-cl /nologo guest.obj host.obj /Fe:abi-smoke.exe || exit /b 1
+          abi-smoke.exe || exit /b 1
+          popd
