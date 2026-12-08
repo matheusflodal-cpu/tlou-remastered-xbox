@@ -19,6 +19,8 @@ using namespace winrt::Windows::UI::Core;
 
 // Open, write, flush and close at each checkpoint so that a later crash
 // or blocked graphics call cannot hide the last completed step.
+extern "C" int tlou_probe_cpu(char* missing, size_t capacity);
+extern "C" int tlou_probe_abi(void);
 static std::wstring log_path;
 static void checkpoint(std::string const& line, bool reset = false) {
     const auto text = line + "\r\n";
@@ -91,7 +93,14 @@ static void run_diagnostics() {
         result << "D3D12CreateDevice: 0x" << std::hex << static_cast<unsigned>(hr);
         checkpoint(result.str());
         const bool executable = test_executable_memory();
-        checkpoint(SUCCEEDED(hr) && executable ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        checkpoint("Original TLOU CPU check: START");
+        char missing[256]{};
+        const int cpu = tlou_probe_cpu(missing, sizeof(missing));
+        checkpoint(cpu == 0 ? "Original TLOU CPU check: PASS" : std::string("Original TLOU CPU check: missing ") + missing);
+        checkpoint("System V ABI: START");
+        const int abi = tlou_probe_abi();
+        checkpoint(abi == 0 ? "System V ABI integer, float, callback: PASS" : "System V ABI: FAILED stage " + std::to_string(abi));
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -144,7 +153,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v3 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v4 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
