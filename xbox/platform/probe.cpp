@@ -23,6 +23,7 @@ using namespace winrt::Windows::UI::Core;
 // or blocked graphics call cannot hide the last completed step.
 extern "C" int tlou_probe_cpu(char* missing, size_t capacity);
 extern "C" int tlou_probe_abi(void);
+extern "C" void* tlou_uwp_low_map(size_t size, int prot);
 static std::wstring log_path;
 static void checkpoint(std::string const& line, bool reset = false) {
     const auto text = line + "\r\n";
@@ -176,6 +177,30 @@ static bool test_guest_mapping() {
     return ok;
 }
 
+static bool test_loader_low_map() {
+    checkpoint("Loader low-address allocator: START");
+    auto* image = static_cast<unsigned char*>(tlou_uwp_low_map(16384, 3));
+    auto* stack = static_cast<unsigned char*>(tlou_uwp_low_map(32768, 3));
+    const uintptr_t a = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(stack);
+    bool ok = image && stack && a >= 0x0800000000ULL &&
+        b < 0x1000000000ULL && (a % 65536 == 0) && (b % 65536 == 0) &&
+        b >= a + 16384 + 65536;
+    if (ok) {
+        image[0] = 0x42; image[16383] = 0x43;
+        stack[0] = 0x55; stack[32767] = 0x56;
+        MEMORY_BASIC_INFORMATION gap{};
+        ok = image[0] == 0x42 && image[16383] == 0x43 &&
+            stack[0] == 0x55 && stack[32767] == 0x56 &&
+            VirtualQuery(image + 16384, &gap, sizeof(gap)) && gap.State == MEM_FREE;
+    }
+    if (image && !VirtualFree(image, 0, MEM_RELEASE)) ok = false;
+    if (stack && !VirtualFree(stack, 0, MEM_RELEASE)) ok = false;
+    if (tlou_uwp_low_map(0, 3) || tlou_uwp_low_map(16384, 7)) ok = false;
+    checkpoint(ok ? "Loader low-address allocator: PASS" : "Loader low-address allocator: FAILED");
+    return ok;
+}
+
 static void run_diagnostics() {
     checkpoint("Worker: START");
     try {
@@ -200,7 +225,8 @@ static void run_diagnostics() {
         const int abi = tlou_probe_abi();
         checkpoint(abi == 0 ? "System V ABI integer, float, callback: PASS" : "System V ABI: FAILED stage " + std::to_string(abi));
         const bool guest_mapping = test_guest_mapping();
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        const bool loader_mapping = test_loader_low_map();
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -253,7 +279,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v5 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v6 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
