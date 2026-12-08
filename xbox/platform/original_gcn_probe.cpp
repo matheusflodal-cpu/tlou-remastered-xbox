@@ -12,9 +12,15 @@
 #include "shader_recompiler/ir/dominance.h"
 namespace Shader::Optimization { void ConstantPropagationPass(IR::BlockList&); }
 
+namespace {
+thread_local void (*renderer_sink)(const char*)=nullptr;
+}
+extern "C" void tlou_renderer_log_sink(void (*sink)(const char*)) noexcept { renderer_sink=sink; }
 namespace Common::Log {
-bool ShouldLog(Level) { return false; }
-void Write(std::string_view,Level,const char*,int,const char*,std::string&&) {}
+bool ShouldLog(Level) { return renderer_sink!=nullptr; }
+void Write(std::string_view,Level,const char*,int,const char*,std::string&& message) {
+    if(renderer_sink) renderer_sink(message.c_str());
+}
 }
 void assert_fail_impl() { throw std::runtime_error("original GCN assertion"); }
 [[noreturn]] void unreachable_impl() { throw std::runtime_error("original GCN unreachable"); }
