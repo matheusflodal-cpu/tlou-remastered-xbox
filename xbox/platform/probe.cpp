@@ -7,6 +7,8 @@
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
 #include <windows.h>
+#include <memoryapi.h>
+#include <cstdint>
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <sstream>
@@ -77,6 +79,103 @@ static bool test_executable_memory() {
     return ok;
 }
 
+// Exercise the UWP mapping primitives used by the reference port, without
+// loading any guest binary or reserving its entire virtual address space.
+static bool test_guest_mapping() {
+    checkpoint("Guest fixed mapping: START");
+    constexpr SIZE_T span = 65536, page_size = 16384;
+    constexpr uintptr_t base = 0x1000000000ULL;
+    void* address[2] = {reinterpret_cast<void*>(base), reinterpret_cast<void*>(base + span)};
+    bool reserved[2]{}, split[2]{}, mapped[2]{};
+    HANDLE section = nullptr;
+    bool ok = [&]() -> bool {
+        for (int i = 0; i < 2; ++i) {
+            if (VirtualAlloc2FromApp(nullptr, address[i], span, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                    PAGE_NOACCESS, nullptr, 0) != address[i]) {
+                checkpoint("Fixed placeholder failed: " + std::to_string(GetLastError()));
+                return false;
+            }
+            reserved[i] = true;
+            if (!VirtualFree(address[i], page_size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
+                checkpoint("Placeholder split failed: " + std::to_string(GetLastError()));
+                return false;
+            }
+            split[i] = true;
+        }
+        checkpoint("Fixed 64 GiB placeholders and 16 KiB split: PASS");
+        section = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, nullptr,
+            PAGE_READWRITE | SEC_COMMIT, page_size, nullptr);
+        if (!section) {
+            checkpoint("Alias section failed: " + std::to_string(GetLastError()));
+            return false;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (MapViewOfFile3FromApp(section, GetCurrentProcess(), address[i], 0, page_size,
+                    MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) != address[i]) {
+                checkpoint("Fixed alias map failed: " + std::to_string(GetLastError()));
+                return false;
+            }
+            mapped[i] = true;
+        }
+        auto* a = static_cast<volatile unsigned*>(address[0]);
+        auto* b = static_cast<volatile unsigned*>(address[1]);
+        if (a[0] != 0 || b[0] != 0) return false;
+        a[0] = 0x12345678;
+        if (b[0] != 0x12345678) return false;
+        b[1024] = 0x87654321;
+        if (a[1024] != 0x87654321) return false;
+        checkpoint("Live physical aliases: PASS");
+        DWORD old{};
+        auto* middle = static_cast<unsigned char*>(address[0]) + 4096;
+        if (!VirtualProtectFromApp(middle, 4096, PAGE_READONLY, &old)) {
+            checkpoint("Alias subpage protect failed: " + std::to_string(GetLastError()));
+            return false;
+        }
+        MEMORY_BASIC_INFORMATION first{}, second{};
+        if (!VirtualQuery(address[0], &first, sizeof(first)) ||
+            !VirtualQuery(middle, &second, sizeof(second)) ||
+            first.Protect != PAGE_READWRITE || second.Protect != PAGE_READONLY) return false;
+        if (!VirtualProtectFromApp(middle, 4096, PAGE_READWRITE, &old)) return false;
+        checkpoint("4 KiB subpage protection: PASS");
+        if (!UnmapViewOfFile2(GetCurrentProcess(), address[0], MEM_PRESERVE_PLACEHOLDER)) {
+            checkpoint("Preserve placeholder failed: " + std::to_string(GetLastError()));
+            return false;
+        }
+        mapped[0] = false;
+        if (MapViewOfFile3FromApp(section, GetCurrentProcess(), address[0], 0, page_size,
+                MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) != address[0]) {
+            checkpoint("Alias remap failed: " + std::to_string(GetLastError()));
+            return false;
+        }
+        mapped[0] = true;
+        if (a[0] != 0x12345678 || a[1024] != 0x87654321) return false;
+        checkpoint("Alias remap preserves contents: PASS");
+        return true;
+    }();
+    for (int i = 0; i < 2; ++i) {
+        if (mapped[i] && !UnmapViewOfFile2(GetCurrentProcess(), address[i], MEM_PRESERVE_PLACEHOLDER)) {
+            checkpoint("Alias cleanup unmap failed: " + std::to_string(GetLastError()));
+            ok = false;
+            continue;
+        }
+        if (reserved[i]) {
+            if (split[i] && !VirtualFree(address[i], span, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)) {
+                checkpoint("Placeholder coalesce failed: " + std::to_string(GetLastError()));
+                ok = false;
+                // Each isolated placeholder can still be released separately.
+                VirtualFree(address[i], 0, MEM_RELEASE);
+                VirtualFree(static_cast<unsigned char*>(address[i]) + page_size, 0, MEM_RELEASE);
+            } else if (!VirtualFree(address[i], 0, MEM_RELEASE)) {
+                checkpoint("Placeholder release failed: " + std::to_string(GetLastError()));
+                ok = false;
+            }
+        }
+    }
+    if (section) CloseHandle(section);
+    checkpoint(ok ? "Guest fixed mapping: PASS" : "Guest fixed mapping: FAILED");
+    return ok;
+}
+
 static void run_diagnostics() {
     checkpoint("Worker: START");
     try {
@@ -100,7 +199,8 @@ static void run_diagnostics() {
         checkpoint("System V ABI: START");
         const int abi = tlou_probe_abi();
         checkpoint(abi == 0 ? "System V ABI integer, float, callback: PASS" : "System V ABI: FAILED stage " + std::to_string(abi));
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        const bool guest_mapping = test_guest_mapping();
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -153,7 +253,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v4 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v5 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
