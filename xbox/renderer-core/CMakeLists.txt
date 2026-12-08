@@ -40,6 +40,8 @@ set(SOURCES
     cache_storage.cpp
     blob_pack.cpp)
 list(TRANSFORM SOURCES PREPEND "${GPU}/shadps4/video_core/")
+# Original numeric format conversion helpers used by liverpool_to_vk and pixel formats.
+list(APPEND SOURCES "${GPU}/shadps4/common/number_utils.cpp")
 list(LENGTH SOURCES SOURCE_COUNT)
 message(STATUS "Original renderer compile gate: ${SOURCE_COUNT} translation units")
 # Use the exact original miniz submodule revision, including its generated export header.
