@@ -81,3 +81,51 @@ if(TLOU_PROBE_SHADERS)
   target_include_directories(tlou_uwp_probe PRIVATE "${TLOU_PROBE_SHADERS}")
   target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_DOZEN_SHADERS=1)
 endif()
+
+# First native C++ renderer milestone: original GCN instruction decoder and IR
+# type implementation. Separate clang-cl objects preserve the PS4 ABI syntax;
+# use the same MSVC UWP CRT/linker as the already tested C runtime.
+set(TLOU_RENDERER_FMT "" CACHE PATH "Pinned fmt source root")
+set(TLOU_RENDERER_MAGIC_ENUM "" CACHE PATH "Pinned magic_enum source root")
+if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
+  if(NOT EXISTS "${TLOU_RENDERER_FMT}/include/fmt/format.h" OR
+     NOT EXISTS "${TLOU_RENDERER_MAGIC_ENUM}/include/magic_enum/magic_enum.hpp")
+    message(FATAL_ERROR "Both original renderer header dependencies are required")
+  endif()
+  set(renderer_root "${TLOU_ROOT}/gow3_pc/gpu")
+  set(renderer_objects "")
+  set(renderer_dir "${CMAKE_CURRENT_BINARY_DIR}/renderer-objects/$<CONFIG>")
+  file(GLOB_RECURSE renderer_headers CONFIGURE_DEPENDS
+    "${renderer_root}/shadps4/shader_recompiler/*.h"
+    "${renderer_root}/shadps4/common/*.h"
+    "${renderer_root}/shim/common/*.h")
+  foreach(source IN ITEMS
+      "${renderer_root}/shadps4/shader_recompiler/frontend/decode.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/frontend/format.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/frontend/instruction.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/type.cpp"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
+    get_filename_component(stem "${source}" NAME_WE)
+    set(obj "${renderer_dir}/${stem}.obj")
+    add_custom_command(OUTPUT "${obj}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${renderer_dir}"
+      COMMAND "${TLOU_CLANG_CL}" /nologo /TP /c /O2 /EHsc /std:c++latest
+        /Zc:__cplusplus /bigobj /clang:-fconstexpr-steps=10000000
+        "$<IF:$<CONFIG:Debug>,/MDd,/MD>" /DWINAPI_FAMILY=WINAPI_FAMILY_APP
+        /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /DFMT_HEADER_ONLY
+        /FIoptional
+        "/I${renderer_root}/shim" "/I${renderer_root}/shadps4"
+        "/I${TLOU_RENDERER_FMT}/include" "/I${TLOU_RENDERER_MAGIC_ENUM}/include"
+        "/Fo${obj}" "${source}"
+      DEPENDS "${source}" ${renderer_headers} VERBATIM)
+    list(APPEND renderer_objects "${obj}")
+  endforeach()
+  set(renderer_lib "${renderer_dir}/tlou_gcn_frontend.lib")
+  add_custom_command(OUTPUT "${renderer_lib}"
+    COMMAND "${CMAKE_AR}" /NOLOGO "/OUT:${renderer_lib}" ${renderer_objects}
+    DEPENDS ${renderer_objects} VERBATIM)
+  add_custom_target(tlou_gcn_frontend_build DEPENDS "${renderer_lib}")
+  add_dependencies(tlou_uwp_probe tlou_gcn_frontend_build)
+  target_link_libraries(tlou_uwp_probe PRIVATE "${renderer_lib}")
+  target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_ORIGINAL_GCN=1)
+endif()
