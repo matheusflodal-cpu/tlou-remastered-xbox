@@ -1,39 +1,42 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Real TLOU memory APIs, small synthetic data only. Called once on the
  * diagnostic worker; no asynchronous pager and no game fault handler yet. */
-/* Scope fault recovery to the diagnostic worker and one selected range.
- * Other faults must continue to the normal Windows handler. The actual
- * loader will later integrate this recovery into its own vectored handler. */
-static DWORD smoke_fault_thread;
-static uintptr_t smoke_fault_start,smoke_fault_end;
-static unsigned smoke_fault_count;
-static LONG CALLBACK smoke_memory_fault(PEXCEPTION_POINTERS exception) {
+/* The app-family SDK does not declare the process-wide vectored handler
+ * registration APIs. For this diagnostic, scoped x64 SEH tests the same
+ * page recovery logic without importing those APIs or relaxing SDK guards.
+ * Unrelated exceptions continue through the normal exception machinery. */
+static LONG smoke_memory_filter(PEXCEPTION_POINTERS exception,uintptr_t start,
+                                uint64_t size,unsigned *faults) {
     EXCEPTION_RECORD *record=exception->ExceptionRecord;
-    if(GetCurrentThreadId()!=smoke_fault_thread ||
-       record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
-       record->NumberParameters<2 || smoke_fault_count>=1024)
+    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
+       record->NumberParameters<2 || *faults>=1)
         return EXCEPTION_CONTINUE_SEARCH;
     uintptr_t at=(uintptr_t)record->ExceptionInformation[1];
     ULONG_PTR access=record->ExceptionInformation[0];
-    if(at<smoke_fault_start || at>=smoke_fault_end || (access!=0 && access!=1))
+    if(at<start || at-start>=size || (access!=0 && access!=1))
         return EXCEPTION_CONTINUE_SEARCH;
     if(!runtime_memory_handle_commit_fault(at,(int)access))
         return EXCEPTION_CONTINUE_SEARCH;
-    ++smoke_fault_count;
+    ++*faults;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
-static PVOID smoke_fault_begin(void *base,uint64_t size) {
-    smoke_fault_thread=GetCurrentThreadId();
-    smoke_fault_start=(uintptr_t)base;
-    smoke_fault_end=smoke_fault_start+size;
-    smoke_fault_count=0;
-    return AddVectoredExceptionHandler(1,smoke_memory_fault);
+static int smoke_fault_store(void *base,uint32_t value) {
+    unsigned faults=0;
+    __try {
+        *(volatile uint32_t *)base=value;
+    } __except(smoke_memory_filter(GetExceptionInformation(),(uintptr_t)base,PAGE,&faults)) {
+        return 0;
+    }
+    return faults==1;
 }
-static int smoke_fault_end_scope(PVOID handler,unsigned expected) {
-    int ok=RemoveVectoredExceptionHandler(handler)!=0 && smoke_fault_count==expected;
-    smoke_fault_thread=0;
-    smoke_fault_start=smoke_fault_end=0;
-    return ok;
+static int smoke_fault_load(void *base,uint32_t *value) {
+    unsigned faults=0;
+    __try {
+        *value=*(volatile uint32_t *)base;
+    } __except(smoke_memory_filter(GetExceptionInformation(),(uintptr_t)base,PAGE,&faults)) {
+        return 0;
+    }
+    return faults==1;
 }
 
 int tlou_memory_selftest(void (*log)(const char*)) {
@@ -47,10 +50,7 @@ int tlou_memory_selftest(void (*log)(const char*)) {
     if(direct_map(&first,2*PAGE,3,0,physical,PAGE)) return 3;
     if(!runtime_memory_read_backing((uintptr_t)first,&value,sizeof(value)) || value) return 4;
     log("Automatic guest page fault recovery: START");
-    PVOID fault_handler=smoke_fault_begin(first,PAGE);
-    if(!fault_handler) return 31;
-    *(volatile uint32_t *)first=a;
-    if(!smoke_fault_end_scope(fault_handler,1)) return 32;
+    if(!smoke_fault_store(first,a)) return 32;
     log("Automatic guest page fault recovery: PASS");
     if(!runtime_memory_write_backing((uintptr_t)first+PAGE,&b,sizeof(b))) return 6;
     if(!runtime_memory_read_backing((uintptr_t)first+PAGE,&value,sizeof(value)) || value!=b) return 7;
@@ -112,10 +112,7 @@ int tlou_memory_selftest(void (*log)(const char*)) {
     if(runtime_memory_page_out(PAGE)!=PAGE) return 26;
     if(!runtime_memory_read_backing((uintptr_t)first,&value,sizeof(value)) || value!=a) return 27;
     log("Automatic swapped page fault recovery: START");
-    fault_handler=smoke_fault_begin(first,PAGE);
-    if(!fault_handler) return 33;
-    value=*(volatile uint32_t *)first;
-    if(!smoke_fault_end_scope(fault_handler,1) || value!=a) return 34;
+    if(!smoke_fault_load(first,&value) || value!=a) return 34;
     log("Automatic swapped page fault recovery: PASS");
     if(direct_release((uint64_t)physical,PAGE)) return 30;
     uwp_swap_enabled=0;
