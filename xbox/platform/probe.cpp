@@ -25,6 +25,7 @@ extern "C" int tlou_uwp_memory_snapshot(uint64_t*, uint64_t*) noexcept;
 extern "C" int tlou_probe_cpu(char* missing, size_t capacity);
 extern "C" int tlou_probe_abi(void);
 extern "C" int tlou_probe_region_lock(void);
+extern "C" int tlou_boot_header_selftest(void);
 extern "C" int tlou_memory_selftest(void (*log)(const char*));
 extern "C" void* tlou_uwp_low_map(size_t size, int prot);
 static std::wstring log_path;
@@ -240,7 +241,10 @@ static void run_diagnostics() {
         checkpoint("Original TLOU memory backend: START");
         const int memory_test = tlou_memory_selftest([](const char* text) { checkpoint(text); });
         checkpoint(memory_test == 0 ? "Original TLOU memory backend: PASS" : "Original TLOU memory backend: FAILED stage " + std::to_string(memory_test));
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 && memory_test == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        checkpoint("Original loader boot header: START");
+        const int boot_header = tlou_boot_header_selftest();
+        checkpoint(boot_header == 0 ? "Original loader boot header: PASS" : "Original loader boot header: FAILED stage " + std::to_string(boot_header));
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 && memory_test == 0 && boot_header == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -293,7 +297,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v11 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v12 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
