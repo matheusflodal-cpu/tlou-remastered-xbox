@@ -7,9 +7,11 @@
 #include <stdint.h>
 
 extern "C" int runtime_memory_handle_commit_fault(uintptr_t address, int access);
+extern "C" int runtime_memory_handle_commit_fault_at(uintptr_t address, int access, int guest_code);
+extern "C" uint32_t tlou_smoke_guest_store(void* address, uint32_t value);
 
 static LONG fault_filter(EXCEPTION_POINTERS* exception, uintptr_t start,
-                         volatile unsigned* faults) {
+                         volatile unsigned* faults, bool guest = false) {
     const EXCEPTION_RECORD* record = exception->ExceptionRecord;
     if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
         record->NumberParameters < 2 || *faults >= 1)
@@ -18,7 +20,8 @@ static LONG fault_filter(EXCEPTION_POINTERS* exception, uintptr_t start,
     const ULONG_PTR access = record->ExceptionInformation[0];
     if (at < start || at - start >= 16384 || (access != 0 && access != 1))
         return EXCEPTION_CONTINUE_SEARCH;
-    if (!runtime_memory_handle_commit_fault(at, static_cast<int>(access)))
+    if (!(guest ? runtime_memory_handle_commit_fault_at(at, static_cast<int>(access), 1)
+                : runtime_memory_handle_commit_fault(at, static_cast<int>(access))))
         return EXCEPTION_CONTINUE_SEARCH;
     ++*faults;
     return EXCEPTION_CONTINUE_EXECUTION;
@@ -42,4 +45,15 @@ extern "C" __declspec(noinline) int smoke_fault_load(void* base, uint32_t* value
         return 0;
     }
     return faults == 1;
+}
+
+extern "C" __declspec(noinline) int smoke_fault_guest(void* base, uint32_t value) {
+    volatile unsigned faults = 0;
+    uint32_t result = 0;
+    __try {
+        result = tlou_smoke_guest_store(base, value);
+    } __except(fault_filter(GetExceptionInformation(), reinterpret_cast<uintptr_t>(base), &faults, true)) {
+        return 0;
+    }
+    return faults == 1 && result == value + 91u;
 }
