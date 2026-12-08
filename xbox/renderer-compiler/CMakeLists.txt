@@ -86,4 +86,7 @@ target_compile_options(tlou_shader_link_test PRIVATE
     /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
     /FIoptional /FIbit /FIcstring
     "/FI${CMAKE_CURRENT_LIST_DIR}/compat.h")
-target_link_libraries(tlou_shader_link_test PRIVATE tlou_shader_compiler Zydis ntdll)
+# The original IOFile uses CreateFileMapping2 and Xbyak compiled with the
+# app API family uses VirtualProtectFromApp. Both are supplied by WindowsApp.
+# Keep the hosted-only desktop support libraries for this execution gate.
+target_link_libraries(tlou_shader_link_test PRIVATE tlou_shader_compiler Zydis ntdll WindowsApp)
