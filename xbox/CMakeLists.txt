@@ -60,3 +60,15 @@ set_source_files_properties(platform/fault_smoke.cpp PROPERTIES COMPILE_OPTIONS 
 target_link_libraries(tlou_uwp_probe PRIVATE "${runtime_lib}" WindowsApp d3d12 dxgi)
 target_link_options(tlou_uwp_probe PRIVATE /APPCONTAINER)
 set_target_properties(tlou_uwp_probe PROPERTIES VS_GLOBAL_AppxPackage false VS_GLOBAL_AppxPackageSigningEnabled false)
+
+# Optional direct Vulkan ICD diagnostic. CI compiles against pinned Khronos
+# headers, but packages the driver only when explicitly supplied.
+set(TLOU_VULKAN_HEADERS "" CACHE PATH "Vulkan-Headers repository root")
+if(TLOU_VULKAN_HEADERS)
+  if(NOT EXISTS "${TLOU_VULKAN_HEADERS}/include/vulkan/vulkan.h")
+    message(FATAL_ERROR "Invalid TLOU_VULKAN_HEADERS")
+  endif()
+  target_sources(tlou_uwp_probe PRIVATE platform/dozen_probe.cpp)
+  target_include_directories(tlou_uwp_probe PRIVATE "${TLOU_VULKAN_HEADERS}/include")
+  target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_DOZEN_PROBE=1)
+endif()
