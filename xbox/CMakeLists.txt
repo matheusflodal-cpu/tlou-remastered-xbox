@@ -27,6 +27,7 @@ foreach(source IN ITEMS
       "/Fo${obj}" "${source}"
     DEPENDS "${source}" "${TLOU_ROOT}/gow3_pc/src/cpu_check.h"
       "${TLOU_ROOT}/.github/ci/abi/guest.h"
+      "${TLOU_ROOT}/gow3_pc/src/rwlock_rp.h"
     VERBATIM)
   list(APPEND runtime_objects "${obj}")
 endforeach()
