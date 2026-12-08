@@ -133,8 +133,15 @@ struct BlobPack::Mapping {
 
     bool Map(const std::filesystem::path& path) {
 #ifdef _WIN32
+#ifdef TLOU_UWP
+        CREATEFILE2_EXTENDED_PARAMETERS params{};
+        params.dwSize = sizeof(params);
+        params.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        file = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &params);
+#else
         file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
+#endif
         if (file == INVALID_HANDLE_VALUE) {
             return false;
         }
@@ -144,16 +151,25 @@ struct BlobPack::Mapping {
             return false;
         }
         size = uint64_t(length.QuadPart);
+#ifdef TLOU_UWP
+        section = CreateFileMappingFromApp(file, nullptr, PAGE_READONLY, 0, nullptr);
+#else
         section = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+#endif
         if (!section) {
             return false;
         }
+#ifdef TLOU_UWP
+        base = static_cast<const uint8_t*>(MapViewOfFileFromApp(section, FILE_MAP_READ, 0, 0));
+#else
         base = static_cast<const uint8_t*>(MapViewOfFile(section, FILE_MAP_READ, 0, 0, 0));
+#endif
         if (!base) {
             return false;
         }
         // The warm-up reads nearly all of it, in the order it was written: ask for the whole
         // file in large reads now (Windows 8 and later; a hint, failures are harmless).
+#ifndef TLOU_UWP
         using PrefetchFn = BOOL(WINAPI*)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
         static const auto prefetch = reinterpret_cast<PrefetchFn>(reinterpret_cast<void*>(
             GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory")));
@@ -161,6 +177,7 @@ struct BlobPack::Mapping {
             WIN32_MEMORY_RANGE_ENTRY range{const_cast<uint8_t*>(base), size_t(size)};
             prefetch(GetCurrentProcess(), 1, &range, 0);
         }
+#endif
         return true;
 #else
         fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
