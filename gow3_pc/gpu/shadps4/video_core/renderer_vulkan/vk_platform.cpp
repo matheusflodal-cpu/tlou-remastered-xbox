@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Include the vulkan platform specific header
-#if defined(ANDROID)
+#if defined(TLOU_UWP)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(ANDROID)
 #define VK_USE_PLATFORM_ANDROID_KHR
 #elif defined(_WIN64)
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -262,6 +267,49 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
                                   bool enable_crash_diagnostic) {
     LOG_INFO(Render_Vulkan, "Creating vulkan instance");
 
+#ifdef TLOU_UWP
+    // The packaged Dozen ICD is the only loader for the Xbox host. Do not
+    // use desktop layers, WSI surfaces or the system vulkan-1.dll.
+    ASSERT_MSG(window_type == Frontend::WindowSystemType::Headless,
+               "UWP requires headless Vulkan and the native CoreWindow present bridge");
+    ASSERT_MSG(!enable_validation && !enable_crash_diagnostic,
+               "Desktop Vulkan layers are unavailable on the packaged UWP ICD");
+    // The module must outlive the dispatcher and all Vulkan handles.
+    static const HMODULE driver = LoadPackagedLibrary(L"vulkan_dzn.dll", 0);
+    ASSERT_MSG(driver, "Packaged Dozen ICD unavailable: Win32 {}", GetLastError());
+    const auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        GetProcAddress(driver, "vk_icdGetInstanceProcAddr"));
+    ASSERT_MSG(get, "Packaged Dozen ICD has no instance proc resolver");
+    using Negotiate = VkResult(VKAPI_PTR*)(uint32_t*);
+    const auto negotiate = reinterpret_cast<Negotiate>(
+        GetProcAddress(driver, "vk_icdNegotiateLoaderICDInterfaceVersion"));
+    if (negotiate) {
+        uint32_t version = 5;
+        const VkResult result = negotiate(&version);
+        ASSERT_MSG(result == VK_SUCCESS && version >= 4,
+                   "Dozen ICD negotiation failed: result {}, interface {}", int(result), version);
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(get);
+    ASSERT_MSG(VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateInstance,
+               "Dozen ICD did not expose vkCreateInstance");
+    const vk::ApplicationInfo application_info = {
+        .pApplicationName = "TLOU Xbox",
+        .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
+        .pEngineName = "Original TLOU Vulkan renderer",
+        .engineVersion = VK_MAKE_VERSION(1, 0, 0),
+        .apiVersion = VK_API_VERSION_1_2,
+    };
+    const vk::InstanceCreateInfo ci = {.pApplicationInfo = &application_info};
+    auto [result, instance] = vk::createInstanceUnique(ci);
+    ASSERT_MSG(result == vk::Result::eSuccess && instance,
+               "Dozen instance creation failed: {}", vk::to_string(result));
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+    ASSERT_MSG(VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumeratePhysicalDevices &&
+               VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+               "Dozen instance dispatch is incomplete");
+    LOG_INFO(Render_Vulkan, "UWP packaged Dozen Vulkan 1.2 instance initialized");
+    return std::move(instance);
+#else
 #ifdef _WIN32
     // gow3 20 Nov 2026 (#194, #206): on laptops with an AMD integrated GPU and an NVIDIA one
     // (Ryzen 5 3550H + GTX 1650), the game stopped at a black window before the first "GPU 0:"
@@ -491,6 +539,7 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     std::fflush(stdout);
 
     return std::move(instance);
+#endif // TLOU_UWP
 }
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance) {
