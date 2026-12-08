@@ -2316,16 +2316,13 @@ int main(int argc, char **argv) {
         t[18] = 0xff; t[19] = 0xe0;
     }
     for (uint64_t i = 0; i < nr; ++i) {
-        uintptr_t value=tlou_boot_reloc_default(&relocs[i],(uintptr_t)image,(uintptr_t)traps,(uintptr_t)data_traps,page_size);
-        if (relocs[i].kind) {
-            uintptr_t resolved = runtime_resolve(names[relocs[i].value], relocs[i].kind == 2);
-            if (resolved) value = resolved + relocs[i].addend;
-            else if (native_libc && bindings[relocs[i].value]) {
-                uint64_t address=bindings[relocs[i].value];
-                if (binding_kinds[relocs[i].value]!=relocs[i].kind || !mapped(segments,ns,address,relocs[i].addend+1)) fail("native export kind/range mismatch");
-                value=(uintptr_t)image+address+relocs[i].addend;
-            }
-        }
+        uintptr_t value;
+        int resolved_import;
+        const char *reloc_error=tlou_boot_reloc_resolve(&relocs[i],(uintptr_t)image,
+            (uintptr_t)traps,(uintptr_t)data_traps,page_size,segments,ns,
+            (const char (*)[128])names,bindings,binding_kinds,native_libc,
+            runtime_resolve,&value,&resolved_import);
+        if(reloc_error) fail(reloc_error);
         tlou_boot_reloc_write(image,&relocs[i],value);
     }
     if (check_imports) {
