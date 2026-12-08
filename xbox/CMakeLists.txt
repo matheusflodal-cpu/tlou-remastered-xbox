@@ -12,6 +12,7 @@ set(runtime_dir "${CMAKE_CURRENT_BINARY_DIR}/runtime-objects/$<CONFIG>")
 set(runtime_objects "")
 foreach(source IN ITEMS
     "${CMAKE_CURRENT_LIST_DIR}/platform/runtime_smoke.c"
+    "${CMAKE_CURRENT_LIST_DIR}/platform/low_map.c"
     "${TLOU_ROOT}/gow3_pc/src/cpu_check.c"
     "${TLOU_ROOT}/.github/ci/abi/guest.c")
   get_filename_component(stem "${source}" NAME_WE)
