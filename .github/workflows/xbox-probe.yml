@@ -16,13 +16,20 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned Vulkan headers
+        uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 29f979ee5aa58b7b005f805ea8df7a855c39ff37
+          path: out/vulkan-headers
+          persist-credentials: false
       - name: Configure UWP
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           where clang-cl || exit /b 1
           clang-cl --version || exit /b 1
-          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" || exit /b 1
+          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" "-DTLOU_VULKAN_HEADERS=%CD%/out/vulkan-headers" || exit /b 1
       - name: Compile and link
         shell: cmd
         run: |
