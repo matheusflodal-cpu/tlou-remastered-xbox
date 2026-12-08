@@ -7,6 +7,7 @@
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "guest_tls.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,7 +67,6 @@ static size_t created, joined_count, exited;
 void runtime_set_main_tls(const void *data,uint64_t filesz,uint64_t memsz,uint64_t align) {
     tls_template=data; tls_filesz=filesz; tls_memsz=memsz; tls_align=align ? align : 16;
 }
-static uint64_t tls_offset(void) { return (tls_memsz+tls_align-1)&~(tls_align-1); }
 #ifdef _WIN32
 /* TEB TlsSlots[64] start at gs:0x1480; slots 64+ live elsewhere and cannot be used. */
 static DWORD tls_slot=TLS_OUT_OF_INDEXES;
@@ -81,26 +81,23 @@ static void set_gs(void *base) {
     runtime_thread_tcb_offset();
     if (!TlsSetValue(tls_slot,base)) { fprintf(stderr,"STOP: TlsSetValue failed (%lu)\n",GetLastError()); exit(21); }
 }
-#define tls_block_alloc(size) _aligned_malloc(size,64)
+#define tls_block_alloc(size,align) _aligned_malloc(size,align)
 #else
 static void set_gs(void *base) {
     if (syscall(SYS_arch_prctl,ARCH_SET_GS,(unsigned long)base)) { perror("STOP: arch_prctl(ARCH_SET_GS)"); exit(21); }
 }
-#define tls_block_alloc(size) aligned_alloc(64,size)
+#define tls_block_alloc(size,align) aligned_alloc(align,size)
 #endif
 /* Build TCB/static TLS for the calling host thread and point GS at it. */
 static void attach(GuestThread *t) {
-    uint64_t offset=tls_offset();
-    size_t total=offset+256;
-    unsigned char *block=tls_block_alloc((total+63)&~(size_t)63);
-    if (!block) { fputs("Cannot allocate guest TLS\n",stderr); exit(1); }
-    memset(block,0,total);
-    if (tls_filesz) memcpy(block,tls_template,tls_filesz);
-    uint64_t *tcb=(uint64_t *)(block+offset);
+    size_t offset,allocation,alignment;
+    if(!tlou_tls_layout(tls_filesz,tls_memsz,tls_align,&offset,&allocation,&alignment)) {
+        fputs("Invalid guest TLS layout\n",stderr); exit(21);
+    }
+    unsigned char *block=tls_block_alloc(allocation,alignment);
+    if(!block) { fputs("Cannot allocate guest TLS\n",stderr); exit(1); }
     static uint64_t dtv[3];
-    tcb[0]=(uint64_t)(uintptr_t)tcb;         /* tcb_self */
-    tcb[1]=(uint64_t)(uintptr_t)dtv;         /* tcb_dtv (static module only) */
-    tcb[2]=(uint64_t)(uintptr_t)t;           /* tcb_thread */
+    uint64_t *tcb=tlou_tls_init(block,offset,tls_template,(size_t)tls_filesz,dtv,t);
     t->tls_block=block; t->tcb=tcb;
     set_gs(tcb);
     current=t;
