@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/ir/type.h"
+#include "shader_recompiler/frontend/control_flow_graph.h"
 
 namespace Common::Log {
 bool ShouldLog(Level) { return false; }
@@ -36,6 +37,23 @@ extern "C" int tlou_original_gcn_selftest() noexcept {
         if(Shader::IR::NameOf(Type::U32)!="U32"||
            !Shader::IR::AreTypesCompatible(Type::Opaque,Type::F32)||
            Shader::IR::AreTypesCompatible(Type::U32,Type::F32)) return 5;
+        // A conditional branch at PC 4 chooses the add at PC 8 or the
+        // add at PC 16. Both paths converge on S_ENDPGM at PC 20.
+        const u32 graph_words[]={0x80020100u,0xbf840002u,0x80040302u,0xbf820001u,0x80040502u,0xbf810000u};
+        GcnCodeSlice graph_slice(graph_words,graph_words+6);
+        std::vector<GcnInst> insts;
+        while(!graph_slice.atEnd()) insts.push_back(decoder.decodeInstruction(graph_slice));
+        Common::ObjectPool<Block> pool{8};
+        CFG graph{pool,insts};
+        auto it=graph.begin();
+        if(it==graph.end()||it->begin!=0||it->end!=8||it->cond!=Shader::IR::Condition::Scc0||
+           !it->branch_true||!it->branch_false||it->branch_true->begin!=16||it->branch_false->begin!=8) return 7;
+        auto* true_path=it->branch_true;
+        auto* false_path=it->branch_false;
+        if(!true_path->branch_true||true_path->branch_true!=false_path->branch_true||
+           true_path->branch_true->begin!=20||true_path->branch_true->num_predecessors!=2||
+           true_path->branch_true->end_class!=EndClass::Exit) return 8;
+        if(std::distance(graph.begin(),graph.end())!=4||graph.Dot().find("digraph shader")==std::string::npos) return 9;
         return 0;
     } catch(...) { return 6; }
 }
