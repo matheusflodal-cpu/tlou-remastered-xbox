@@ -7,6 +7,7 @@ endif()
 get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(GPU "${ROOT}/gow3_pc/gpu")
 set(DEPS "${ROOT}/out")
+set(TLOU_CORE_VULKAN_HEADERS "${DEPS}/vulkan-headers" CACHE PATH "Renderer core Vulkan headers")
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -63,7 +64,7 @@ target_include_directories(tlou_renderer_core PRIVATE
     "${DEPS}/renderer-boost/include" "${DEPS}/robin-map/include"
     "${DEPS}/renderer-xbyak" "${DEPS}/renderer-zydis/include"
     "${DEPS}/renderer-zycore/include" "${DEPS}/renderer-xxhash"
-    "${DEPS}/vulkan-headers/include" "${DEPS}/renderer-vma/include"
+    "${TLOU_CORE_VULKAN_HEADERS}/include" "${DEPS}/renderer-vma/include"
     "${DEPS}/renderer-sdl/include"
     "${GPU}/third_party/sirit/include"
     "${GPU}/third_party/sirit/externals/SPIRV-Headers/include")
@@ -88,3 +89,9 @@ target_compile_options(tlou_renderer_device_link_test PRIVATE ${renderer_options
 target_compile_options(tlou_renderer_core PRIVATE /Gy)
 target_link_options(tlou_renderer_device_link_test PRIVATE /OPT:REF /OPT:ICF)
 target_link_libraries(tlou_renderer_device_link_test PRIVATE tlou_renderer_core WindowsApp)
+
+# Same test compiled as a C-ABI entry for the existing UWP diagnostic host.
+add_library(tlou_renderer_device_probe STATIC device_link_test.cpp)
+target_include_directories(tlou_renderer_device_probe PRIVATE ${renderer_includes})
+target_compile_definitions(tlou_renderer_device_probe PRIVATE ${renderer_definitions} TLOU_PACKAGED_DEVICE_TEST=1)
+target_compile_options(tlou_renderer_device_probe PRIVATE ${renderer_options} /Gy)
