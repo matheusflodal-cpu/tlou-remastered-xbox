@@ -218,7 +218,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_texture(uint32_t*,size_t,size_t*,int,void (*)(const char*)) noexcept;
-extern "C" int tlou_full_compiler_vertex(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_vertex(uint32_t*,size_t,size_t*,int,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
@@ -241,7 +241,8 @@ struct ProbeDraw {
     bool texture_test=false;
     bool sampler_test=false;
     bool indexed_test=false;
-    static constexpr VkDeviceSize index_offset=1024;
+    bool vertex_fetch=false;
+    static constexpr VkDeviceSize index_offset=1024,vertex_offset=2048,vertex_bytes=96;
     VkSampler texture_sampler=VK_NULL_HANDLE;
     VkImage textures[2]{};
     VkDeviceMemory texture_memory[2]{};
@@ -273,7 +274,8 @@ struct ProbeDraw {
         constexpr VkDeviceSize pitch=64*4, slice=pitch*2;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         static_assert(slice*2==index_offset);
-        bi.size=slice*2+(indexed_test?6*sizeof(uint16_t):0);
+        if(vertex_fetch&&vertex_offset%properties.limits.minStorageBufferOffsetAlignment)return 185;
+        bi.size=vertex_fetch?vertex_offset+vertex_bytes:slice*2+(indexed_test?6*sizeof(uint16_t):0);
         bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if(sampler_test)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if(indexed_test)bi.usage|=VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
@@ -297,6 +299,14 @@ struct ProbeDraw {
             const uint16_t indices[6]={0,0,0,5,7,6};
             std::memcpy(static_cast<unsigned char*>(mapped)+index_offset,indices,sizeof(indices));
         }
+        if(vertex_fetch) {
+            const float records[3][8]={
+                {99,99,-1,-1,0.5f,1,99,99},
+                {99,99, 3,-1,0.5f,1,99,99},
+                {99,99,-1, 3,0.5f,1,99,99}};
+            static_assert(sizeof(records)==vertex_bytes);
+            std::memcpy(static_cast<unsigned char*>(mapped)+vertex_offset,records,sizeof(records));
+        }
         VkResult flush=VK_SUCCESS;
         if(!(memory_properties.memoryTypes[bt].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
             VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -315,6 +325,11 @@ struct ProbeDraw {
             host.offset=index_offset;host.size=6*sizeof(uint16_t);
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,0,0,nullptr,1,&host,0,nullptr);
             log("Original vertex index data uploaded: PASS (uint16, firstIndex=3, vertexOffset=-5)");
+        }
+        if(vertex_fetch) {
+            host.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;host.offset=vertex_offset;host.size=vertex_bytes;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,0,0,nullptr,1,&host,0,nullptr);
+            log("Original V# vertex records uploaded: PASS");
         }
         for(unsigned i=0;i<2;++i) {
             VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -348,10 +363,12 @@ struct ProbeDraw {
             barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
         }
-        VkDescriptorSetLayoutBinding bindings[3]{};
-        bindings[0]={sampler_test?1u:0u,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
-        bindings[1]={2,VK_DESCRIPTOR_TYPE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
-        bindings[2]={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
+        const uint32_t vertex_bindings=vertex_fetch?2u:sampler_test?1u:0u;
+        VkDescriptorSetLayoutBinding bindings[4]{};
+        bindings[0]={vertex_bindings,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        bindings[1]={vertex_bindings+1,VK_DESCRIPTOR_TYPE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        bindings[2]={vertex_fetch?1u:0u,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
+        bindings[3]={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
         if(sampler_test) {
             VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
             si.magFilter=si.minFilter=VK_FILTER_LINEAR;
@@ -361,9 +378,9 @@ struct ProbeDraw {
             if(vkCreateSampler(device,&si,nullptr,&texture_sampler)!=VK_SUCCESS)return 184;
         }
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.bindingCount=sampler_test?3:1;dl.pBindings=bindings;
+        dl.bindingCount=vertex_fetch?4:sampler_test?3:1;dl.pBindings=bindings;
         if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&flat_layout)!=VK_SUCCESS)return 181;
-        VkDescriptorPoolSize ps[3]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_SAMPLER,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
+        VkDescriptorPoolSize ps[3]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_SAMPLER,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,vertex_fetch?4u:2u}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets=2;dp.poolSizeCount=sampler_test?3:1;dp.pPoolSizes=ps;
         if(vkCreateDescriptorPool(device,&dp,nullptr,&flat_pool)!=VK_SUCCESS)return 182;
@@ -375,14 +392,14 @@ struct ProbeDraw {
         for(unsigned i=0;i<2;++i) {
             infos[i].imageView=texture_views[i];infos[i].imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=flat_sets[i];
-            writes[i].dstBinding=sampler_test?1u:0u;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            writes[i].dstBinding=vertex_bindings;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             writes[i].pImageInfo=&infos[i];
         }
         vkUpdateDescriptorSets(device,2,writes,0,nullptr);
         if(sampler_test) {
             VkDescriptorImageInfo si{};si.sampler=texture_sampler;
             for(unsigned i=0;i<2;++i) {
-                writes[i].dstBinding=2;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLER;
+                writes[i].dstBinding=vertex_bindings+1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLER;
                 writes[i].pImageInfo=&si;
             }
             vkUpdateDescriptorSets(device,2,writes,0,nullptr);
@@ -391,10 +408,18 @@ struct ProbeDraw {
             // instead of requiring optional nullDescriptor support.
             VkDescriptorBufferInfo clip{staging,0,96};
             for(unsigned i=0;i<2;++i) {
-                writes[i].dstBinding=0;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[i].dstBinding=vertex_fetch?1u:0u;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 writes[i].pImageInfo=nullptr;writes[i].pBufferInfo=&clip;
             }
             vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+            if(vertex_fetch) {
+                VkDescriptorBufferInfo positions{staging,vertex_offset,vertex_bytes};
+                for(unsigned i=0;i<2;++i) {
+                    writes[i].dstBinding=0;writes[i].pBufferInfo=&positions;
+                }
+                vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+                log("Original V# vertex storage descriptor binding: PASS");
+            }
             log("Original vertex clip-plane and fragment texture/sampler bindings: PASS");
             log("Original sampler linear clamp Vulkan binding: PASS");
         }
@@ -531,7 +556,7 @@ struct ProbeDraw {
         std::vector<uint32_t> translated_vertex(4096);
         if(sampler_test) {
             size_t count=0;
-            int result=tlou_full_compiler_vertex(translated_vertex.data(),translated_vertex.size(),&count,log);
+            int result=tlou_full_compiler_vertex(translated_vertex.data(),translated_vertex.size(),&count,vertex_fetch?1:0,log);
             if(result) {char msg[100];snprintf(msg,sizeof(msg),"Original GCN vertex FAILED stage %d",result);log(msg);return 190+result;}
             sm.codeSize=count*sizeof(uint32_t);sm.pCode=translated_vertex.data();
         }
@@ -565,7 +590,7 @@ struct ProbeDraw {
         uint32_t flat[2][17]{};
         uint32_t aux[32]{};
         if(texture_test) {
-            int texture=tlou_full_compiler_texture(translated.data(),translated.size(),&translated_words,sampler_test?1:0,log);
+            int texture=tlou_full_compiler_texture(translated.data(),translated.size(),&translated_words,vertex_fetch?2:sampler_test?1:0,log);
             if(texture) {char msg[100];snprintf(msg,sizeof(msg),"Original texture translation FAILED stage %d",texture);log(msg);return 160+texture;}
             int result=prepare_texture(cmd,log);
             if(result)return result;
@@ -585,6 +610,7 @@ struct ProbeDraw {
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 #ifdef TLOU_FULL_COMPILER_PROBE
         VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,128};
+        if(vertex_fetch)push.stageFlags|=VK_SHADER_STAGE_VERTEX_BIT;
         li.pushConstantRangeCount=1; li.pPushConstantRanges=&push;
         li.setLayoutCount=1;li.pSetLayouts=&flat_layout;
 #endif
@@ -657,7 +683,7 @@ struct ProbeDraw {
         vkCmdBeginRenderingKHR(cmd,&ri);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 #ifdef TLOU_FULL_COMPILER_PROBE
-        vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(aux),aux);
+        vkCmdPushConstants(cmd,layout,push.stageFlags,0,sizeof(aux),aux);
         if(indexed_test) {
             vkCmdBindIndexBuffer(cmd,staging,index_offset,VK_INDEX_TYPE_UINT16);
             // A degenerate triangle must leave the right half untouched.
@@ -688,7 +714,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false,bool vertex_fetch=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -731,6 +757,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     draw.texture_test=texture_test;
     draw.sampler_test=sampler_test;
     draw.indexed_test=indexed_test;
+    draw.vertex_fetch=vertex_fetch;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
@@ -861,6 +888,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
         if(use_draw&&sampler_test)log("Original GCN vertex triangle rasterization and fragment output: PASS (921600 pixels)");
+        if(use_draw&&vertex_fetch)log("Original GCN V# vertex buffer geometry: PASS (921600 pixels, indexed MUBUF loads, stride 32, offset 8)");
         if(use_draw&&indexed_test)log("Original GCN indexed geometry: PASS (921600 pixels; uint16; firstIndex=3; vertexOffset=-5; degenerate sentinel untouched)");
         if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
@@ -1035,7 +1063,9 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     if(texel_draw)return texel_draw;
                     int vertex_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true);
                     if(vertex_draw)return vertex_draw;
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true);
+                    int indexed_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true,true);
+                    if(indexed_draw)return indexed_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true,true);
 #else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
 #endif
