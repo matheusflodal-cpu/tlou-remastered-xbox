@@ -486,6 +486,14 @@ public:
         return push_descriptor_props.maxPushDescriptors;
     }
 
+    bool SupportsNullDescriptors() const {
+#ifdef TLOU_UWP
+        return null_descriptors;
+#else
+        return true; // Required by the existing desktop device path.
+#endif
+    }
+
     /// Returns the maximum size of a single VkDeviceMemory
     vk::DeviceSize MaxMemoryAllocationSize() const {
         return vk11_props.maxMemoryAllocationSize;
@@ -682,6 +690,9 @@ private:
     bool compute_shader_derivatives{};
     bool mixed_float_dot_product{}; // gow3: VK_VALVE_shader_mixed_float_dot_product (FSR 4.1.1)
     bool supports_memory_budget{};
+#ifdef TLOU_UWP
+    bool null_descriptors{};
+#endif
     bool supports_block_texel_view{};
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;
