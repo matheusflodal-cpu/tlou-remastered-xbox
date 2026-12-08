@@ -112,8 +112,8 @@ extern "C" int tlou_full_compiler_fragment(uint32_t* out,size_t capacity,size_t*
 }
 
 extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* count,
-    uint32_t* flat_a,uint32_t* flat_b,void (*log)(const char*)) noexcept {
-    if(!code||!count||!flat_a||!flat_b||!log) return 1;
+    uint32_t* flat_a,uint32_t* flat_b,uint32_t* aux,void (*log)(const char*)) noexcept {
+    if(!code||!count||!flat_a||!flat_b||!aux||!log) return 1;
     *count=0;
     try {
         // Hand-authored GCN: load s2 from [s0:s1 + 4], use it as red
@@ -166,10 +166,29 @@ extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* cou
         log("Original SRT walker bytecode registration and execution: PASS");
         Shader::Backend::Bindings bindings{};
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
-        if(binary.size()<5||binary[0]!=0x07230203u||bindings.buffer!=1||
-           bindings.unified!=1||info.buffers.size()!=1||
-           info.buffers[0].buffer_type!=Shader::BufferType::Flatbuf||
-           bindings.user_data||binary.size()>capacity||Shader::FlatbufUniform()) return 6;
+        char detail[256];
+        std::snprintf(detail,sizeof(detail),
+            "Original SRT binding metadata: words=%zu buffers=%zu buffer=%u unified=%u user_data=%u mask=%08x uniform=%u",
+            binary.size(),info.buffers.size(),unsigned(bindings.buffer),unsigned(bindings.unified),
+            unsigned(bindings.user_data),unsigned(info.ud_mask.mask),unsigned(Shader::FlatbufUniform()));
+        log(detail);
+        if(binary.size()<5||binary[0]!=0x07230203u||binary.size()>capacity) return 11;
+        if(bindings.buffer!=1||bindings.unified!=1||info.buffers.size()!=1||
+           info.buffers[0].buffer_type!=Shader::BufferType::Flatbuf) return 12;
+        if(Shader::FlatbufUniform()) return 13;
+        // Scalar-load address operands may still occupy user-data slots in
+        // the original IR even when the backend reads from the flat buffer.
+        // Preserve the actual original push-data ABI, not an all-zero block.
+        if(bindings.user_data!=info.ud_mask.NumRegs()||bindings.user_data>16||
+           (info.ud_mask.mask&0xffff0000u)) return 14;
+        Shader::PushData push{};
+        Shader::Backend::Bindings push_binding{};
+        info.PushUd(push_binding,push);
+        if(push_binding.user_data!=bindings.user_data) return 15;
+        static_assert(sizeof(push)<=128);
+        std::memset(aux,0,128);
+        std::memcpy(aux,&push,sizeof(push));
+        log("Original SRT push-data packing: PASS");
         char msg[120];std::snprintf(msg,sizeof(msg),"Original resource-backed SPIR-V generation: PASS (%zu words; 1 flat buffer)",binary.size());log(msg);
         // Two actual walker snapshots for the same translated shader. Do not
         // synthesize or patch the SPIR-V or its flattened constant offset.
