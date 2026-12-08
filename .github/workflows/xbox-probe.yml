@@ -13,9 +13,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure UWP
-        run: cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 -T ClangCL "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0"
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          where clang-cl || exit /b 1
+          clang-cl --version || exit /b 1
+          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" || exit /b 1
       - name: Compile and link
-        run: cmake --build out/xbox-probe --config Release
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake --build out/xbox-probe --config Release || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
           name: xbox-probe-unpackaged
