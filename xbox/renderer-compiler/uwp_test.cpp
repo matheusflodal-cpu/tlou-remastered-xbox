@@ -299,9 +299,13 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
             log("Original GCN IMAGE_SAMPLE_LZ and T#/S# linear clamp sampler discovery: PASS");
         } else log("Original GCN IMAGE_LOAD and T# resource discovery: PASS");
         Shader::Backend::Bindings bindings{};
+        // The sampler draw follows the translated vertex stage, whose clip
+        // plane buffer consumes set 0 binding 0. Match the real renderer's
+        // cumulative stage binding allocation.
+        if(sample){bindings.buffer=1;bindings.unified=1;}
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
         if(binary.size()<5||binary[0]!=0x07230203u||bindings.unified!=bindings.buffer+(sample?2u:1u)||
-           bindings.buffer!=info.buffers.size()) return 5;
+           bindings.buffer!=info.buffers.size()+(sample?1u:0u)) return 5;
         // Check actual emitted OpImageFetch (SPIR-V opcode 95), not merely
         // the presence of an image resource or a successful compiler return.
         size_t fetches=0;
@@ -312,7 +316,7 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
             i+=length;
         }
         if(fetches!=1)return 7;
-        if(bindings.buffer||bindings.user_data||bindings.unified!=(sample?2u:1u)||binary.size()>capacity)return 10;
+        if(bindings.buffer!=(sample?1u:0u)||bindings.user_data||bindings.unified!=(sample?3u:1u)||binary.size()>capacity)return 10;
         std::memcpy(code,binary.data(),binary.size()*sizeof(u32));
         *count=binary.size();
         char msg[180];std::snprintf(msg,sizeof(msg),
@@ -354,16 +358,26 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
         log("Original GCN vertex TranslateProgram: START");
         Shader::Pools pools;
         auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        char metadata[240];
+        std::snprintf(metadata,sizeof(metadata),"Original vertex metadata: failed=%u blocks=%zu dma=%u buffers=%zu images=%zu samplers=%zu ud=%08x vertex_id=%u",
+            unsigned(info.translation_failed),program.blocks.size(),unsigned(info.uses_dma),
+            info.buffers.size(),info.images.size(),info.samplers.size(),unsigned(info.ud_mask.mask),
+            unsigned(info.loads.Get(Shader::IR::Attribute::VertexId)));log(metadata);
         if(info.translation_failed||program.blocks.empty()||info.uses_dma||
-           !info.buffers.empty()||!info.images.empty()||!info.samplers.empty()||
+           !info.images.empty()||!info.samplers.empty()||
            info.ud_mask.mask||!info.loads.Get(Shader::IR::Attribute::VertexId))return 2;
+        // LowerUserClipPlanes always declares a storage buffer, even for
+        // the zero-mask permutation. Preserve the original stage ABI.
+        if(info.buffers.size()!=1||info.buffers[0].buffer_type!=Shader::BufferType::ClipPlanes||
+           runtime.hw.vs.user_clip_plane_mask!=0)return 9;
+        log("Original vertex clip-plane storage binding: PASS (disabled planes)");
         for(u32 c=0;c<4;++c)
             if(!info.stores.Get(Shader::IR::Attribute::Position0,c))return 3;
         log("Original GCN vertex ID and POS0 export: PASS");
         Shader::Backend::Bindings bindings{};
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
         if(binary.size()<5||binary[0]!=0x07230203u||binary.size()>capacity||
-           bindings.buffer||bindings.unified||bindings.user_data)return 4;
+           bindings.buffer!=1||bindings.unified!=1||bindings.user_data)return 4;
         bool entry=false,position=false,vertex_index=false;
         for(size_t i=5;i<binary.size();) {
             const u32 header=binary[i];const size_t n=header>>16;
