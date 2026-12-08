@@ -57,3 +57,56 @@ extern "C" int tlou_full_compiler_compute(uint32_t* out,size_t capacity,size_t* 
     } catch(const std::exception& e) { log(e.what()); return 4; }
     catch(...) { return 5; }
 }
+
+extern "C" int tlou_full_compiler_fragment(uint32_t* out,size_t capacity,size_t* count,
+    void (*log)(const char*)) noexcept {
+    if(!out||!count||!log) return 1;
+    *count=0;
+    try {
+        // Hand-authored GCN, not extracted from a game: the original compiler
+        // must export RGBA=(1,0,1,1) to MRT0. Inline float 1.0 = 242,
+        // inline integer zero = 128. VOP1 V_MOV_B32 opcode = 1.
+        constexpr auto mov=[](u32 dst,u32 src){return 0x7e000200u|(dst<<17)|src;};
+        const std::array<u32,9> words{
+            0xbeeb03ffu,0u,
+            mov(0,242),mov(1,128),mov(2,242),mov(3,242),
+            0xf800080fu,0x03020100u, // exp mrt0 v0,v1,v2,v3 done, en=15
+            0xbf810000u};
+        const std::array<u32,16> ud{};
+        Shader::Info info{};
+        info.hw_stage=Shader::HwStage::Fragment; info.sw_stage=Shader::SwStage::Fragment;
+        info.pgm_base=reinterpret_cast<VAddr>(words.data()); info.user_data=ud;
+        Shader::RuntimeInfo runtime{};
+        runtime.Initialize(info.hw_stage,info.sw_stage);
+        runtime.props.num_allocated_vgprs=4;
+        auto& cb=runtime.hw.fs.color_buffers[0];
+        cb.data_format=AmdGpu::DataFormat::Format8_8_8_8;
+        cb.num_format=AmdGpu::NumberFormat::Unorm;
+        cb.num_conversion=AmdGpu::NumberConversion::None;
+        cb.export_format=AmdGpu::ShaderExportFormat::ABGR_32;
+        cb.swizzle.array={AmdGpu::CompSwizzle::Red,AmdGpu::CompSwizzle::Green,
+                          AmdGpu::CompSwizzle::Blue,AmdGpu::CompSwizzle::Alpha};
+        Shader::Profile profile{};
+        profile.supported_spirv=0x00010300; profile.subgroup_size=64;
+        profile.max_shared_memory_size=32768;
+        profile.max_viewport_width=1280; profile.max_viewport_height=720;
+        log("Original GCN fragment TranslateProgram: START");
+        Shader::Pools pools;
+        auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        if(info.translation_failed||program.blocks.empty()||program.ins_list.size()!=7||
+           info.srt_info.walker_func||info.uses_dma||!info.buffers.empty()||
+           !info.images.empty()||!info.samplers.empty()||info.ud_mask.mask||info.mrt_mask!=1) return 2;
+        for(u32 c=0;c<4;++c)
+            if(!info.stores.Get(Shader::IR::Attribute::RenderTarget0,c)) return 6;
+        log("Original GCN fragment TranslateProgram and MRT0 export: PASS");
+        Shader::Backend::Bindings bindings{};
+        auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
+        if(binary.size()<5||binary[0]!=0x07230203u||binary[1]!=0x00010300u||
+           binary.size()>capacity||bindings.unified||bindings.buffer||bindings.user_data) return 3;
+        std::memcpy(out,binary.data(),binary.size()*4);
+        *count=binary.size();
+        char msg[100]; std::snprintf(msg,sizeof(msg),"Original GCN fragment EmitSPIRV: PASS (%zu words)",*count); log(msg);
+        return 0;
+    } catch(const std::exception& e) { log(e.what()); return 4; }
+    catch(...) { return 5; }
+}
