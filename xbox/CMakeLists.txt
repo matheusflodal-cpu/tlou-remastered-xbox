@@ -31,6 +31,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/.github/ci/abi/guest.h"
       "${TLOU_ROOT}/gow3_pc/src/rwlock_rp.h"
       "${TLOU_ROOT}/gow3_pc/src/runtime.h"
+      "${TLOU_ROOT}/gow3_pc/src/boot_header.h"
       "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_swap.inc"
