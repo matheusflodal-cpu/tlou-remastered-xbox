@@ -180,7 +180,11 @@ vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout set_layout) {
 
 void DescriptorHeap::CreateDescriptorPool() {
     const vk::DescriptorPoolCreateInfo pool_info = {
+#ifndef TLOU_UWP
         .flags = vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind,
+#endif
+        // UWP allocates fresh conventional sets and updates before binding.
+        // Reuse remains gated by the original timeline semaphore ticks.
         .maxSets = descriptor_heap_count,
         .poolSizeCount = static_cast<u32>(pool_sizes.size()),
         .pPoolSizes = pool_sizes.data(),
