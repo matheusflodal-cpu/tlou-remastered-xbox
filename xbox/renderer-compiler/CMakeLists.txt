@@ -73,6 +73,7 @@ add_executable(tlou_shader_link_test
     "${GPU}/shadps4/common/decoder.cpp"
     "${GPU}/shadps4/common/signal_context.cpp"
     "${GPU}/shadps4/common/io_file.cpp"
+    "${GPU}/shadps4/common/ntapi.cpp"
     "${GPU}/shadps4/common/error.cpp"
     "${GPU}/shadps4/common/path_util.cpp"
     "${GPU}/shim/gow3_movie.cpp")
@@ -80,7 +81,7 @@ get_target_property(compiler_includes tlou_shader_compiler INCLUDE_DIRECTORIES)
 target_include_directories(tlou_shader_link_test PRIVATE ${compiler_includes})
 target_compile_definitions(tlou_shader_link_test PRIVATE
     NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY
-    ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
+    ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG TLOU_HOSTED_SDK_HAS_APC_FLAGS=1)
 target_compile_options(tlou_shader_link_test PRIVATE
     /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
     /FIoptional /FIbit /FIcstring
