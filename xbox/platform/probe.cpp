@@ -21,6 +21,7 @@ using namespace winrt::Windows::UI::Core;
 
 // Open, write, flush and close at each checkpoint so that a later crash
 // or blocked graphics call cannot hide the last completed step.
+extern "C" int tlou_uwp_memory_snapshot(uint64_t*, uint64_t*) noexcept;
 extern "C" int tlou_probe_cpu(char* missing, size_t capacity);
 extern "C" int tlou_probe_abi(void);
 extern "C" int tlou_probe_region_lock(void);
@@ -208,8 +209,13 @@ static void run_diagnostics() {
         init_apartment(apartment_type::multi_threaded);
         checkpoint("Worker: apartment initialized");
         checkpoint("Memory query: START");
-        checkpoint("Memory limit MiB: " + std::to_string(
-            winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() >> 20));
+        uint64_t memory_used = 0, memory_limit = 0;
+        if (tlou_uwp_memory_snapshot(&memory_used, &memory_limit)) {
+            checkpoint("Memory limit MiB: " + std::to_string(memory_limit >> 20));
+            checkpoint("Memory used MiB: " + std::to_string(memory_used >> 20));
+        } else {
+            checkpoint("Memory snapshot: FAILED");
+        }
         checkpoint("D3D12CreateDevice: START");
         Microsoft::WRL::ComPtr<ID3D12Device> device;
         HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
@@ -230,7 +236,7 @@ static void run_diagnostics() {
         checkpoint("Original region lock: START");
         const int region_lock = tlou_probe_region_lock();
         checkpoint(region_lock == 0 ? "Original region lock: PASS" : "Original region lock: FAILED stage " + std::to_string(region_lock));
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
