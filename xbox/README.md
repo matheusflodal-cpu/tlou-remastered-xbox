@@ -21,7 +21,7 @@ Packaging uses MakeAppx and a fresh self-signed test certificate; the public cer
 User-tested on Xbox Series S in Dev Mode, App type Game:
 - Build #9: activation, worker, memory query and D3D12 device creation passed; app memory limit 5120 MiB.
 - Build #10 (1.0.1.0): same results plus VirtualAllocFromApp, RW-to-RX VirtualProtectFromApp and a synthetic x64 function returning 42. Final checkpoint: Diagnostics: PASS.
-- Build #12: original CPU feature check plus synthetic integer, floating-point and callback System V ABI passed on the console.\n- Build #13: fixed guest placeholders at 64 GiB, 16 KiB splits, live aliases, 4 KiB protection and remap preservation passed on the console.\n- Build #14: the UWP low-address allocator for loader images, stacks and trampolines passed on the console.\n- These are bounded diagnostic results, not full guest loader, graphics presentation or game compatibility.
+- Build #12: original CPU feature check plus synthetic integer, floating-point and callback System V ABI passed on the console.\n- Build #13: fixed guest placeholders at 64 GiB, 16 KiB splits, live aliases, 4 KiB protection and remap preservation passed on the console.\n- Build #14: the UWP low-address allocator for loader images, stacks and trampolines passed on the console.\n- Build #15: the original reader-preferring region lock passed with a queued writer and nested read on the console.\n- These are bounded diagnostic results, not full guest loader, graphics presentation or game compatibility.
 
 ## Next milestones
 
@@ -37,3 +37,9 @@ References (no upstream code copied in this milestone):
 - https://github.com/ravencaio/tlou-remastered-pc
 
 No gameplay, rendering benchmark, or successful execution of game code is claimed.
+
+## UWP paging integration notes
+
+Reference: Cosmo/gow3_xbox commit fe8c66ed3a9bf151557c8f0af57009bdc955b042, xbox/platform/guest_memory.inc and guest_swap.inc. Keep the TLOU VMA table, direct/flexible allocator semantics, reader-preference lock, timing hooks and GPU backing APIs. The reference UWP backend does not expose the TLOU-specific read_backing/copy_backing contract; these operations must avoid guest/GPU page faults, preserve protections and read valid data from committed, aliased, saved and swapped pages. Do not replace them with raw guest pointer reads. Keep the reported retail direct memory size (4608 MiB) distinct from the internal pool (5056 MiB default) and from the OS memory limit.
+
+platform/pager_host.cpp provides a no-throw C boundary for app memory usage/limit, MTA initialization and a package-local swap path. A zero return is a failure, not a valid budget; the pager must not start on failure. No swap file is opened yet. Future integration must validate on-demand commits, alias lifetime, partial unmap/protection, backing reads/writes and page-out/page-in integrity before entering game code. Do not infer performance from the current diagnostics.
