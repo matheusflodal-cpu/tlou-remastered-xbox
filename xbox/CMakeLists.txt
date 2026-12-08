@@ -13,6 +13,8 @@ set(runtime_objects "")
 foreach(source IN ITEMS
     "${CMAKE_CURRENT_LIST_DIR}/platform/runtime_smoke.c"
     "${CMAKE_CURRENT_LIST_DIR}/platform/low_map.c"
+    "${CMAKE_CURRENT_LIST_DIR}/platform/memory_smoke_support.c"
+    "${TLOU_ROOT}/gow3_pc/src/runtime_memory.c"
     "${TLOU_ROOT}/gow3_pc/src/cpu_check.c"
     "${TLOU_ROOT}/.github/ci/abi/guest.c")
   get_filename_component(stem "${source}" NAME_WE)
@@ -21,13 +23,18 @@ foreach(source IN ITEMS
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${runtime_dir}"
     COMMAND "${TLOU_CLANG_CL}" /nologo /TC /c /O2
       "$<IF:$<CONFIG:Debug>,/MDd,/MD>" /clang:-std=c11 /clang:-mno-red-zone
-      /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_CRT_SECURE_NO_WARNINGS
+      /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DTLOU_UWP=1 /D_CRT_SECURE_NO_WARNINGS
       /DWIN32_LEAN_AND_MEAN /DNOMINMAX
-      "/I${TLOU_ROOT}/gow3_pc/src" "/I${TLOU_ROOT}/.github/ci/abi"
+      "/I${CMAKE_CURRENT_LIST_DIR}/platform" "/I${TLOU_ROOT}/gow3_pc/src" "/I${TLOU_ROOT}/.github/ci/abi"
       "/Fo${obj}" "${source}"
     DEPENDS "${source}" "${TLOU_ROOT}/gow3_pc/src/cpu_check.h"
       "${TLOU_ROOT}/.github/ci/abi/guest.h"
       "${TLOU_ROOT}/gow3_pc/src/rwlock_rp.h"
+      "${TLOU_ROOT}/gow3_pc/src/runtime.h"
+      "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/guest_swap.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory_selftest.inc"
     VERBATIM)
   list(APPEND runtime_objects "${obj}")
 endforeach()
