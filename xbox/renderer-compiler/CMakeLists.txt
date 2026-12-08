@@ -1,0 +1,58 @@
+# Compile the complete original shader recompiler as a native x64 static archive.
+# Deliberately separate from the known-good UWP probe until the complete compiler
+# can be linked and its resource walker / fault hooks adapted safely.
+cmake_minimum_required(VERSION 3.24)
+project(tlou_xbox_shader_compiler LANGUAGES CXX)
+if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    message(FATAL_ERROR "Use native x64 clang-cl with the VS developer environment")
+endif()
+get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(GPU "${ROOT}/gow3_pc/gpu")
+set(DEPS "${ROOT}/out")
+set(SIRIT "${GPU}/third_party/sirit")
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+foreach(header
+    "${DEPS}/renderer-fmt/include/fmt/format.h"
+    "${DEPS}/renderer-magic-enum/include/magic_enum/magic_enum.hpp"
+    "${DEPS}/renderer-boost/include/boost/container/small_vector.hpp"
+    "${DEPS}/renderer-xbyak/xbyak/xbyak.h"
+    "${DEPS}/renderer-zydis/include/Zydis/Zydis.h"
+    "${DEPS}/renderer-zycore/include/Zycore/Types.h"
+    "${DEPS}/renderer-xxhash/xxhash.h"
+    "${SIRIT}/include/sirit/sirit.h"
+    "${SIRIT}/externals/SPIRV-Headers/include/spirv/unified1/spirv.hpp11")
+    if(NOT EXISTS "${header}")
+        message(FATAL_ERROR "Missing compiler dependency: ${header}")
+    endif()
+endforeach()
+file(GLOB_RECURSE COMPILER_SOURCES CONFIGURE_DEPENDS "${GPU}/shadps4/shader_recompiler/*.cpp")
+file(GLOB SIRIT_SOURCES CONFIGURE_DEPENDS "${SIRIT}/src/instructions/*.cpp")
+list(LENGTH COMPILER_SOURCES SOURCE_COUNT)
+message(STATUS "Original shader compiler translation units: ${SOURCE_COUNT}")
+if(SOURCE_COUNT LESS 50)
+    message(FATAL_ERROR "Incomplete original shader compiler source tree")
+endif()
+add_library(tlou_shader_compiler STATIC
+    ${COMPILER_SOURCES}
+    "${GPU}/shadps4/video_core/amdgpu/pixel_format.cpp"
+    "${SIRIT}/src/sirit.cpp" ${SIRIT_SOURCES})
+target_include_directories(tlou_shader_compiler PRIVATE
+    "${GPU}/shim" "${GPU}/shadps4"
+    "${GPU}/third_party/gcn/include" "${GPU}/third_party/half/include"
+    "${DEPS}/renderer-fmt/include" "${DEPS}/renderer-magic-enum/include"
+    "${DEPS}/renderer-boost/include" "${DEPS}/robin-map/include"
+    "${DEPS}/renderer-xbyak" "${DEPS}/renderer-zydis/include"
+    "${DEPS}/renderer-zycore/include" "${DEPS}/renderer-xxhash"
+    "${DEPS}/vulkan-headers/include" "${SIRIT}/include" "${SIRIT}/src"
+    "${SIRIT}/externals/SPIRV-Headers/include")
+target_compile_definitions(tlou_shader_compiler PRIVATE
+    TLOU_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP NOMINMAX WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY BOOST_ASIO_STANDALONE ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
+target_compile_options(tlou_shader_compiler PRIVATE
+    /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
+    /FIoptional /FIbit /FIcstring
+    "/FI${CMAKE_CURRENT_LIST_DIR}/compat.h")
