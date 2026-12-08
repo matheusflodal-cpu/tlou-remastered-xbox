@@ -4,6 +4,7 @@
 /* The scoped fault bridge is built with MSVC, not clang-cl. */
 extern int smoke_fault_store(void*,uint32_t);
 extern int smoke_fault_load(void*,uint32_t*);
+extern int smoke_fault_guest(void*,uint32_t);
 
 int tlou_memory_selftest(void (*log)(const char*)) {
     const uint32_t a=UINT32_C(0x13579bdf),b=UINT32_C(0x2468ace0);
@@ -18,6 +19,10 @@ int tlou_memory_selftest(void (*log)(const char*)) {
     log("Automatic guest page fault recovery: START");
     if(!smoke_fault_store(first,a)) return 32;
     log("Automatic guest page fault recovery: PASS");
+    log("System V guest fault across host frame: START");
+    if(!smoke_fault_guest((void *)((uintptr_t)first+PAGE),b)) return 41;
+    if(!uwp_physical[((uint64_t)physical+PAGE)/PAGE].pinned) return 42;
+    log("System V guest fault and guest-code pinning: PASS");
     if(!runtime_memory_write_backing((uintptr_t)first+PAGE,&b,sizeof(b))) return 6;
     if(!runtime_memory_read_backing((uintptr_t)first+PAGE,&value,sizeof(value)) || value!=b) return 7;
     log("Direct memory lazy commit and backing copies: PASS");
