@@ -74,13 +74,43 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cmake -S xbox/renderer-compiler -B out/xbox-compiler -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl -DTLOU_BUILD_UWP_PROBE_SUPPORT=ON || exit /b 1
           cmake --build out/xbox-compiler --target tlou_shader_compiler tlou_shader_probe_support --parallel 3 -- -k 0 || exit /b 1
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: c46850864f4661461b0f6cb9922c058ffea4915e
+          path: out/renderer-core-vulkan-headers
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+          ref: a1d434708c217b2a6c7b365f1fe41fa03a562e59
+          path: out/renderer-vma
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: libsdl-org/SDL
+          ref: fa2c02bb6e21974a89ea9824bc53c9932abe5f9c
+          path: out/renderer-sdl
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: richgel999/miniz
+          ref: 2948eebafc5b9f1c69bebed80333e403a09bd62d
+          path: out/renderer-miniz
+          persist-credentials: false
+      - name: Build original renderer device integration archives
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S xbox/renderer-core -B out/xbox-renderer-core -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl "-DTLOU_CORE_VULKAN_HEADERS=%CD%/out/renderer-core-vulkan-headers" || exit /b 1
+          cmake --build out/xbox-renderer-core --target tlou_renderer_core tlou_renderer_device_probe --parallel 3 -- -k 0 || exit /b 1
       - name: Configure UWP
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           where clang-cl || exit /b 1
           clang-cl --version || exit /b 1
-          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" "-DTLOU_VULKAN_HEADERS=%CD%/out/vulkan-headers" "-DTLOU_PROBE_SHADERS=%CD%/out/probe-shaders" "-DTLOU_RENDERER_FMT=%CD%/out/renderer-fmt" "-DTLOU_RENDERER_MAGIC_ENUM=%CD%/out/renderer-magic-enum" "-DTLOU_RENDERER_BOOST=%CD%/out/renderer-boost" "-DTLOU_FULL_COMPILER_DIR=%CD%/out/xbox-compiler" || exit /b 1
+          cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0" "-DTLOU_VULKAN_HEADERS=%CD%/out/vulkan-headers" "-DTLOU_PROBE_SHADERS=%CD%/out/probe-shaders" "-DTLOU_RENDERER_FMT=%CD%/out/renderer-fmt" "-DTLOU_RENDERER_MAGIC_ENUM=%CD%/out/renderer-magic-enum" "-DTLOU_RENDERER_BOOST=%CD%/out/renderer-boost" "-DTLOU_FULL_COMPILER_DIR=%CD%/out/xbox-compiler" "-DTLOU_RENDERER_CORE_DIR=%CD%/out/xbox-renderer-core" || exit /b 1
       - name: Compile and link
         shell: cmd
         run: |
