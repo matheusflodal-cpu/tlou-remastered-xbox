@@ -2,7 +2,7 @@
 # Deliberately separate from the known-good UWP probe until the complete compiler
 # can be linked and its resource walker / fault hooks adapted safely.
 cmake_minimum_required(VERSION 3.24)
-project(tlou_xbox_shader_compiler LANGUAGES CXX)
+project(tlou_xbox_shader_compiler LANGUAGES C CXX)
 if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     message(FATAL_ERROR "Use native x64 clang-cl with the VS developer environment")
 endif()
@@ -56,3 +56,33 @@ target_compile_options(tlou_shader_compiler PRIVATE
     /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
     /FIoptional /FIbit /FIcstring
     "/FI${CMAKE_CURRENT_LIST_DIR}/compat.h")
+
+# Hosted Windows link gate. The compiler archive retains UWP API-family
+# definitions; the test executable uses the original desktop IO and path
+# implementations solely to enumerate/link dependencies on a Windows runner.
+# It is never packaged or treated as proof of Xbox API compatibility.
+set(ZYAN_ZYCORE_PATH "${DEPS}/renderer-zycore" CACHE PATH "" FORCE)
+foreach(flag ZYDIS_BUILD_SHARED_LIB ZYDIS_BUILD_EXAMPLES ZYDIS_BUILD_TOOLS
+    ZYDIS_BUILD_TESTS ZYDIS_BUILD_MAN ZYDIS_BUILD_DOXYGEN ZYCORE_BUILD_SHARED_LIB
+    ZYCORE_BUILD_EXAMPLES ZYCORE_BUILD_TESTS)
+    set(${flag} OFF CACHE BOOL "" FORCE)
+endforeach()
+add_subdirectory("${DEPS}/renderer-zydis" "${CMAKE_BINARY_DIR}/zydis" EXCLUDE_FROM_ALL)
+add_executable(tlou_shader_link_test
+    "${CMAKE_CURRENT_LIST_DIR}/link_test.cpp"
+    "${GPU}/shadps4/common/decoder.cpp"
+    "${GPU}/shadps4/common/signal_context.cpp"
+    "${GPU}/shadps4/common/io_file.cpp"
+    "${GPU}/shadps4/common/error.cpp"
+    "${GPU}/shadps4/common/path_util.cpp"
+    "${GPU}/shim/gow3_movie.cpp")
+get_target_property(compiler_includes tlou_shader_compiler INCLUDE_DIRECTORIES)
+target_include_directories(tlou_shader_link_test PRIVATE ${compiler_includes})
+target_compile_definitions(tlou_shader_link_test PRIVATE
+    NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY
+    ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
+target_compile_options(tlou_shader_link_test PRIVATE
+    /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
+    /FIoptional /FIbit /FIcstring
+    "/FI${CMAKE_CURRENT_LIST_DIR}/compat.h")
+target_link_libraries(tlou_shader_link_test PRIVATE tlou_shader_compiler Zydis ntdll)
