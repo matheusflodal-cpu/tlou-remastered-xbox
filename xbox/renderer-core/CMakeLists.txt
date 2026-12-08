@@ -32,6 +32,7 @@ set(SOURCES
     renderer_vulkan/vk_pipeline_cache.cpp
     renderer_vulkan/vk_pipeline_serialization.cpp
     renderer_vulkan/vk_scheduler.cpp
+    renderer_vulkan/vk_gpu_profiler.cpp
     renderer_vulkan/vk_semaphore.cpp
     renderer_vulkan/vk_resource_pool.cpp
     texture_cache/host_compatibility.cpp
@@ -42,7 +43,7 @@ set(SOURCES
     blob_pack.cpp)
 list(TRANSFORM SOURCES PREPEND "${GPU}/shadps4/video_core/")
 # Original numeric format conversion helpers used by liverpool_to_vk and pixel formats.
-list(APPEND SOURCES "${GPU}/shadps4/common/number_utils.cpp")
+list(APPEND SOURCES "${GPU}/shadps4/common/number_utils.cpp" "${GPU}/shim/gow3_copy.cpp")
 list(LENGTH SOURCES SOURCE_COUNT)
 message(STATUS "Original renderer compile gate: ${SOURCE_COUNT} translation units")
 # Use the exact original miniz submodule revision, including its generated export header.
@@ -84,7 +85,7 @@ get_target_property(renderer_includes tlou_renderer_core INCLUDE_DIRECTORIES)
 get_target_property(renderer_definitions tlou_renderer_core COMPILE_DEFINITIONS)
 get_target_property(renderer_options tlou_renderer_core COMPILE_OPTIONS)
 target_include_directories(tlou_renderer_device_link_test PRIVATE ${renderer_includes})
-target_compile_definitions(tlou_renderer_device_link_test PRIVATE ${renderer_definitions})
+target_compile_definitions(tlou_renderer_device_link_test PRIVATE ${renderer_definitions} TLOU_SCHEDULER_LINK_TEST=1)
 target_compile_options(tlou_renderer_device_link_test PRIVATE ${renderer_options} /Gy)
 target_compile_options(tlou_renderer_core PRIVATE /Gy)
 target_link_options(tlou_renderer_device_link_test PRIVATE /OPT:REF /OPT:ICF)
