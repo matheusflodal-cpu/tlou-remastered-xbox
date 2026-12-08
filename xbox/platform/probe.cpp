@@ -6,58 +6,104 @@
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
-#include <winrt/Windows.System.Threading.h>
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <sstream>
+#include <string>
+#include <thread>
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel::Core;
 using namespace winrt::Windows::UI::Core;
+
+// Open, write, flush and close at each checkpoint so that a later crash
+// or blocked graphics call cannot hide the last completed step.
+static std::wstring log_path;
+static void checkpoint(std::string const& line, bool reset = false) {
+    const auto text = line + "\r\n";
+    OutputDebugStringA(text.c_str());
+    if (log_path.empty()) return;
+    HANDLE file = CreateFile2(log_path.c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, reset ? CREATE_ALWAYS : OPEN_ALWAYS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        OutputDebugStringA(("probe.log open failed: " + std::to_string(GetLastError()) + "\n").c_str());
+        return;
+    }
+    LARGE_INTEGER zero{};
+    DWORD written = 0;
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_END) ||
+        !WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) ||
+        written != text.size() || !FlushFileBuffers(file)) {
+        OutputDebugStringA("probe.log write or flush failed\n");
+    }
+    CloseHandle(file);
+}
+
+static void run_diagnostics() {
+    checkpoint("Worker: START");
+    try {
+        init_apartment(apartment_type::multi_threaded);
+        checkpoint("Worker: apartment initialized");
+        checkpoint("Memory query: START");
+        checkpoint("Memory limit MiB: " + std::to_string(
+            winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() >> 20));
+        checkpoint("D3D12CreateDevice: START");
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
+            IID_PPV_ARGS(device.GetAddressOf()));
+        std::ostringstream result;
+        result << "D3D12CreateDevice: 0x" << std::hex << static_cast<unsigned>(hr);
+        checkpoint(result.str());
+        checkpoint(SUCCEEDED(hr) ? "Diagnostics: PASS" : "Diagnostics: D3D12 FAILED");
+        device.Reset();
+        uninit_apartment();
+    } catch (hresult_error const& e) {
+        checkpoint("Worker WinRT exception: " + to_string(e.message()));
+    } catch (std::exception const& e) {
+        checkpoint(std::string("Worker exception: ") + e.what());
+    }
+}
+
 struct ProbeView : implements<ProbeView, IFrameworkView> {
     bool closed = false;
     CoreWindow window{nullptr};
     void Initialize(CoreApplicationView const& view) {
-        view.Activated([](auto const&, auto const&) { CoreWindow::GetForCurrentThread().Activate(); });
+        checkpoint("Initialize");
+        view.Activated([](auto const&, auto const&) {
+            checkpoint("Activated: START");
+            CoreWindow::GetForCurrentThread().Activate();
+            checkpoint("Activated: window active");
+        });
     }
     void SetWindow(CoreWindow const& value) {
+        checkpoint("SetWindow");
         window = value;
         window.Closed([this](auto const&, auto const&) { closed = true; });
     }
-    void Load(hstring const&) {}
+    void Load(hstring const&) { checkpoint("Load"); }
     void Run() {
-        std::wostringstream report;
-        report << L"TLOU Xbox diagnostic host (no game loaded)\n";
+        checkpoint("Run: START");
         try {
-            report << L"Memory limit MiB: " << (winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() >> 20) << L"\n";
-            Microsoft::WRL::ComPtr<ID3D12Device> device;
-            HRESULT hr = D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf()));
-            report << L"D3D12CreateDevice: 0x" << std::hex << static_cast<unsigned>(hr) << L"\n";
-        } catch (hresult_error const& e) {
-            report << L"Probe exception: " << e.message().c_str() << L"\n";
+            std::thread(run_diagnostics).detach();
+        } catch (std::exception const& e) {
+            checkpoint(std::string("Thread start failed: ") + e.what());
         }
-        auto text = report.str();
-        OutputDebugStringW(text.c_str());
-        try {
-            // Synchronous wait on an MTA worker, not the UI thread.
-            auto worker = winrt::Windows::System::Threading::ThreadPool::RunAsync([text](auto const&) {
-                try {
-                    auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
-                    auto file = folder.CreateFileAsync(L"probe.log", winrt::Windows::Storage::CreationCollisionOption::ReplaceExisting).get();
-                    winrt::Windows::Storage::FileIO::WriteTextAsync(file, hstring{text}).get();
-                } catch (hresult_error const& e) { OutputDebugStringW(e.message().c_str()); }
-            });
-            (void)worker;
-        } catch (hresult_error const& e) { OutputDebugStringW(e.message().c_str()); }
         while (!closed) window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
     }
     void Uninitialize() {}
 };
 struct ProbeSource : implements<ProbeSource, IFrameworkViewSource> {
-    IFrameworkView CreateView() { return make<ProbeView>(); }
+    IFrameworkView CreateView() { checkpoint("CreateView"); return make<ProbeView>(); }
 };
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     init_apartment(apartment_type::single_threaded);
+    try {
+        auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+        log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v2 (no game loaded)", true);
+    } catch (hresult_error const& e) {
+        OutputDebugStringW(e.message().c_str());
+    }
     CoreApplication::Run(make<ProbeSource>());
     return 0;
 }
