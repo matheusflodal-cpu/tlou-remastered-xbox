@@ -9,7 +9,7 @@
 #include <inttypes.h>
 #include "runtime.h"
 #include "cpu_check.h"
-#include "boot_header.h"
+#include "boot_tables.h"
 #include "red_zone.h"
 #include "orb_hook.h"
 #include "menu_exit_hook.h"
@@ -46,13 +46,10 @@
 #include <time.h>
 #endif
 
-typedef struct { uint64_t address, size, flags; } Segment;
-typedef struct { uint64_t target, kind, value, addend; } Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
 static size_t page_size;
-typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
 static LinkedModule modules[16];
 static uint64_t module_count;
 static int entered_game;
@@ -2261,93 +2258,20 @@ int main(int argc, char **argv) {
     import_count=boot.imports;
     uint64_t capabilities=boot.capabilities;
     runtime_start(strict_imports ? 0 : capabilities);
-    int multi=boot.version==5;
     int linked=boot.version>=3;
     int native_libc=linked && !strict_imports && (capabilities&1);
     uint64_t main_tls[4]={0};
-    uint64_t nb=0,procparam=0;
+    uint64_t procparam=0;
     uint64_t *bindings=calloc(import_count ? import_count : 1,sizeof(*bindings));
     uint64_t *binding_kinds=calloc(import_count ? import_count : 1,sizeof(*binding_kinds));
     if (!bindings || !binding_kinds) fail("allocation failed");
-    if (multi) {
-        /* G3PROBE5: procparam, eboot TLS, module table, bindings (link_modules.py). */
-        procparam=read64(f);
-        for (int i=0;i<4;++i) main_tls[i]=read64(f);
-        module_count=read64(f);
-        if (!module_count || module_count>sizeof(modules)/sizeof(*modules)) fail("invalid module count");
-        for (uint64_t m=0;m<module_count;++m) {
-            LinkedModule *x=&modules[m];
-            x->base=read64(f); x->size=read64(f); x->init=read64(f); x->tls_address=read64(f);
-            x->tls_memsz=read64(f); x->tls_filesz=read64(f); x->tls_module=read64(f);
-        }
-        nb=read64(f);
-    } else if (linked) {
-        LinkedModule *x=&modules[0];
-        module_count=1;
-        x->base=read64(f); x->size=read64(f); x->init=read64(f);
-        x->tls_address=read64(f); x->tls_memsz=read64(f); x->tls_filesz=read64(f); x->tls_module=2; nb=read64(f);
-        procparam=read64(f);
-        if (boot.version==4) for (int i=0;i<4;++i) main_tls[i]=read64(f);
-    }
-    if (linked) {
-        if (main_tls[1]>main_tls[2] || main_tls[2]>1024*1024 || main_tls[0]>size ||
-            main_tls[1]>size-main_tls[0] || (main_tls[3] & (main_tls[3]-1)) || main_tls[3]>4096)
-            fail("invalid eboot TLS metadata");
-        for (uint64_t m=0;m<module_count;++m) {
-            LinkedModule *x=&modules[m];
-            if (x->base>=size || !x->size || x->size>size-x->base || x->init<x->base || x->init-x->base>=x->size ||
-                (x->tls_module && (x->tls_address>=size || x->tls_memsz>size-x->tls_address || x->tls_memsz>1024*1024 ||
-                                   x->tls_filesz>x->tls_memsz || x->tls_module<2 || x->tls_module>7)))
-                fail("invalid linked module metadata");
-        }
-        if (nb>import_count) fail("invalid binding count");
-        for (uint64_t i=0;i<nb;++i) {
-            uint64_t index=read64(f),address=read64(f),kind=read64(f);
-            int inside=0;
-            for (uint64_t m=0;m<module_count;++m)
-                if (address>=modules[m].base && address-modules[m].base<modules[m].size) inside=1;
-            if (index>=import_count || !inside || (kind!=1 && kind!=2) || bindings[index]) fail("invalid native binding");
-            bindings[index]=address; binding_kinds[index]=kind;
-        }
-    }
     Segment *segments = calloc(ns, sizeof(*segments));
     Reloc *relocs = calloc(nr ? nr : 1, sizeof(*relocs));
     names = calloc(import_count ? import_count : 1, sizeof(*names));
     if (!segments || !relocs || !names) fail("allocation failed");
-    for (uint64_t i = 0; i < ns; ++i) {
-        segments[i].address = read64(f);
-        segments[i].size = read64(f);
-        segments[i].flags = read64(f);
-        if (segments[i].address > size || segments[i].size > size - segments[i].address ||
-            segments[i].address % page_size || segments[i].flags > 7) fail("bad segment");
-    }
-    if (fread(names, 128, import_count, f) != import_count) fail("truncated import names");
-    for (uint64_t i = 0; i < import_count; ++i)
-        if (!memchr(names[i], 0, 128)) fail("unterminated import name");
-    for (uint64_t i = 0; i < nr; ++i) {
-        relocs[i].target = read64(f);
-        relocs[i].kind = read64(f);
-        relocs[i].value = read64(f);
-        relocs[i].addend = read64(f);
-        if (!mapped(segments, ns, relocs[i].target, 8) || relocs[i].kind > 2 ||
-            (relocs[i].kind && relocs[i].value >= import_count) ||
-            (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) fail("bad relocation");
-    }
-    for (uint64_t m=0;m<module_count;++m)
-        if (!mapped(segments,ns,modules[m].init,1) || (modules[m].tls_module && !mapped(segments,ns,modules[m].tls_address,modules[m].tls_memsz)))
-            fail("unmapped module metadata");
-    if (module_count && !mapped(segments,ns,procparam,64)) fail("unmapped procparam");
-    for (uint64_t i=0;i<import_count;++i) {
-        if (!bindings[i]) continue;
-        if (!mapped(segments,ns,bindings[i],1)) fail("unmapped native export");
-        if (binding_kinds[i]==1) {
-            int executable=0;
-            for (uint64_t s=0;s<ns;++s)
-                if ((segments[s].flags&1) && bindings[i]>=segments[s].address &&
-                    bindings[i]-segments[s].address<segments[s].size) executable=1;
-            if (!executable) fail("native function is not executable");
-        }
-    }
+    const char *table_error=tlou_boot_tables_read(boot_file_read,f,&boot,page_size,
+        segments,relocs,names,modules,&module_count,main_tls,&procparam,bindings,binding_kinds);
+    if(table_error) fail(table_error);
     /* The red-zone stubs follow the image (rel32 jmps reach them). */
     if (red_zone_file) red_zone=red_zone_load(red_zone_file);
     if (red_zone && red_zone->rz_code_offset!=round_page(size)) {
@@ -2392,9 +2316,7 @@ int main(int argc, char **argv) {
         t[18] = 0xff; t[19] = 0xe0;
     }
     for (uint64_t i = 0; i < nr; ++i) {
-        uintptr_t value = relocs[i].kind == 2 ? (uintptr_t)(data_traps + page_size * relocs[i].value + relocs[i].addend)
-                        : relocs[i].kind == 1 ? (uintptr_t)(traps + 32 * relocs[i].value)
-                        : (uintptr_t)image + relocs[i].value;
+        uintptr_t value=tlou_boot_reloc_default(&relocs[i],(uintptr_t)image,(uintptr_t)traps,(uintptr_t)data_traps,page_size);
         if (relocs[i].kind) {
             uintptr_t resolved = runtime_resolve(names[relocs[i].value], relocs[i].kind == 2);
             if (resolved) value = resolved + relocs[i].addend;
@@ -2404,7 +2326,7 @@ int main(int argc, char **argv) {
                 value=(uintptr_t)image+address+relocs[i].addend;
             }
         }
-        memcpy(image + relocs[i].target, &value, 8);
+        tlou_boot_reloc_write(image,&relocs[i],value);
     }
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
