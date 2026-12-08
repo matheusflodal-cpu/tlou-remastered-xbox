@@ -270,7 +270,8 @@ struct ProbeDraw {
         // sentinels everywhere else. The original shader fetches (0,0).
         constexpr VkDeviceSize pitch=64*4, slice=pitch*2;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size=slice*2;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+        bi.size=slice*2;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if(sampler_test)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         if(vkCreateBuffer(device,&bi,nullptr,&staging)!=VK_SUCCESS)return 172;
         VkMemoryRequirements br{};vkGetBufferMemoryRequirements(device,staging,&br);
         auto bt=choose(br.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -329,9 +330,10 @@ struct ProbeDraw {
             barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
         }
-        VkDescriptorSetLayoutBinding bindings[2]{};
-        bindings[0]={0,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
-        bindings[1]={1,VK_DESCRIPTOR_TYPE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        VkDescriptorSetLayoutBinding bindings[3]{};
+        bindings[0]={sampler_test?1u:0u,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        bindings[1]={2,VK_DESCRIPTOR_TYPE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        bindings[2]={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_VERTEX_BIT,nullptr};
         if(sampler_test) {
             VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
             si.magFilter=si.minFilter=VK_FILTER_LINEAR;
@@ -341,11 +343,11 @@ struct ProbeDraw {
             if(vkCreateSampler(device,&si,nullptr,&texture_sampler)!=VK_SUCCESS)return 184;
         }
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.bindingCount=sampler_test?2:1;dl.pBindings=bindings;
+        dl.bindingCount=sampler_test?3:1;dl.pBindings=bindings;
         if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&flat_layout)!=VK_SUCCESS)return 181;
-        VkDescriptorPoolSize ps[2]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_SAMPLER,2}};
+        VkDescriptorPoolSize ps[3]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_SAMPLER,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets=2;dp.poolSizeCount=sampler_test?2:1;dp.pPoolSizes=ps;
+        dp.maxSets=2;dp.poolSizeCount=sampler_test?3:1;dp.pPoolSizes=ps;
         if(vkCreateDescriptorPool(device,&dp,nullptr,&flat_pool)!=VK_SUCCESS)return 182;
         VkDescriptorSetLayout layouts[2]={flat_layout,flat_layout};
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -355,17 +357,27 @@ struct ProbeDraw {
         for(unsigned i=0;i<2;++i) {
             infos[i].imageView=texture_views[i];infos[i].imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=flat_sets[i];
-            writes[i].dstBinding=0;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            writes[i].dstBinding=sampler_test?1u:0u;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             writes[i].pImageInfo=&infos[i];
         }
         vkUpdateDescriptorSets(device,2,writes,0,nullptr);
         if(sampler_test) {
             VkDescriptorImageInfo si{};si.sampler=texture_sampler;
             for(unsigned i=0;i<2;++i) {
-                writes[i].dstBinding=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLER;
+                writes[i].dstBinding=2;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLER;
                 writes[i].pImageInfo=&si;
             }
             vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+            // No clip planes are enabled, so the original vertex shader
+            // does not read this storage descriptor. Supply valid backing
+            // instead of requiring optional nullDescriptor support.
+            VkDescriptorBufferInfo clip{staging,0,96};
+            for(unsigned i=0;i<2;++i) {
+                writes[i].dstBinding=0;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[i].pImageInfo=nullptr;writes[i].pBufferInfo=&clip;
+            }
+            vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+            log("Original vertex clip-plane and fragment texture/sampler bindings: PASS");
             log("Original sampler linear clamp Vulkan binding: PASS");
         }
         log("Original texture upload and two sampled-image descriptors recorded: PASS");
