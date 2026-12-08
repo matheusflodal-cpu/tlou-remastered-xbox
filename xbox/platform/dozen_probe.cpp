@@ -14,6 +14,7 @@
 #include <vector>
 #include <string>
 #include <cstdio>
+#include <chrono>
 #ifdef TLOU_DOZEN_SHADERS
 #include "probe_shaders.h"
 #endif
@@ -119,9 +120,72 @@ static int present_shared(VkPhysicalDevice physical,VkDevice device,VkDeviceMemo
 
 #ifdef TLOU_DOZEN_SHADERS
 // Keep Vulkan pipeline/image-view objects live through GPU completion.
+
+// Bounded, versioned diagnostic cache. The Vulkan header identifies the
+// implementation; the outer checksum detects truncated/torn local writes.
+// A cache failure is nonfatal and does not imply a driver cache hit.
+static constexpr size_t cache_limit=16u*1024u*1024u;
+struct CacheHeader {
+    uint64_t magic=UINT64_C(0x3145484341434c54); // TL CACHE1, little endian
+    uint32_t driver=0, size=0;
+    uint64_t checksum=0;
+};
+static_assert(sizeof(CacheHeader)==24);
+static uint64_t cache_hash(const std::vector<unsigned char>& bytes) {
+    uint64_t h=UINT64_C(14695981039346656037);
+    for(auto b:bytes) { h^=b; h*=UINT64_C(1099511628211); }
+    return h;
+}
+static bool cache_compatible(const std::vector<unsigned char>& bytes,const VkPhysicalDeviceProperties& props) {
+    if(bytes.size()<sizeof(VkPipelineCacheHeaderVersionOne)) return false;
+    VkPipelineCacheHeaderVersionOne header{};
+    std::memcpy(&header,bytes.data(),sizeof(header));
+    return header.headerSize>=sizeof(header) && header.headerSize<=bytes.size() &&
+        header.headerVersion==VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+        header.vendorID==props.vendorID && header.deviceID==props.deviceID &&
+        !std::memcmp(header.pipelineCacheUUID,props.pipelineCacheUUID,VK_UUID_SIZE);
+}
+static std::vector<unsigned char> load_cache(const wchar_t* path,const VkPhysicalDeviceProperties& props,void (*log)(const char*)) {
+    if(!path || !*path) return {};
+    HANDLE file=CreateFile2(path,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,nullptr);
+    if(file==INVALID_HANDLE_VALUE) { log("Dozen persistent cache: cold or unavailable"); return {}; }
+    struct Close { HANDLE h; ~Close(){CloseHandle(h);} } close{file};
+    LARGE_INTEGER length{};
+    CacheHeader header{}; DWORD n=0;
+    if(!GetFileSizeEx(file,&length) || length.QuadPart<static_cast<LONGLONG>(sizeof(header)) ||
+       length.QuadPart>static_cast<LONGLONG>(sizeof(header)+cache_limit) ||
+       !ReadFile(file,&header,sizeof(header),&n,nullptr)||n!=sizeof(header)||
+       header.magic!=CacheHeader{}.magic||header.driver!=props.driverVersion||
+       header.size!=length.QuadPart-sizeof(header)||header.size>cache_limit) {
+        log("Dozen persistent cache: rejected header, size or driver version"); return {};
+    }
+    std::vector<unsigned char> bytes(header.size);
+    if(!ReadFile(file,bytes.data(),header.size,&n,nullptr)||n!=header.size||
+       cache_hash(bytes)!=header.checksum||!cache_compatible(bytes,props)) {
+        log("Dozen persistent cache: rejected checksum or Vulkan UUID"); return {};
+    }
+    char msg[128]; snprintf(msg,sizeof(msg),"Dozen persistent cache: loaded %u bytes (compatible header)",header.size);
+    log(msg); return bytes;
+}
+static bool store_cache(const wchar_t* path,const VkPhysicalDeviceProperties& props,const std::vector<unsigned char>& bytes) {
+    if(!path||!*path||bytes.size()>cache_limit||!cache_compatible(bytes,props)) return false;
+    CacheHeader header{}; header.driver=props.driverVersion; header.size=static_cast<uint32_t>(bytes.size());
+    header.checksum=cache_hash(bytes);
+    // Direct write is intentional for this diagnostic; partial writes are
+    // rejected by size/checksum on next startup. Production needs atomic replacement.
+    HANDLE file=CreateFile2(path,GENERIC_WRITE,0,CREATE_ALWAYS,nullptr);
+    if(file==INVALID_HANDLE_VALUE) return false;
+    DWORD n=0;
+    bool ok=WriteFile(file,&header,sizeof(header),&n,nullptr)&&n==sizeof(header)&&
+        WriteFile(file,bytes.data(),header.size,&n,nullptr)&&n==header.size&&FlushFileBuffers(file);
+    CloseHandle(file); return ok;
+}
+
 struct ProbeDraw {
     VkDevice device;
     PFN_vkGetDeviceProcAddr proc;
+    VkPhysicalDeviceProperties properties{};
+    const wchar_t* cache_path=nullptr;
     VkShaderModule vert=VK_NULL_HANDLE,frag=VK_NULL_HANDLE;
     VkPipelineLayout layout=VK_NULL_HANDLE;
     VkPipeline pipeline=VK_NULL_HANDLE;
@@ -136,6 +200,25 @@ struct ProbeDraw {
         FREE_OBJ(vkDestroyShaderModule,vert);
         FREE_OBJ(vkDestroyImageView,view);
 #undef FREE_OBJ
+    }
+    void save(void (*log)(const char*)) {
+        auto data=reinterpret_cast<PFN_vkGetPipelineCacheData>(proc(device,"vkGetPipelineCacheData"));
+        if(!data||!cache) { log("Dozen persistent cache: export unavailable"); return; }
+        size_t size=0;
+        if(data(device,cache,&size,nullptr)!=VK_SUCCESS||size<sizeof(VkPipelineCacheHeaderVersionOne)||size>cache_limit) {
+            log("Dozen persistent cache: invalid export size"); return;
+        }
+        std::vector<unsigned char> bytes(size);
+        if(data(device,cache,&size,bytes.data())!=VK_SUCCESS||size>bytes.size()) {
+            log("Dozen persistent cache: export failed"); return;
+        }
+        bytes.resize(size);
+        if(!store_cache(cache_path,properties,bytes)) { log("Dozen persistent cache: save FAILED"); return; }
+        auto roundtrip=load_cache(cache_path,properties,log);
+        if(roundtrip!=bytes) { log("Dozen persistent cache: roundtrip FAILED"); return; }
+        char msg[160]; snprintf(msg,sizeof(msg),"Dozen persistent cache: saved and verified %zu bytes (%s)",size,
+            size>sizeof(VkPipelineCacheHeaderVersionOne)?"contains driver payload":"header only; no reusable payload proven");
+        log(msg);
     }
     int record(VkCommandBuffer cmd,VkImage image,uint32_t width,uint32_t height,void (*log)(const char*)) {
 #define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name) return 70
@@ -157,7 +240,15 @@ struct ProbeDraw {
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         if(vkCreatePipelineLayout(device,&li,nullptr,&layout)!=VK_SUCCESS) return 73;
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        if(vkCreatePipelineCache(device,&pci,nullptr,&cache)!=VK_SUCCESS) return 74;
+        auto initial=load_cache(cache_path,properties,log);
+        pci.initialDataSize=initial.size(); pci.pInitialData=initial.empty()?nullptr:initial.data();
+        auto cache_result=vkCreatePipelineCache(device,&pci,nullptr,&cache);
+        if(cache_result!=VK_SUCCESS && !initial.empty()) {
+            log("Dozen persistent cache: driver rejected initial data; retry empty");
+            cache=VK_NULL_HANDLE; pci.initialDataSize=0; pci.pInitialData=nullptr;
+            cache_result=vkCreatePipelineCache(device,&pci,nullptr,&cache);
+        }
+        if(cache_result!=VK_SUCCESS) return 74;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType=stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT; stages[0].module=vert; stages[0].pName="main";
@@ -186,7 +277,10 @@ struct ProbeDraw {
         gp.pVertexInputState=&vi; gp.pInputAssemblyState=&ia; gp.pViewportState=&vp;
         gp.pRasterizationState=&rs; gp.pMultisampleState=&ms; gp.pColorBlendState=&cb; gp.layout=layout;
         log("Dozen graphics PSO compilation: START");
+        auto started=std::chrono::steady_clock::now();
         auto status=vkCreateGraphicsPipelines(device,cache,1,&gp,nullptr,&pipeline);
+        auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        char timing[128]; snprintf(timing,sizeof(timing),"Dozen graphics PSO creation time: %.3f ms",elapsed); log(timing);
         if(status!=VK_SUCCESS) { char msg[96]; snprintf(msg,sizeof(msg),"Graphics PSO VkResult %d",int(status)); log(msg); return 75; }
         log("Dozen graphics PSO compilation: PASS");
         VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -214,7 +308,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -251,6 +345,10 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     void *mapped=nullptr;
 #ifdef TLOU_DOZEN_SHADERS
     ProbeDraw draw{device,proc};
+    draw.cache_path=cache_path;
+    auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
+    if(!get_props) return 21;
+    get_props(physical,&draw.properties);
     const bool use_draw=external;
 #else
     const bool use_draw=false;
@@ -361,6 +459,9 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
             }
         }
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
+#ifdef TLOU_DOZEN_SHADERS
+        if(use_draw) draw.save(log);
+#endif
         if(external) {
             vkUnmapMemory(device,buffer_mem); mapped=nullptr;
             log("Dozen shared image presentation: START");
@@ -385,7 +486,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     return result;
 }
 
-extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexcept {
+extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void (*log)(const char*)) noexcept {
     HMODULE driver=LoadPackagedLibrary(L"vulkan_dzn.dll",0);
     if(!driver) {
         char msg[128];
@@ -492,7 +593,7 @@ extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexc
                     int clear=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending);
                     if(clear) return clear;
                     if(!external_supported || !window) { log("CoreWindow interop unavailable: external memory Win32 extension or window missing"); return 40; }
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window);
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
                 }
             }
             return 13;
