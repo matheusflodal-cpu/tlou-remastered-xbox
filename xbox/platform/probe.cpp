@@ -34,6 +34,9 @@ extern "C" int tlou_runtime_thread_selftest(void);
 #ifdef TLOU_ORIGINAL_GCN
 extern "C" int tlou_original_gcn_selftest() noexcept;
 #endif
+#ifdef TLOU_ORIGINAL_DEVICE_PROBE
+extern "C" int tlou_renderer_device_selftest(void (*log)(const char*)) noexcept;
+#endif
 #ifdef TLOU_DOZEN_PROBE
 extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void (*log)(const char*)) noexcept;
 static winrt::agile_ref<CoreWindow> presentation_window;
@@ -289,6 +292,13 @@ static void run_diagnostics() {
             dozen==1 ? "Dozen initialization: FAILED (packaged driver absent or unloadable)" :
             "Dozen initialization: FAILED stage " + std::to_string(dozen));
 #endif
+#if defined(TLOU_ORIGINAL_DEVICE_PROBE) && defined(TLOU_DOZEN_PROBE)
+        if(dozen==0) {
+            const int original=tlou_renderer_device_selftest([](const char* text){checkpoint(text);});
+            checkpoint(original==0?"Original renderer device integration: PASS":
+                "Original renderer device integration: FAILED stage "+std::to_string(original));
+        } else checkpoint("Original renderer device integration: SKIPPED (regression failed)");
+#endif
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -344,7 +354,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v44 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v45 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
