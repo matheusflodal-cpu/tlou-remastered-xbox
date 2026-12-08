@@ -1,0 +1,66 @@
+# Isolated compile gate: original renderer code, not a runnable Xbox renderer.
+cmake_minimum_required(VERSION 3.24)
+project(tlou_xbox_renderer_core LANGUAGES C CXX)
+if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    message(FATAL_ERROR "Use native x64 clang-cl with the VS developer environment")
+endif()
+get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(GPU "${ROOT}/gow3_pc/gpu")
+set(DEPS "${ROOT}/out")
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Compile the original draw/pipeline/synchronization and resource metadata path.
+# Keep the window, presentation, full rasterizer, caches and HLE link gate separate.
+set(SOURCES
+    amdgpu/regs.cpp
+    amdgpu/pixel_format.cpp
+    amdgpu/tiling.cpp
+    renderer_vulkan/liverpool_to_vk.cpp
+    renderer_vulkan/vk_common.cpp
+    renderer_vulkan/vk_barrier_tracker.cpp
+    renderer_vulkan/vk_driver_pipeline_cache.cpp
+    renderer_vulkan/vk_shader_util.cpp
+    renderer_vulkan/vk_instance.cpp
+    renderer_vulkan/vk_pipeline_common.cpp
+    renderer_vulkan/vk_graphics_pipeline.cpp
+    renderer_vulkan/vk_compute_pipeline.cpp
+    renderer_vulkan/vk_pipeline_cache.cpp
+    renderer_vulkan/vk_pipeline_serialization.cpp
+    renderer_vulkan/vk_scheduler.cpp
+    renderer_vulkan/vk_semaphore.cpp
+    renderer_vulkan/vk_resource_pool.cpp
+    texture_cache/host_compatibility.cpp
+    texture_cache/image_info.cpp
+    texture_cache/image_view.cpp
+    texture_cache/sampler.cpp
+    cache_storage.cpp
+    blob_pack.cpp)
+list(TRANSFORM SOURCES PREPEND "${GPU}/shadps4/video_core/")
+list(LENGTH SOURCES SOURCE_COUNT)
+message(STATUS "Original renderer compile gate: ${SOURCE_COUNT} translation units")
+add_library(tlou_renderer_core STATIC ${SOURCES})
+target_include_directories(tlou_renderer_core PRIVATE
+    "${GPU}/shim" "${GPU}/shadps4"
+    "${GPU}/third_party/gcn/include" "${GPU}/third_party/half/include"
+    "${GPU}/third_party/xess"
+    "${GPU}/third_party/imgui" "${GPU}/third_party/imgui/backends"
+    "${GPU}/third_party/miniz"
+    "${DEPS}/renderer-fmt/include" "${DEPS}/renderer-magic-enum/include"
+    "${DEPS}/renderer-boost/include" "${DEPS}/robin-map/include"
+    "${DEPS}/renderer-xbyak" "${DEPS}/renderer-zydis/include"
+    "${DEPS}/renderer-zycore/include" "${DEPS}/renderer-xxhash"
+    "${DEPS}/vulkan-headers/include" "${DEPS}/renderer-vma/include"
+    "${DEPS}/renderer-sdl/include"
+    "${GPU}/third_party/sirit/include"
+    "${GPU}/third_party/sirit/externals/SPIRV-Headers/include")
+target_compile_definitions(tlou_renderer_core PRIVATE
+    TLOU_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP NOMINMAX WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY BOOST_ASIO_STANDALONE
+    ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
+target_compile_options(tlou_renderer_core PRIVATE
+    /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
+    /FIoptional /FIbit /FIcstring
+    "/FI${ROOT}/xbox/renderer-compiler/compat.h")
