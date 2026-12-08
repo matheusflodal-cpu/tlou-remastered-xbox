@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [Parameter(Mandatory)][string]$Out
+    [Parameter(Mandatory)][string]$Out,
+    [switch]$VerifyOnHostedRunner
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -11,7 +12,10 @@ $outDir = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('tlou-probe-' + [guid]::NewGuid().ToString('N'))
 $cert = $null
-$trusted = $false
+$trustPath = $null
+if ($VerifyOnHostedRunner -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
+    throw 'Automatic root trust is restricted to disposable GitHub-hosted runners.'
+}
 try {
     New-Item -ItemType Directory -Path (Join-Path $stage 'Assets') -Force | Out-Null
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage 'tlou_uwp_probe.exe')
@@ -44,11 +48,21 @@ try {
     Export-Certificate -Cert $cert -FilePath $cer -Force | Out-Null
     & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $package
     if ($LASTEXITCODE) { throw 'SignTool sign failed' }
-    # Trust only this ephemeral certificate in the CI user's root store for verification.
-    Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-    $trusted = $true
-    & $signtool verify /pa /v $package
-    if ($LASTEXITCODE) { throw 'SignTool verify failed' }
+    if ($VerifyOnHostedRunner) {
+        # CurrentUser Root can display a native confirmation dialog. Use the elevated
+        # disposable runner's machine store instead, for this freshly generated cert only.
+        $trustPath = "Cert:\LocalMachine\Root\$($cert.Thumbprint)"
+        if (Test-Path -LiteralPath $trustPath) { $trustPath = $null; throw 'Unexpected existing certificate' }
+        Write-Host 'Importing temporary CI verification certificate'
+        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+        if (!(Test-Path -LiteralPath $trustPath)) { throw 'Temporary trust import failed' }
+        Write-Host 'Verifying APPX signature with SignTool'
+        & $signtool verify /pa /v $package
+        if ($LASTEXITCODE) { throw 'SignTool verify failed' }
+        Write-Host 'APPX signature verified'
+    } else {
+        Write-Warning 'APPX signed; trust verification is not automatic on local machines. Verify on a trusted test device after reviewing the exported certificate.'
+    }
     $vclibs = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\Appx\Retail\x64\Microsoft.VCLibs.x64.14.00.appx'
     if (Test-Path -LiteralPath $vclibs) {
         Copy-Item -LiteralPath $vclibs -Destination $outDir
@@ -58,7 +72,9 @@ try {
     Get-ChildItem -LiteralPath $outDir -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
 } finally {
     if ($cert) {
-        if ($trusted) { Remove-Item -LiteralPath ("Cert:\CurrentUser\Root\" + $cert.Thumbprint) -ErrorAction SilentlyContinue }
+        if ($trustPath -and (Test-Path -LiteralPath $trustPath)) {
+            Remove-Item -LiteralPath $trustPath -Force -Confirm:$false -ErrorAction Stop
+        }
         Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
