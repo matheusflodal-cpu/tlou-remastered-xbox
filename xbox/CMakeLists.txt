@@ -102,7 +102,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
     "${renderer_root}/shadps4/common/*.h"
     "${renderer_root}/shadps4/video_core/amdgpu/*.h"
     "${renderer_root}/shim/common/*.h")
-  foreach(source IN ITEMS
+  set(renderer_sources
       "${renderer_root}/shadps4/shader_recompiler/frontend/decode.cpp"
       "${renderer_root}/shadps4/shader_recompiler/frontend/format.cpp"
       "${renderer_root}/shadps4/shader_recompiler/frontend/instruction.cpp"
@@ -120,6 +120,18 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
       "${renderer_root}/shadps4/shader_recompiler/ir/passes/constant_propagation_pass.cpp"
       "${renderer_root}/shadps4/video_core/amdgpu/pixel_format.cpp"
       "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
+  set(TLOU_FULL_COMPILER_DIR "" CACHE PATH "Prebuilt complete clang-cl compiler archives")
+  if(TLOU_FULL_COMPILER_DIR)
+    set(renderer_sources "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
+    foreach(lib tlou_shader_probe_support.lib tlou_shader_compiler.lib zydis/Zydis.lib zydis/zycore/Zycore.lib)
+      if(NOT EXISTS "${TLOU_FULL_COMPILER_DIR}/${lib}")
+        message(FATAL_ERROR "Missing complete compiler library: ${lib}")
+      endif()
+      target_link_libraries(tlou_uwp_probe PRIVATE "${TLOU_FULL_COMPILER_DIR}/${lib}")
+    endforeach()
+    target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_FULL_COMPILER_PROBE=1)
+  endif()
+  foreach(source IN LISTS renderer_sources)
     get_filename_component(stem "${source}" NAME_WE)
     set(obj "${renderer_dir}/${stem}.obj")
     add_custom_command(OUTPUT "${obj}"
@@ -151,6 +163,10 @@ endif()
 if(TLOU_PROBE_SHADERS AND TLOU_RENDERER_FMT)
   set(sirit_root "${TLOU_ROOT}/gow3_pc/gpu/third_party/sirit")
   file(GLOB sirit_instructions CONFIGURE_DEPENDS "${sirit_root}/src/instructions/*.cpp")
+  if(TLOU_FULL_COMPILER_DIR)
+    target_include_directories(tlou_uwp_probe PRIVATE "${sirit_root}/include" "${sirit_root}/externals/SPIRV-Headers/include")
+    target_compile_features(tlou_uwp_probe PRIVATE cxx_std_20)
+  else()
   add_library(tlou_sirit STATIC "${sirit_root}/src/sirit.cpp" ${sirit_instructions})
   target_include_directories(tlou_sirit PUBLIC "${sirit_root}/include"
     "${sirit_root}/externals/SPIRV-Headers/include" PRIVATE "${sirit_root}/src")
@@ -158,5 +174,6 @@ if(TLOU_PROBE_SHADERS AND TLOU_RENDERER_FMT)
   target_compile_definitions(tlou_sirit PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_compile_options(tlou_sirit PRIVATE /EHsc /bigobj)
   target_link_libraries(tlou_uwp_probe PRIVATE tlou_sirit)
+  endif()
   target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_ORIGINAL_SIRIT=1)
 endif()
