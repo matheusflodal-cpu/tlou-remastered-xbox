@@ -33,7 +33,16 @@
 
 using namespace Xbyak::util;
 
+#ifdef TLOU_UWP_COMPILER_PROBE
+// The resource-free diagnostic must not allocate executable SRT code at app startup.
+// Actual resource-table walkers need their own UWP allocator and fault integration.
+static Xbyak::CodeGenerator& ProbeSrtCodegen() {
+    UNREACHABLE_MSG("UWP compiler probe: executable SRT walker not enabled");
+}
+#define g_srt_codegen (ProbeSrtCodegen())
+#else
 static Xbyak::CodeGenerator g_srt_codegen(32_MB);
+#endif
 static const u8* g_srt_codegen_start = nullptr;
 // gow3: the shader compiler and the background cache warm-up append walkers from different
 // threads.
@@ -742,11 +751,10 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
 }
 
 static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
-    Xbyak::CodeGenerator& c = g_srt_codegen;
-
     if (pass_info.srt_roots.empty()) {
         return;
     }
+    Xbyak::CodeGenerator& c = g_srt_codegen;
     std::scoped_lock lock{g_srt_codegen_mutex};
 
     RegisterSrtWalkerFaultHandler();
