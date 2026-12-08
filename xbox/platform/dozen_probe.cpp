@@ -188,7 +188,8 @@ static bool store_cache(const wchar_t* path,const VkPhysicalDeviceProperties& pr
 // Exercise the original vendored SPIR-V assembler at runtime, rather than
 // glslang. This constructs a synthetic fragment shader, not GCN translation.
 #include <sirit/sirit.h>
-static std::vector<uint32_t> assemble_probe_fragment() {
+extern "C" int tlou_original_ir_selftest(uint32_t*) noexcept;
+static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
     Sirit::Module m{0x00010300};
     m.AddCapability(spv::Capability::Shader);
     m.SetMemoryModel(spv::AddressingModel::Logical,spv::MemoryModel::GLSL450);
@@ -198,7 +199,8 @@ static std::vector<uint32_t> assemble_probe_fragment() {
     const auto out=m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Output,f4),spv::StorageClass::Output);
     m.Decorate(out,spv::Decoration::Location,0);
     const auto zero=m.Constant(f32,0.f),one=m.Constant(f32,1.f);
-    const auto blue=m.ConstantComposite(f4,zero,zero,one,one);
+    const auto blue_channel=m.Constant(f32,float(channel)/255.f);
+    const auto blue=m.ConstantComposite(f4,zero,zero,blue_channel,one);
     const auto fn=m.OpFunction(tvoid,spv::FunctionControlMask::MaskNone,m.TypeFunction(tvoid));
     m.AddLabel();
     m.OpStore(out,blue);
@@ -265,7 +267,12 @@ struct ProbeDraw {
         if(vkCreateShaderModule(device,&sm,nullptr,&vert)!=VK_SUCCESS) return 71;
 #ifdef TLOU_ORIGINAL_SIRIT
         log("Original Sirit runtime SPIR-V assembly: START");
-        const auto generated=assemble_probe_fragment();
+        uint32_t channel=0;
+        log("Original IR emitter, dominators and constant propagation: START");
+        const int ir_result=tlou_original_ir_selftest(&channel);
+        if(ir_result||channel!=255) { char msg[100]; snprintf(msg,sizeof(msg),"Original IR optimization FAILED stage %d",ir_result); log(msg); return 78; }
+        log("Original IR emitter, dominators and constant propagation: PASS (19 + 23 + 213 = 255)");
+        const auto generated=assemble_probe_fragment(channel);
         if(generated.size()<5||generated[0]!=0x07230203u) return 77;
         sm.codeSize=generated.size()*sizeof(uint32_t); sm.pCode=generated.data();
         log("Original Sirit runtime SPIR-V assembly: PASS");
