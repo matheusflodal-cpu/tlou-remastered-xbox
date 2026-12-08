@@ -82,7 +82,7 @@ def main():
                     destination.write_bytes(archive.extractfile(entry).read())
     with urllib.request.urlopen(f'https://raw.githubusercontent.com/boostorg/boost/{TAG}/.gitmodules', timeout=30) as response:
         modules = set(re.findall(r'url = \.\./([\w-]+)\.git', response.read().decode()))
-    needed = {'container', 'container_hash', 'preprocessor',
+    needed = {'asio', 'container', 'container_hash', 'icl', 'pool', 'preprocessor',
               'config', 'core', 'assert', 'type_traits', 'move', 'intrusive', 'utility',
               'smart_ptr', 'static_assert', 'throw_exception', 'integer'}
     done = set()
@@ -100,6 +100,9 @@ def main():
                     module = 'numeric_conversion'
                 if module in modules:
                     needed.add(module)
+    for required in ('boost/icl/discrete_interval.hpp', 'boost/container/small_vector.hpp'):
+        if not (ROOT / 'include' / required).is_file():
+            raise RuntimeError(f'Missing required renderer header: {required}')
     print(f'Pinned renderer headers ready: {len(done)} Boost modules', flush=True)
 
 if __name__ == '__main__':
