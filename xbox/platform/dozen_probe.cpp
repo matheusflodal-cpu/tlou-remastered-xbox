@@ -181,6 +181,8 @@ static bool store_cache(const wchar_t* path,const VkPhysicalDeviceProperties& pr
     CloseHandle(file); return ok;
 }
 
+#include "original_compute_probe.inc"
+
 struct ProbeDraw {
     VkDevice device;
     PFN_vkGetDeviceProcAddr proc;
@@ -236,7 +238,7 @@ struct ProbeDraw {
         if(vkCreateShaderModule(device,&sm,nullptr,&vert)!=VK_SUCCESS) return 71;
         sm.codeSize=sizeof(probe_frag_spv); sm.pCode=probe_frag_spv;
         if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
-        log("Dozen SPIR-V shader modules: PASS");
+        log("Dozen SPIR-V shader modules: PASS (original renderer fs_tri.vert)");
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         if(vkCreatePipelineLayout(device,&li,nullptr,&layout)!=VK_SUCCESS) return 73;
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -553,7 +555,7 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                 if(!n||n>256) continue;
                 std::vector<VkQueueFamilyProperties> families(n); queues(physical[i],&n,families.data());
                 for(uint32_t q=0;q<n;++q) {
-                    if(!(families[q].queueFlags&VK_QUEUE_GRAPHICS_BIT)||!families[q].queueCount) continue;
+                    if((families[q].queueFlags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))!=(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT)||!families[q].queueCount) continue;
                     float priority=1;
                     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
                     qi.queueFamilyIndex=q; qi.queueCount=1; qi.pQueuePriorities=&priority;
@@ -592,6 +594,10 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     log("Dozen hardware graphics queue: PASS");
                     int clear=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending);
                     if(clear) return clear;
+#ifdef TLOU_DOZEN_SHADERS
+                    int compute=original_buffer_copy(physical[i],device,queue,q,get,instance,device_proc,log,pending);
+                    if(compute) return compute;
+#endif
                     if(!external_supported || !window) { log("CoreWindow interop unavailable: external memory Win32 extension or window missing"); return 40; }
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
                 }
