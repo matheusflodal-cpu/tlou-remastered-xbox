@@ -217,6 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_texture(void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
@@ -809,6 +810,8 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_FULL_COMPILER_PROBE
                     int full=full_compiler_dispatch(device,queue,q,device_proc,log,pending,full_compiler_features);
                     if(full) return full;
+                    int texture=tlou_full_compiler_texture(log);
+                    if(texture) {snprintf(msg,sizeof(msg),"Original texture translation FAILED stage %d",texture);log(msg);return 160+texture;}
                     if(!full_compiler_features) {log("Original GCN fragment: UNSUPPORTED required capabilities"); return 121;}
 #endif
 #endif
