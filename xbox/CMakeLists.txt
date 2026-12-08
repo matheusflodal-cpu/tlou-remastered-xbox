@@ -107,6 +107,16 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
       "${renderer_root}/shadps4/shader_recompiler/frontend/instruction.cpp"
       "${renderer_root}/shadps4/shader_recompiler/frontend/control_flow_graph.cpp"
       "${renderer_root}/shadps4/shader_recompiler/ir/type.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/attribute.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/patch.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/opcodes.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/value.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/microinstruction.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/basic_block.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/ir_emitter.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/post_order.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/dominance.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/ir/passes/constant_propagation_pass.cpp"
       "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
     get_filename_component(stem "${source}" NAME_WE)
     set(obj "${renderer_dir}/${stem}.obj")
@@ -116,7 +126,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
         /Zc:__cplusplus /bigobj /clang:-fconstexpr-steps=10000000
         "$<IF:$<CONFIG:Debug>,/MDd,/MD>" /DWINAPI_FAMILY=WINAPI_FAMILY_APP
         /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /DFMT_HEADER_ONLY
-        /FIoptional
+        /FIoptional /FIbit /FIcstring
         "/I${renderer_root}/shim" "/I${renderer_root}/shadps4"
         "/I${TLOU_RENDERER_FMT}/include" "/I${TLOU_RENDERER_MAGIC_ENUM}/include"
         "/I${TLOU_RENDERER_BOOST}/include"
