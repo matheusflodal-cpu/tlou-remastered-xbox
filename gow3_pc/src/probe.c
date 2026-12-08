@@ -9,6 +9,7 @@
 #include <inttypes.h>
 #include "runtime.h"
 #include "cpu_check.h"
+#include "boot_header.h"
 #include "red_zone.h"
 #include "orb_hook.h"
 #include "menu_exit_hook.h"
@@ -59,6 +60,9 @@ static int gpu_enabled;
 int vulkan_smoke(void);
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+static size_t boot_file_read(void *context,void *dest,size_t bytes) {
+    return fread(dest,1,bytes,(FILE *)context);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -2247,17 +2251,18 @@ int main(int argc, char **argv) {
 #endif
     FILE *f = fopen(argv[1], "rb");
     if (!f) fail("cannot open boot file; run prepare.py first");
-    char magic[8];
-    if (fread(magic, 1, 8, f) != 8 || (memcmp(magic, "G3PROBE1", 8) && memcmp(magic, "G3PROBE2", 8) && memcmp(magic,"G3PROBE3",8) && memcmp(magic,"G3PROBE4",8) && memcmp(magic,"G3PROBE5",8))) fail("bad boot file signature");
-    uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
-    import_count = read64(f);
-    uint64_t capabilities = memcmp(magic, "G3PROBE1", 8) ? read64(f) : 0;
-    if (capabilities & ~UINT64_C(1)) fail("unknown runtime capabilities");
+    TlouBootHeader boot;
+    int header_result=tlou_boot_header_read(boot_file_read,f,&boot);
+    if(header_result==TLOU_BOOT_TRUNCATED) fail("truncated boot file");
+    if(header_result==TLOU_BOOT_MAGIC) fail("bad boot file signature");
+    if(header_result==TLOU_BOOT_CAPABILITIES) fail("unknown runtime capabilities");
+    if(header_result!=TLOU_BOOT_OK) fail("boot file limits exceeded");
+    uint64_t size=boot.size,entry=boot.entry,ns=boot.segments,nr=boot.relocs;
+    import_count=boot.imports;
+    uint64_t capabilities=boot.capabilities;
     runtime_start(strict_imports ? 0 : capabilities);
-    if (!size || size > 512*1024*1024 || entry >= size || !ns || ns > 64 || nr > 1000000 || import_count > 100000)
-        fail("boot file limits exceeded");
-    int multi=!memcmp(magic,"G3PROBE5",8);
-    int linked=!memcmp(magic,"G3PROBE3",8) || !memcmp(magic,"G3PROBE4",8) || multi;
+    int multi=boot.version==5;
+    int linked=boot.version>=3;
     int native_libc=linked && !strict_imports && (capabilities&1);
     uint64_t main_tls[4]={0};
     uint64_t nb=0,procparam=0;
@@ -2282,7 +2287,7 @@ int main(int argc, char **argv) {
         x->base=read64(f); x->size=read64(f); x->init=read64(f);
         x->tls_address=read64(f); x->tls_memsz=read64(f); x->tls_filesz=read64(f); x->tls_module=2; nb=read64(f);
         procparam=read64(f);
-        if (!memcmp(magic,"G3PROBE4",8)) for (int i=0;i<4;++i) main_tls[i]=read64(f);
+        if (boot.version==4) for (int i=0;i<4;++i) main_tls[i]=read64(f);
     }
     if (linked) {
         if (main_tls[1]>main_tls[2] || main_tls[2]>1024*1024 || main_tls[0]>size ||
