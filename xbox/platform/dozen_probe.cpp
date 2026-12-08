@@ -183,6 +183,33 @@ static bool store_cache(const wchar_t* path,const VkPhysicalDeviceProperties& pr
 
 #include "original_compute_probe.inc"
 
+
+#ifdef TLOU_ORIGINAL_SIRIT
+// Exercise the original vendored SPIR-V assembler at runtime, rather than
+// glslang. This constructs a synthetic fragment shader, not GCN translation.
+#include <sirit/sirit.h>
+static std::vector<uint32_t> assemble_probe_fragment() {
+    Sirit::Module m{0x00010300};
+    m.AddCapability(spv::Capability::Shader);
+    m.SetMemoryModel(spv::AddressingModel::Logical,spv::MemoryModel::GLSL450);
+    const auto tvoid=m.TypeVoid();
+    const auto f32=m.TypeFloat(32);
+    const auto f4=m.TypeVector(f32,4);
+    const auto out=m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Output,f4),spv::StorageClass::Output);
+    m.Decorate(out,spv::Decoration::Location,0);
+    const auto zero=m.Constant(f32,0.f),one=m.Constant(f32,1.f);
+    const auto blue=m.ConstantComposite(f4,zero,zero,one,one);
+    const auto fn=m.OpFunction(tvoid,spv::FunctionControlMask::MaskNone,m.TypeFunction(tvoid));
+    m.AddLabel();
+    m.OpStore(out,blue);
+    m.OpReturn();
+    m.OpFunctionEnd();
+    m.AddEntryPoint(spv::ExecutionModel::Fragment,fn,"main",out);
+    m.AddExecutionMode(fn,spv::ExecutionMode::OriginUpperLeft);
+    return m.Assemble();
+}
+#endif
+
 struct ProbeDraw {
     VkDevice device;
     PFN_vkGetDeviceProcAddr proc;
@@ -236,7 +263,15 @@ struct ProbeDraw {
         VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         sm.codeSize=sizeof(probe_vert_spv); sm.pCode=probe_vert_spv;
         if(vkCreateShaderModule(device,&sm,nullptr,&vert)!=VK_SUCCESS) return 71;
+#ifdef TLOU_ORIGINAL_SIRIT
+        log("Original Sirit runtime SPIR-V assembly: START");
+        const auto generated=assemble_probe_fragment();
+        if(generated.size()<5||generated[0]!=0x07230203u) return 77;
+        sm.codeSize=generated.size()*sizeof(uint32_t); sm.pCode=generated.data();
+        log("Original Sirit runtime SPIR-V assembly: PASS");
+#else
         sm.codeSize=sizeof(probe_frag_spv); sm.pCode=probe_frag_spv;
+#endif
         if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
         log("Dozen SPIR-V shader modules: PASS (original renderer fs_tri.vert)");
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
