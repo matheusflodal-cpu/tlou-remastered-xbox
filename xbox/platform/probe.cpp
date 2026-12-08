@@ -29,6 +29,7 @@ extern "C" int tlou_boot_header_selftest(void);
 extern "C" int tlou_boot_image_selftest(void);
 extern "C" int tlou_boot_linked_selftest(void);
 extern "C" int tlou_red_zone_selftest(void);
+extern "C" int tlou_guest_tls_selftest(void);
 extern "C" int tlou_memory_selftest(void (*log)(const char*));
 extern "C" void* tlou_uwp_low_map(size_t size, int prot);
 static std::wstring log_path;
@@ -256,7 +257,10 @@ static void run_diagnostics() {
         checkpoint("Original red-zone table and executable stub: START");
         const int red_zone_test = tlou_red_zone_selftest();
         checkpoint(red_zone_test == 0 ? "Original red-zone patch and executable stub: PASS" : "Red-zone loader: FAILED stage " + std::to_string(red_zone_test));
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 && memory_test == 0 && boot_header == 0 && boot_image == 0 && boot_linked == 0 && red_zone_test == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        checkpoint("Original guest TCB and TLS on host threads: START");
+        const int tls_test=tlou_guest_tls_selftest();
+        checkpoint(tls_test == 0 ? "Guest static and linked TLS across host threads: PASS" : "Guest TLS: FAILED stage " + std::to_string(tls_test));
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 && memory_limit != 0 && memory_test == 0 && boot_header == 0 && boot_image == 0 && boot_linked == 0 && red_zone_test == 0 && tls_test == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -309,7 +313,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v15 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v16 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
