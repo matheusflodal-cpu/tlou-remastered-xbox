@@ -322,3 +322,66 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
     } catch(const std::exception& e) {log(e.what());return 8;}
     catch(...) {return 9;}
 }
+
+extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* count,void (*log)(const char*)) noexcept {
+    if(!code||!count||!log)return 1;
+    *count=0;
+    try {
+        // Original GCN vertex stage: x=(vertex_id&1)*4-1,
+        // y=(vertex_id&2)*2-1, z=0.5, w=1.
+        // Produces a full-screen triangle (-1,-1),(3,-1),(-1,3).
+        constexpr auto vop1=[](u32 op,u32 dst,u32 src){return 0x7e000000u|(dst<<17)|(op<<9)|src;};
+        constexpr auto vop2=[](u32 op,u32 dst,u32 src0,u32 src1){return (op<<25)|(dst<<17)|(src1<<9)|src0;};
+        const std::array<u32,15> words{
+            0xbeeb03ffu,0u,
+            vop2(27,1,129,0),vop2(27,2,130,0),
+            vop1(6,1,257),vop1(6,2,258),
+            vop2(8,1,246,1),vop2(8,2,244,2),
+            vop2(3,1,243,1),vop2(3,2,243,2),
+            vop1(1,3,240),vop1(1,4,242),
+            0xf80008cfu,0x04030201u,0xbf810000u};
+        std::array<u32,16> ud{};
+        Shader::Info info{};
+        info.hw_stage=Shader::HwStage::Vertex;info.sw_stage=Shader::SwStage::Vertex;
+        info.pgm_base=reinterpret_cast<VAddr>(words.data());info.user_data=ud;
+        Shader::RuntimeInfo runtime{};
+        runtime.Initialize(info.hw_stage,info.sw_stage);
+        runtime.props.num_allocated_vgprs=8;
+        Shader::Profile profile{};
+        profile.supported_spirv=0x00010300;profile.subgroup_size=64;
+        profile.max_shared_memory_size=32768;
+        profile.max_viewport_width=1280;profile.max_viewport_height=720;
+        log("Original GCN vertex TranslateProgram: START");
+        Shader::Pools pools;
+        auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        if(info.translation_failed||program.blocks.empty()||info.uses_dma||
+           !info.buffers.empty()||!info.images.empty()||!info.samplers.empty()||
+           info.ud_mask.mask||!info.loads.Get(Shader::IR::Attribute::VertexId))return 2;
+        for(u32 c=0;c<4;++c)
+            if(!info.stores.Get(Shader::IR::Attribute::Position0,c))return 3;
+        log("Original GCN vertex ID and POS0 export: PASS");
+        Shader::Backend::Bindings bindings{};
+        auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
+        if(binary.size()<5||binary[0]!=0x07230203u||binary.size()>capacity||
+           bindings.buffer||bindings.unified||bindings.user_data)return 4;
+        bool entry=false,position=false,vertex_index=false;
+        for(size_t i=5;i<binary.size();) {
+            const u32 header=binary[i];const size_t n=header>>16;
+            if(!n||n>binary.size()-i)return 5;
+            const u32 op=header&0xffffu;
+            // OpEntryPoint Vertex=0; OpDecorate BuiltIn=11;
+            // Position=0, VertexIndex=42.
+            if(op==15&&n>=4&&binary[i+1]==0)entry=true;
+            if(op==71&&n>=4&&binary[i+2]==11) {
+                if(binary[i+3]==0)position=true;
+                if(binary[i+3]==42)vertex_index=true;
+            }
+            i+=n;
+        }
+        if(!entry||!position||!vertex_index)return 6;
+        std::memcpy(code,binary.data(),binary.size()*sizeof(u32));*count=binary.size();
+        char msg[128];std::snprintf(msg,sizeof(msg),"Original vertex SPIR-V VertexIndex and Position: PASS (%zu words)",binary.size());log(msg);
+        return 0;
+    } catch(const std::exception& e) {log(e.what());return 7;}
+    catch(...) {return 8;}
+}
