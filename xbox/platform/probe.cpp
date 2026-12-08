@@ -23,6 +23,7 @@ using namespace winrt::Windows::UI::Core;
 // or blocked graphics call cannot hide the last completed step.
 extern "C" int tlou_probe_cpu(char* missing, size_t capacity);
 extern "C" int tlou_probe_abi(void);
+extern "C" int tlou_probe_region_lock(void);
 extern "C" void* tlou_uwp_low_map(size_t size, int prot);
 static std::wstring log_path;
 static void checkpoint(std::string const& line, bool reset = false) {
@@ -226,7 +227,10 @@ static void run_diagnostics() {
         checkpoint(abi == 0 ? "System V ABI integer, float, callback: PASS" : "System V ABI: FAILED stage " + std::to_string(abi));
         const bool guest_mapping = test_guest_mapping();
         const bool loader_mapping = test_loader_low_map();
-        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping ? "Diagnostics: PASS" : "Diagnostics: FAILED");
+        checkpoint("Original region lock: START");
+        const int region_lock = tlou_probe_region_lock();
+        checkpoint(region_lock == 0 ? "Original region lock: PASS" : "Original region lock: FAILED stage " + std::to_string(region_lock));
+        checkpoint(SUCCEEDED(hr) && executable && cpu == 0 && abi == 0 && guest_mapping && loader_mapping && region_lock == 0 ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -279,7 +283,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v6 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v7 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
