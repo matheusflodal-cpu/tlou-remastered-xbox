@@ -2,7 +2,11 @@ name: Xbox probe
 on:
   push:
     branches: ['xbox/uwp-bringup']
-    paths: ['xbox/**', '.github/workflows/xbox-probe.yml']
+    paths:
+      - 'xbox/**'
+      - 'gow3_pc/src/**'
+      - '.github/ci/abi/**'
+      - '.github/workflows/xbox-probe.yml'
   workflow_dispatch:
 permissions:
   contents: read
