@@ -272,7 +272,7 @@ static void run_diagnostics() {
         checkpoint("Optional Dozen driver diagnostic: START");
         const int dozen=tlou_dozen_probe([](const char* text) { checkpoint(text); });
         checkpoint(dozen==0 ? "Dozen initialization: PASS" :
-            dozen==1 ? "Dozen initialization: NOT TESTED (driver absent or unloadable)" :
+            dozen==1 ? "Dozen initialization: FAILED (packaged driver absent or unloadable)" :
             "Dozen initialization: FAILED stage " + std::to_string(dozen));
 #endif
         device.Reset();
@@ -327,7 +327,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v18 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v19 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
