@@ -110,3 +110,65 @@ extern "C" int tlou_full_compiler_fragment(uint32_t* out,size_t capacity,size_t*
     } catch(const std::exception& e) { log(e.what()); return 4; }
     catch(...) { return 5; }
 }
+
+extern "C" int tlou_full_compiler_srt(void (*log)(const char*)) noexcept {
+    if(!log) return 1;
+    try {
+        // Hand-authored GCN: load s2 from [s0:s1 + 4], use it as red
+        // in MRT0. The original pass must generate a real SRT walker.
+        constexpr auto mov=[](u32 dst,u32 src){return 0x7e000200u|(dst<<17)|src;};
+        const std::array<u32,11> words{
+            0xbeeb03ffu,0u,0xc0010101u,0xbf8c0000u,
+            mov(0,2),mov(1,128),mov(2,242),mov(3,242),
+            0xf800080fu,0x03020100u,0xbf810000u};
+        std::array<u32,3> table{0x11223344u,0x3f800000u,0x55667788u};
+        std::array<u32,16> ud{};
+        const auto address=reinterpret_cast<uintptr_t>(table.data());
+        ud[0]=static_cast<u32>(address);ud[1]=static_cast<u32>(address>>32);
+        Shader::Info info{};
+        info.hw_stage=Shader::HwStage::Fragment;info.sw_stage=Shader::SwStage::Fragment;
+        info.pgm_base=reinterpret_cast<VAddr>(words.data());info.user_data=ud;
+        Shader::RuntimeInfo runtime{};
+        runtime.Initialize(info.hw_stage,info.sw_stage);
+        runtime.props.num_allocated_vgprs=4;runtime.props.num_user_data=2;
+        auto& cb=runtime.hw.fs.color_buffers[0];
+        cb.data_format=AmdGpu::DataFormat::Format8_8_8_8;
+        cb.num_format=AmdGpu::NumberFormat::Unorm;
+        cb.num_conversion=AmdGpu::NumberConversion::None;
+        cb.export_format=AmdGpu::ShaderExportFormat::ABGR_32;
+        cb.swizzle.array={AmdGpu::CompSwizzle::Red,AmdGpu::CompSwizzle::Green,
+                          AmdGpu::CompSwizzle::Blue,AmdGpu::CompSwizzle::Alpha};
+        Shader::Profile profile{};
+        profile.supported_spirv=0x00010300;profile.subgroup_size=64;
+        profile.max_shared_memory_size=32768;
+        profile.max_viewport_width=1280;profile.max_viewport_height=720;
+        log("Original GCN scalar load and SRT generation: START");
+        Shader::Pools pools;
+        auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        if(info.translation_failed||!info.srt_info.walker_func||
+           !info.srt_info.walker_func_size||info.srt_info.flattened_bufsize_dw!=17||
+           info.flattened_ud_buf.size()!=17||info.flattened_ud_buf[16]!=table[1]||
+           info.uses_dma) return 2;
+        log("Original SRT walker generated and first table read: PASS");
+        table[1]=0x3f000000u;
+        info.RefreshFlatBuf();
+        if(info.flattened_ud_buf[16]!=table[1]) return 3;
+        log("Original SRT walker refresh after table change: PASS");
+        auto old=info.srt_info.walker_func;
+        auto copy=Shader::RegisterWalkerCode(reinterpret_cast<const u8*>(old),info.srt_info.walker_func_size);
+        if(!copy||copy==old) return 4;
+        info.srt_info.walker_func=copy;
+        table[1]=0x3e800000u;
+        info.RefreshFlatBuf();
+        if(info.flattened_ud_buf[16]!=table[1]) return 5;
+        log("Original SRT walker bytecode registration and execution: PASS");
+        Shader::Backend::Bindings bindings{};
+        auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
+        if(binary.size()<5||binary[0]!=0x07230203u||bindings.buffer!=1||
+           bindings.unified!=1||info.buffers.size()!=1||
+           info.buffers[0].buffer_type!=Shader::BufferType::Flatbuf) return 6;
+        char msg[120];std::snprintf(msg,sizeof(msg),"Original resource-backed SPIR-V generation: PASS (%zu words; 1 flat buffer)",binary.size());log(msg);
+        return 0;
+    } catch(const std::exception& e) {log(e.what());return 7;}
+    catch(...) {return 8;}
+}
