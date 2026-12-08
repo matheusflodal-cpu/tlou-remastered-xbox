@@ -11,11 +11,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef TLOU_UWP
 #include <pthread.h>
 #include <sched.h>
+#endif
 #include <setjmp.h>
 #include <errno.h>
+#ifndef TLOU_UWP
 #include <unistd.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -41,7 +45,11 @@ typedef struct GuestThread {
     /* Guest-visible TCB is allocated separately; this is the ScePthread handle. */
     uint64_t *tcb;
     unsigned char *tls_block;
+#ifdef TLOU_UWP
+    HANDLE host;
+#else
     pthread_t host;
+#endif
     GuestEntry entry;
     void *argument, *result;
     ThreadAttr attr;
@@ -55,7 +63,15 @@ typedef struct GuestThread {
     struct GuestThread *next;
 } GuestThread;
 
+#ifdef TLOU_UWP
+static SRWLOCK lock=SRWLOCK_INIT;
+#define thread_lock() AcquireSRWLockExclusive(&lock)
+#define thread_unlock() ReleaseSRWLockExclusive(&lock)
+#else
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+#define thread_lock() pthread_mutex_lock(&lock)
+#define thread_unlock() pthread_mutex_unlock(&lock)
+#endif
 static ThreadAttr *attributes;
 static GuestThread *threads;
 static _Thread_local GuestThread *current;
@@ -109,7 +125,7 @@ static GuestThread *new_thread(void) {
     return t;
 }
 static void publish(GuestThread *t) {
-    pthread_mutex_lock(&lock); t->next=threads; threads=t; pthread_mutex_unlock(&lock);
+    thread_lock(); t->next=threads; threads=t; thread_unlock();
 }
 /* Host threads that call into guest code without being created by the guest
  * (the main thread, test threads) get a record on first use. */
@@ -117,7 +133,10 @@ GuestThread *runtime_thread_current(void) {
     if (current) return current;
     GuestThread *t=new_thread();
     if (!t) { fputs("Cannot allocate guest thread\n",stderr); exit(1); }
-    t->host=pthread_self(); t->host_owned=1;
+#ifndef TLOU_UWP
+    t->host=pthread_self();
+#endif
+    t->host_owned=1;
     snprintf(t->name,sizeof(t->name),"host");
     attach(t); publish(t);
     return t;
@@ -133,7 +152,7 @@ void runtime_thread_attach_host(const char *name) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "host");
 }
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(TLOU_UWP)
 /* gow3 diagnostics: GOW3_PROFILE_GUEST=<prefixes> (with GOW3_PROFILE=<s>) samples the guest
  * threads whose name starts with one of the comma-separated prefixes; "*" samples them all,
  * "main" the guest main thread (20 Oct 2026: which game thread holds up a frame on a laptop). */
@@ -153,7 +172,7 @@ static int profile_guest_wanted(const char *name) {
 void runtime_thread_attach_main(void) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(TLOU_UWP)
     extern void gow3_profile_current(const char *name);
     if (profile_guest_wanted(t->name)) gow3_profile_current(t->name);
 #endif
@@ -166,7 +185,7 @@ static GuestThread *find_thread(void *handle) {
     static int front=-1;
     if (front<0) { const char *e=getenv("GOW3_THREAD_FRONT"), *all=getenv("GOW3_REGISTRY_FRONT"); front=!(e && e[0]=='0') && !(all && all[0]=='0'); }
     GuestThread *found=NULL;
-    pthread_mutex_lock(&lock);
+    thread_lock();
     GuestThread **link=&threads;
     for (GuestThread *t=threads;t;link=&t->next,t=t->next) {
         if (t!=handle) continue;
@@ -174,15 +193,15 @@ static GuestThread *find_thread(void *handle) {
         if (front && link!=&threads) { *link=t->next; t->next=threads; threads=t; }
         break;
     }
-    pthread_mutex_unlock(&lock);
+    thread_unlock();
     return found;
 }
 static ThreadAttr *find_attr(ThreadAttr **slot) {
     if (!slot || !*slot) return NULL;
     ThreadAttr *found=NULL;
-    pthread_mutex_lock(&lock);
+    thread_lock();
     for (ThreadAttr *a=attributes;a;a=a->next) if (a==*slot && a->magic==ATTR_MAGIC) { found=a; break; }
-    pthread_mutex_unlock(&lock);
+    thread_unlock();
     return found;
 }
 
@@ -195,17 +214,17 @@ static ABI int32_t attr_init(ThreadAttr **out) {
     ThreadAttr *a=calloc(1,sizeof(*a));
     if (!a) return ERR(12);
     *a=(ThreadAttr){.magic=ATTR_MAGIC,.policy=1,.prio=DEFAULT_PRIO,.inherit=4,.stack=DEFAULT_STACK,.guard=4096,.affinity=0x7f};
-    pthread_mutex_lock(&lock); a->next=attributes; attributes=a; pthread_mutex_unlock(&lock);
+    thread_lock(); a->next=attributes; attributes=a; thread_unlock();
     *out=a; return 0;
 }
 static ABI int32_t attr_destroy(ThreadAttr **slot) {
     ThreadAttr *a=find_attr(slot);
     if (!a) return ERR(22);
-    pthread_mutex_lock(&lock);
+    thread_lock();
     ThreadAttr **link=&attributes;
     while (*link!=a) link=&(*link)->next;
     *link=a->next; a->magic=0;
-    pthread_mutex_unlock(&lock);
+    thread_unlock();
     free(a); *slot=NULL; return 0;
 }
 static ABI int32_t attr_get(void *thread,ThreadAttr **out) {
@@ -276,9 +295,11 @@ static ABI int32_t attr_set_guard(ThreadAttr **slot,uint64_t size) {
 
 /* Linux thread names hold 15 characters; longer ones would be rejected. */
 static void set_host_name(const char *name) {
+#ifndef TLOU_UWP
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);
+#endif
 #ifdef _WIN32
     /* gow3: the Windows thread description too (Task Manager, profilers, debuggers). */
     wchar_t wide[64]={0};
@@ -298,7 +319,7 @@ static void set_host_name(const char *name) {
  * i*GOW3_GUEST_CORE_STRIDE, default 2: one thread per physical core with SMT);
  * GOW3_GUEST_PRIORITY=1 maps PS4 priorities (256 high .. 767 low) to Windows ones. Both log the
  * requests. Off by default: priorities/affinity are only recorded. */
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(TLOU_UWP)
 static int guest_affinity_enabled(void) {
     static int value=-1;
     if (value<0) { const char *e=getenv("GOW3_GUEST_AFFINITY"); value=e && e[0]=='1'; }
@@ -339,7 +360,7 @@ static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
     set_host_name(t->name);
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(TLOU_UWP)
     apply_guest_scheduling(t,GetCurrentThread(),"started");
     { /* gow3 diagnostics: GOW3_THREAD_IDS=1 logs the host thread ID (Windows' per-thread counters) */
         const char *e=getenv("GOW3_THREAD_IDS");
@@ -355,9 +376,25 @@ static void *host_start(void *p) {
 #endif
     if (!exit_setjmp(t)) t->result=t->entry(t->argument);
     runtime_thread_keys_cleanup();
-    pthread_mutex_lock(&lock); t->finished=1; ++exited; pthread_mutex_unlock(&lock);
+#ifdef TLOU_UWP
+    TlsSetValue(tls_slot,NULL);
+    _aligned_free(t->tls_block);
+    t->tls_block=NULL;
+    t->tcb=NULL;
+    current=NULL;
+#endif
+    thread_lock(); t->finished=1; ++exited; thread_unlock();
     return t->result;
 }
+#ifdef TLOU_UWP
+/* The creator publishes the record and native handle under the registry
+ * lock. The worker waits for that publication before invoking guest code. */
+static DWORD WINAPI uwp_host_start(void *arg) {
+    thread_lock(); thread_unlock();
+    host_start(arg);
+    return 0;
+}
+#endif
 static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,void *argument,const char *name) {
     if (!out || !entry) return ERR(22);
     ThreadAttr *a=NULL;
@@ -367,14 +404,26 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     if (a) { t->attr=*a; t->attr.next=NULL; }
     t->entry=entry; t->argument=argument; t->detached=t->attr.detached;
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "guest");
+    uint64_t stack=t->attr.stack<MIN_STACK ? MIN_STACK : t->attr.stack;
+    if(stack>SIZE_MAX-STACK_MARGIN) { free(t); return ERR(22); }
+    size_t stack_bytes=(size_t)stack+STACK_MARGIN;
+#ifdef TLOU_UWP
+    thread_lock();
+    t->next=threads; threads=t;
+    *out=t;
+    /* No STACK_SIZE_PARAM_IS_A_RESERVATION: commit the requested stack,
+     * as the guest does not emit Windows stack probes. */
+    t->host=CreateThread(NULL,stack_bytes,uwp_host_start,t,0,NULL);
+    if(!t->host) {
+        threads=t->next; *out=NULL; thread_unlock(); free(t); return ERR(12);
+    }
+    if(t->detached) { CloseHandle(t->host); t->host=NULL; }
+    ++created;
+    thread_unlock();
+#else
     pthread_attr_t host;
     pthread_attr_init(&host);
-    uint64_t stack=t->attr.stack<MIN_STACK ? MIN_STACK : t->attr.stack;
-    /* Stacks below 1 TiB as on PS4; guest code may pack stack addresses. */
-    size_t stack_bytes=(size_t)stack+STACK_MARGIN;
 #ifdef _WIN32
-    /* Windows places the stack itself (low: no high-entropy ASLR) and commits all of it:
-     * guest code has no stack probes and would step over the guard page. */
     pthread_attr_setstacksize(&host,stack_bytes);
 #else
     void *stack_memory=runtime_low_map(stack_bytes,PROT_READ|PROT_WRITE);
@@ -382,13 +431,13 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     else pthread_attr_setstacksize(&host,stack_bytes);
 #endif
     publish(t);
-    /* Publish the handle before the thread can run and inspect itself. */
     *out=t;
     int e=pthread_create(&t->host,&host,host_start,t);
     pthread_attr_destroy(&host);
-    if (e) { fprintf(stderr,"STOP: host pthread_create failed: %d\n",e); exit(21); }
-    if (t->detached) pthread_detach(t->host);
-    pthread_mutex_lock(&lock); ++created; pthread_mutex_unlock(&lock);
+    if(e) { fprintf(stderr,"STOP: host pthread_create failed: %d\n",e); exit(21); }
+    if(t->detached) pthread_detach(t->host);
+    thread_lock(); ++created; thread_unlock();
+#endif
     printf("Runtime: guest thread '%s' created (stack=%llu, prio=%d)\n",t->name,(unsigned long long)stack,t->attr.prio);
     return 0;
 }
@@ -398,20 +447,39 @@ static ABI int32_t thread_create(GuestThread **out,ThreadAttr **attr,GuestEntry 
 static ABI int32_t thread_join(GuestThread *t,void **result) {
     if (!find_thread(t) || t->host_owned) return ERR(3);
     if (t==current) return ERR(11);
+#ifdef TLOU_UWP
+    thread_lock();
+    if(t->detached || t->joined || !t->host) { thread_unlock(); return ERR(22); }
+    t->joined=1;
+    HANDLE host=t->host;
+    thread_unlock();
+    if(WaitForSingleObject(host,INFINITE)!=WAIT_OBJECT_0) {
+        thread_lock(); t->joined=0; thread_unlock(); return ERR(22);
+    }
+    thread_lock(); CloseHandle(host); t->host=NULL; thread_unlock();
+#else
     if (t->detached || t->joined) return ERR(22);
     t->joined=1;
     void *value=NULL;
     int e=pthread_join(t->host,&value);
     if (e) { fprintf(stderr,"STOP: host pthread_join failed: %d\n",e); exit(21); }
+#endif
     if (result) *result=t->result;
-    pthread_mutex_lock(&lock); ++joined_count; pthread_mutex_unlock(&lock);
+    thread_lock(); ++joined_count; thread_unlock();
     return 0;
 }
 static ABI int32_t thread_detach(GuestThread *t) {
     if (!find_thread(t)) return ERR(3);
+#ifdef TLOU_UWP
+    thread_lock();
+    if(t->detached || t->joined || t->host_owned || !t->host) { thread_unlock(); return ERR(22); }
+    t->detached=1; CloseHandle(t->host); t->host=NULL;
+    thread_unlock();
+#else
     if (t->detached) return ERR(22);
     t->detached=1;
     if (!t->host_owned) pthread_detach(t->host);
+#endif
     return 0;
 }
 static ABI __attribute__((noreturn)) void thread_exit(void *value) {
@@ -421,7 +489,14 @@ static ABI __attribute__((noreturn)) void thread_exit(void *value) {
     /* No host unwinder: guest frames have no registered FDEs. */
     exit_longjmp(t);
 }
-static ABI int32_t thread_yield(void) { sched_yield(); return 0; }
+static ABI int32_t thread_yield(void) {
+#ifdef TLOU_UWP
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+    return 0;
+}
 static ABI int32_t thread_get_prio(GuestThread *t,int *prio) {
     if (!find_thread(t)) return ERR(3);
     if (!prio) return ERR(22);
@@ -430,7 +505,7 @@ static ABI int32_t thread_get_prio(GuestThread *t,int *prio) {
 static ABI int32_t thread_set_prio(GuestThread *t,int prio) {
     if (!find_thread(t)) return ERR(3);
     t->attr.prio=prio;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(TLOU_UWP)
     if (!t->host_owned && !t->finished) apply_guest_scheduling(t,pthread_gethandle(t->host),"set prio");
 #endif
     return 0;
@@ -496,8 +571,8 @@ uintptr_t runtime_thread_resolve(const char *name) {
     return 0;
 }
 void runtime_thread_report(void) {
-    pthread_mutex_lock(&lock);
+    thread_lock();
     printf("Runtime: guest threads created=%zu, exited=%zu, joined=%zu\n",created,exited,joined_count);
-    pthread_mutex_unlock(&lock);
+    thread_unlock();
 }
 
