@@ -24,6 +24,7 @@ set(SOURCES
     renderer_vulkan/vk_driver_pipeline_cache.cpp
     renderer_vulkan/vk_shader_util.cpp
     renderer_vulkan/vk_instance.cpp
+    renderer_vulkan/vk_platform.cpp
     renderer_vulkan/vk_pipeline_common.cpp
     renderer_vulkan/vk_graphics_pipeline.cpp
     renderer_vulkan/vk_compute_pipeline.cpp
