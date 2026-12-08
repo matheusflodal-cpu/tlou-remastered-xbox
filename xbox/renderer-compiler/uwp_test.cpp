@@ -222,8 +222,11 @@ extern "C" int tlou_full_compiler_texture(void (*log)(const char*)) noexcept {
         // image layout. The address is a synthetic guest address and is
         // never dereferenced by this translation-only test.
         AmdGpu::Image image=AmdGpu::Image::Null(false);
-        image.base_address=0x10000;image.width=1;image.height=1;image.pitch=1;
-        image.tiling_index=u64(AmdGpu::TileMode::DisplayLinearGeneral);
+        // The original GetSharp rejects tiling_index > 26 as a garbage
+        // descriptor, including DisplayLinearGeneral (31). Use the supported
+        // aligned linear mode (8), with a 64-texel row pitch.
+        image.base_address=0x10000;image.width=1;image.height=1;image.pitch=63;
+        image.tiling_index=u64(AmdGpu::TileMode::DisplayLinearAligned);
         std::array<u32,16> ud{};
         static_assert(sizeof(image)==8*sizeof(u32));
         std::memcpy(ud.data(),&image,sizeof(image));
@@ -257,10 +260,22 @@ extern "C" int tlou_full_compiler_texture(void (*log)(const char*)) noexcept {
         }
         const auto& resource=info.images[0];
         const auto sharp=resource.GetSharp(info);
-        if(resource.is_written||resource.is_atomic||!sharp.Valid()||
+        AmdGpu::Image raw{};
+        const bool fetched=resource.Fetch(info.FlatUserData().data(),&raw);
+        char descriptor[320];
+        std::snprintf(descriptor,sizeof(descriptor),
+            "Original texture T# metadata: fetched=%u raw_addr=%llx addr=%llx raw_tile=%u tile=%u type=%u format=%u number=%u size=%ux%u pitch=%u written=%u atomic=%u",
+            unsigned(fetched),static_cast<unsigned long long>(raw.Address()),
+            static_cast<unsigned long long>(sharp.Address()),unsigned(raw.tiling_index),
+            unsigned(sharp.tiling_index),unsigned(sharp.type),unsigned(sharp.GetDataFmt()),
+            unsigned(sharp.GetNumberFmt()),unsigned(sharp.width+1),unsigned(sharp.height+1),
+            unsigned(sharp.Pitch()),unsigned(resource.is_written),unsigned(resource.is_atomic));
+        log(descriptor);
+        if(!fetched||resource.is_written||resource.is_atomic||!sharp.Valid()||
            sharp.Address()!=image.Address()||sharp.GetType()!=AmdGpu::ImageType::Color2D||
            sharp.GetDataFmt()!=AmdGpu::DataFormat::Format8_8_8_8||
            sharp.GetNumberFmt()!=AmdGpu::NumberFormat::Unorm||
+           sharp.tiling_index!=image.tiling_index||sharp.Pitch()!=64||
            sharp.width!=1||sharp.height!=1) return 3;
         for(u32 c=0;c<4;++c)
             if(!info.stores.Get(Shader::IR::Attribute::RenderTarget0,c)) return 4;
