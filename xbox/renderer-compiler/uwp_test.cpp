@@ -302,10 +302,10 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
         // The sampler draw follows the translated vertex stage, whose clip
         // plane buffer consumes set 0 binding 0. Match the real renderer's
         // cumulative stage binding allocation.
-        if(sample){bindings.buffer=1;bindings.unified=1;}
+        if(sample){bindings.buffer=sample;bindings.unified=sample;}
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
         if(binary.size()<5||binary[0]!=0x07230203u||bindings.unified!=bindings.buffer+(sample?2u:1u)||
-           bindings.buffer!=info.buffers.size()+(sample?1u:0u)) return 5;
+           bindings.buffer!=info.buffers.size()+unsigned(sample)) return 5;
         // Check actual emitted OpImageFetch (SPIR-V opcode 95), not merely
         // the presence of an image resource or a successful compiler return.
         size_t fetches=0;
@@ -316,7 +316,7 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
             i+=length;
         }
         if(fetches!=1)return 7;
-        if(bindings.buffer!=(sample?1u:0u)||bindings.user_data||bindings.unified!=(sample?3u:1u)||binary.size()>capacity)return 10;
+        if(bindings.buffer!=unsigned(sample)||bindings.user_data||bindings.unified!=(sample?unsigned(sample)+2u:1u)||binary.size()>capacity)return 10;
         std::memcpy(code,binary.data(),binary.size()*sizeof(u32));
         *count=binary.size();
         char msg[180];std::snprintf(msg,sizeof(msg),
@@ -327,7 +327,7 @@ extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t*
     catch(...) {return 9;}
 }
 
-extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* count,void (*log)(const char*)) noexcept {
+extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* count,int fetch,void (*log)(const char*)) noexcept {
     if(!code||!count||!log)return 1;
     *count=0;
     try {
@@ -344,20 +344,38 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
             vop2(3,1,243,1),vop2(3,2,243,2),
             vop1(1,3,240),vop1(1,4,242),
             0xf80008cfu,0x04030201u,0xbf810000u};
+        // MUBUF BUFFER_LOAD_DWORDX4 v[1:4], v0, s[0:3], 0 idxen
+        // with byte offset 8 into each 32-byte vertex record.
+        const std::array<u32,7> load_words{
+            0xbeeb03ffu,0u,0xe0382008u,0x80000100u,
+            0xbf8c0000u,0xf80008cfu,0x04030201u};
+        const std::array<u32,8> fetch_words{
+            load_words[0],load_words[1],load_words[2],load_words[3],
+            load_words[4],load_words[5],load_words[6],0xbf810000u};
+        const auto shader=fetch?std::span<const u32>(fetch_words):std::span<const u32>(words);
         std::array<u32,16> ud{};
+        AmdGpu::Buffer descriptor{};
+        if(fetch) {
+            descriptor.base_address=0x1000000;
+            descriptor.stride=32;descriptor.num_records=3;
+            descriptor.data_format=u32(AmdGpu::DataFormat::Format32_32_32_32);
+            descriptor.num_format=u32(AmdGpu::NumberFormat::Float);
+            static_assert(sizeof(descriptor)==4*sizeof(u32));
+            std::memcpy(ud.data(),&descriptor,sizeof(descriptor));
+        }
         Shader::Info info{};
         info.hw_stage=Shader::HwStage::Vertex;info.sw_stage=Shader::SwStage::Vertex;
-        info.pgm_base=reinterpret_cast<VAddr>(words.data());info.user_data=ud;
+        info.pgm_base=reinterpret_cast<VAddr>(shader.data());info.user_data=ud;
         Shader::RuntimeInfo runtime{};
         runtime.Initialize(info.hw_stage,info.sw_stage);
-        runtime.props.num_allocated_vgprs=8;
+        runtime.props.num_allocated_vgprs=8;runtime.props.num_user_data=fetch?4:0;
         Shader::Profile profile{};
         profile.supported_spirv=0x00010300;profile.subgroup_size=64;
         profile.max_shared_memory_size=32768;
         profile.max_viewport_width=1280;profile.max_viewport_height=720;
-        log("Original GCN vertex TranslateProgram: START");
+        log(fetch?"Original GCN vertex MUBUF TranslateProgram: START":"Original GCN vertex TranslateProgram: START");
         Shader::Pools pools;
-        auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        auto program=Shader::TranslateProgram(shader,pools,info,runtime,profile);
         char metadata[240];
         std::snprintf(metadata,sizeof(metadata),"Original vertex metadata: failed=%u blocks=%zu dma=%u buffers=%zu images=%zu samplers=%zu ud=%08x vertex_id=%u",
             unsigned(info.translation_failed),program.blocks.size(),unsigned(info.uses_dma),
@@ -368,8 +386,17 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
            info.ud_mask.mask||!info.loads.Get(Shader::IR::Attribute::VertexId))return 2;
         // LowerUserClipPlanes always declares a storage buffer, even for
         // the zero-mask permutation. Preserve the original stage ABI.
-        if(info.buffers.size()!=1||info.buffers[0].buffer_type!=Shader::BufferType::ClipPlanes||
+        const unsigned guest_count=fetch?1u:0u;
+        if(info.buffers.size()!=guest_count+1||info.buffers[guest_count].buffer_type!=Shader::BufferType::ClipPlanes||
            runtime.hw.vs.user_clip_plane_mask!=0)return 9;
+        if(fetch) {
+            const auto& res=info.buffers[0];
+            const auto sharp=res.GetSharp(info);
+            if(res.buffer_type!=Shader::BufferType::Guest||res.is_written||res.is_formatted||
+               res.used_types!=Shader::IR::Type::U32||!(sharp==descriptor)||
+               res.access_extent!=24)return 10;
+            log("Original vertex V# resource and stride/offset: PASS (3 records, stride 32, offset 8, 16 bytes)");
+        }
         log("Original vertex clip-plane storage binding: PASS (disabled planes)");
         for(u32 c=0;c<4;++c)
             if(!info.stores.Get(Shader::IR::Attribute::Position0,c))return 3;
@@ -377,7 +404,7 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
         Shader::Backend::Bindings bindings{};
         auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
         if(binary.size()<5||binary[0]!=0x07230203u||binary.size()>capacity||
-           bindings.buffer!=1||bindings.unified!=1||bindings.user_data)return 4;
+           bindings.buffer!=guest_count+1||bindings.unified!=guest_count+1||bindings.user_data)return 4;
         bool entry=false,position=false,vertex_index=false;
         for(size_t i=5;i<binary.size();) {
             const u32 header=binary[i];const size_t n=header>>16;
