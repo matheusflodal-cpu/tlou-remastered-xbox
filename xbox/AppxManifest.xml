@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" IgnorableNamespaces="uap">
-  <Identity Name="Matheus.TlouXboxProbe" Publisher="CN=TLOU Xbox Probe" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="Matheus.TlouXboxProbe" Publisher="CN=TLOU Xbox Probe" Version="1.0.1.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>TLOU Xbox Diagnostic</DisplayName>
     <PublisherDisplayName>TLOU Xbox Probe</PublisherDisplayName>
@@ -17,4 +17,5 @@
       <uap:VisualElements DisplayName="TLOU Xbox Diagnostic" Description="D3D12 and memory diagnostic; no game included" BackgroundColor="#181818" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
   </Applications>
+  <Capabilities><Capability Name="codeGeneration" /></Capabilities>
 </Package>
