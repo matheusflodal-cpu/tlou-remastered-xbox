@@ -206,3 +206,83 @@ extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* cou
     } catch(const std::exception& e) {log(e.what());return 7;}
     catch(...) {return 8;}
 }
+
+extern "C" int tlou_full_compiler_texture(void (*log)(const char*)) noexcept {
+    if(!log) return 1;
+    try {
+        // Synthetic GCN IMAGE_LOAD v[4:7], v[0:3], s[0:7], dmask=15.
+        // Four zero coordinate registers select texel (0,0), mip 0.
+        constexpr auto mov=[](u32 dst,u32 src){return 0x7e000200u|(dst<<17)|src;};
+        const std::array<u32,12> words{
+            0xbeeb03ffu,0u,
+            mov(0,128),mov(1,128),mov(2,128),mov(3,128),
+            0xf0000f00u,0x00000400u,0xbf8c0000u,
+            0xf800080fu,0x07060504u,0xbf810000u};
+        // Use the original T# descriptor type, not a hard-coded Vulkan
+        // image layout. The address is a synthetic guest address and is
+        // never dereferenced by this translation-only test.
+        AmdGpu::Image image=AmdGpu::Image::Null(false);
+        image.base_address=0x10000;image.width=1;image.height=1;image.pitch=1;
+        image.tiling_index=u64(AmdGpu::TileMode::DisplayLinearGeneral);
+        std::array<u32,16> ud{};
+        static_assert(sizeof(image)==8*sizeof(u32));
+        std::memcpy(ud.data(),&image,sizeof(image));
+        Shader::Info info{};
+        info.hw_stage=Shader::HwStage::Fragment;info.sw_stage=Shader::SwStage::Fragment;
+        info.pgm_base=reinterpret_cast<VAddr>(words.data());info.user_data=ud;
+        Shader::RuntimeInfo runtime{};
+        runtime.Initialize(info.hw_stage,info.sw_stage);
+        runtime.props.num_allocated_vgprs=8;runtime.props.num_user_data=8;
+        auto& cb=runtime.hw.fs.color_buffers[0];
+        cb.data_format=AmdGpu::DataFormat::Format8_8_8_8;
+        cb.num_format=AmdGpu::NumberFormat::Unorm;
+        cb.num_conversion=AmdGpu::NumberConversion::None;
+        cb.export_format=AmdGpu::ShaderExportFormat::ABGR_32;
+        cb.swizzle.array={AmdGpu::CompSwizzle::Red,AmdGpu::CompSwizzle::Green,
+                          AmdGpu::CompSwizzle::Blue,AmdGpu::CompSwizzle::Alpha};
+        Shader::Profile profile{};
+        profile.supported_spirv=0x00010300;profile.subgroup_size=64;
+        profile.max_shared_memory_size=32768;
+        profile.max_viewport_width=1280;profile.max_viewport_height=720;
+        log("Original GCN IMAGE_LOAD translation: START");
+        Shader::Pools pools;
+        auto program=Shader::TranslateProgram(words,pools,info,runtime,profile);
+        if(info.translation_failed||program.blocks.empty()||info.uses_dma||
+           info.images.size()!=1||!info.samplers.empty()||info.mrt_mask!=1) {
+            char msg[180];std::snprintf(msg,sizeof(msg),
+                "Original texture metadata: failed=%u dma=%u images=%zu samplers=%zu mrt=%u",
+                unsigned(info.translation_failed),unsigned(info.uses_dma),
+                info.images.size(),info.samplers.size(),unsigned(info.mrt_mask));log(msg);
+            return 2;
+        }
+        const auto& resource=info.images[0];
+        const auto sharp=resource.GetSharp(info);
+        if(resource.is_written||resource.is_atomic||!sharp.Valid()||
+           sharp.Address()!=image.Address()||sharp.GetType()!=AmdGpu::ImageType::Color2D||
+           sharp.GetDataFmt()!=AmdGpu::DataFormat::Format8_8_8_8||
+           sharp.GetNumberFmt()!=AmdGpu::NumberFormat::Unorm||
+           sharp.width!=1||sharp.height!=1) return 3;
+        for(u32 c=0;c<4;++c)
+            if(!info.stores.Get(Shader::IR::Attribute::RenderTarget0,c)) return 4;
+        log("Original GCN IMAGE_LOAD and T# resource discovery: PASS");
+        Shader::Backend::Bindings bindings{};
+        auto binary=Shader::Backend::SPIRV::EmitSPIRV(profile,runtime,program,bindings);
+        if(binary.size()<5||binary[0]!=0x07230203u||bindings.unified!=bindings.buffer+1||
+           bindings.buffer!=info.buffers.size()) return 5;
+        // Check actual emitted OpImageFetch (SPIR-V opcode 95), not merely
+        // the presence of an image resource or a successful compiler return.
+        size_t fetches=0;
+        for(size_t i=5;i<binary.size();) {
+            const u32 header=binary[i];const size_t length=header>>16;
+            if(!length||length>binary.size()-i)return 6;
+            if((header&0xffffu)==95u)++fetches;
+            i+=length;
+        }
+        if(fetches!=1)return 7;
+        char msg[180];std::snprintf(msg,sizeof(msg),
+            "Original texture SPIR-V OpImageFetch: PASS (%zu words; images=1 buffers=%u user_data=%u)",
+            binary.size(),unsigned(bindings.buffer),unsigned(bindings.user_data));log(msg);
+        return 0;
+    } catch(const std::exception& e) {log(e.what());return 8;}
+    catch(...) {return 9;}
+}
