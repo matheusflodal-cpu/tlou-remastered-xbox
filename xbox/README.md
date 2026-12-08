@@ -21,11 +21,11 @@ Packaging uses MakeAppx and a fresh self-signed test certificate; the public cer
 User-tested on Xbox Series S in Dev Mode, App type Game:
 - Build #9: activation, worker, memory query and D3D12 device creation passed; app memory limit 5120 MiB.
 - Build #10 (1.0.1.0): same results plus VirtualAllocFromApp, RW-to-RX VirtualProtectFromApp and a synthetic x64 function returning 42. Final checkpoint: Diagnostics: PASS.
-- Build #12: original CPU feature check plus synthetic integer, floating-point and callback System V ABI passed on the console.\n- Build #13: fixed guest placeholders at 64 GiB, 16 KiB splits, live aliases, 4 KiB protection and remap preservation passed on the console.\n- These are bounded diagnostic results, not full guest loader, graphics presentation or game compatibility.
+- Build #12: original CPU feature check plus synthetic integer, floating-point and callback System V ABI passed on the console.\n- Build #13: fixed guest placeholders at 64 GiB, 16 KiB splits, live aliases, 4 KiB protection and remap preservation passed on the console.\n- Build #14: the UWP low-address allocator for loader images, stacks and trampolines passed on the console.\n- These are bounded diagnostic results, not full guest loader, graphics presentation or game compatibility.
 
 ## Next milestones
 
-1. Integrate the actual guest image/stack low-address allocator (UWP implementation in platform/low_map.c, selected by TLOU_UWP in runtime_memory.c); then the direct/flexible memory backend and guest loader. The allocator is not yet console-tested.
+1. Integrate the actual guest image/stack low-address allocator (UWP implementation in platform/low_map.c, selected by TLOU_UWP in runtime_memory.c); then the direct/flexible memory backend and guest loader. The low-address allocator passed build #14; the complete runtime is not yet linked.
 2. Measure committed memory and distinguish virtual reservations from physical budget; preserve TLOU-specific behavior.
 3. Compare gow3_pc/src runtime interfaces against Cosmo/gow3_xbox; preserve TLOU-specific red-zone, memory, input and rendering fixes.
 4. Integrate Cosmo's UWP Dozen and test required Vulkan features before connecting the renderer.
