@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <sstream>
 #include <string>
+#include <cstring>
 #include <thread>
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel::Core;
@@ -39,6 +40,41 @@ static void checkpoint(std::string const& line, bool reset = false) {
     CloseHandle(file);
 }
 
+// Synthetic x64 test only; no game code or external data is loaded.
+static bool test_executable_memory() {
+    checkpoint("Executable memory: START");
+    constexpr SIZE_T page_size = 4096;
+    const unsigned char code[] = {0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3};
+    void* page = VirtualAllocFromApp(nullptr, page_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!page) {
+        checkpoint("VirtualAllocFromApp failed: " + std::to_string(GetLastError()));
+        return false;
+    }
+    checkpoint("VirtualAllocFromApp: PASS");
+    std::memcpy(page, code, sizeof(code));
+    DWORD previous{};
+    if (!VirtualProtectFromApp(page, page_size, PAGE_EXECUTE_READ, &previous)) {
+        checkpoint("VirtualProtectFromApp failed: " + std::to_string(GetLastError()));
+        VirtualFree(page, 0, MEM_RELEASE);
+        return false;
+    }
+    checkpoint("VirtualProtectFromApp: PASS");
+    if (!FlushInstructionCache(GetCurrentProcess(), page, sizeof(code))) {
+        checkpoint("FlushInstructionCache failed: " + std::to_string(GetLastError()));
+        VirtualFree(page, 0, MEM_RELEASE);
+        return false;
+    }
+    checkpoint("Synthetic native call: START");
+    using TestFunction = int (*)();
+    int result = reinterpret_cast<TestFunction>(page)();
+    checkpoint("Synthetic native call result: " + std::to_string(result));
+    bool freed = VirtualFree(page, 0, MEM_RELEASE) != 0;
+    if (!freed) checkpoint("VirtualFree failed: " + std::to_string(GetLastError()));
+    const bool ok = result == 42 && freed;
+    checkpoint(ok ? "Executable memory: PASS" : "Executable memory: FAILED");
+    return ok;
+}
+
 static void run_diagnostics() {
     checkpoint("Worker: START");
     try {
@@ -54,7 +90,8 @@ static void run_diagnostics() {
         std::ostringstream result;
         result << "D3D12CreateDevice: 0x" << std::hex << static_cast<unsigned>(hr);
         checkpoint(result.str());
-        checkpoint(SUCCEEDED(hr) ? "Diagnostics: PASS" : "Diagnostics: D3D12 FAILED");
+        const bool executable = test_executable_memory();
+        checkpoint(SUCCEEDED(hr) && executable ? "Diagnostics: PASS" : "Diagnostics: FAILED");
         device.Reset();
         uninit_apartment();
     } catch (hresult_error const& e) {
@@ -107,7 +144,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v2 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v3 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
