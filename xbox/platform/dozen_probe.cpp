@@ -217,7 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
-extern "C" int tlou_full_compiler_texture(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_texture(uint32_t*,size_t,size_t*,int,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
@@ -238,6 +238,8 @@ struct ProbeDraw {
     VkDescriptorPool flat_pool=VK_NULL_HANDLE;
     VkDescriptorSet flat_sets[2]{};
     bool texture_test=false;
+    bool sampler_test=false;
+    VkSampler texture_sampler=VK_NULL_HANDLE;
     VkImage textures[2]{};
     VkDeviceMemory texture_memory[2]{};
     VkImageView texture_views[2]{};
@@ -250,7 +252,7 @@ struct ProbeDraw {
         LOAD(vkBindBufferMemory); LOAD(vkAllocateMemory); LOAD(vkMapMemory); LOAD(vkUnmapMemory);
         LOAD(vkFlushMappedMemoryRanges); LOAD(vkCreateDescriptorSetLayout); LOAD(vkCreateDescriptorPool);
         LOAD(vkAllocateDescriptorSets); LOAD(vkUpdateDescriptorSets);
-        LOAD(vkCmdPipelineBarrier); LOAD(vkCmdCopyBufferToImage);
+        LOAD(vkCmdPipelineBarrier); LOAD(vkCmdCopyBufferToImage); LOAD(vkCreateSampler);
 #undef LOAD
         auto choose=[&](uint32_t bits,VkMemoryPropertyFlags required,VkMemoryPropertyFlags preferred) {
             uint32_t fallback=UINT32_MAX;
@@ -326,15 +328,23 @@ struct ProbeDraw {
             barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
         }
-        VkDescriptorSetLayoutBinding binding{};
-        binding.binding=0;binding.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        binding.descriptorCount=1;binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutBinding bindings[2]{};
+        bindings[0]={0,VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        bindings[1]={1,VK_DESCRIPTOR_TYPE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
+        if(sampler_test) {
+            VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            si.magFilter=si.minFilter=VK_FILTER_LINEAR;
+            si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            si.addressModeU=si.addressModeV=si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            si.maxLod=0.f;si.maxAnisotropy=1.f;
+            if(vkCreateSampler(device,&si,nullptr,&texture_sampler)!=VK_SUCCESS)return 184;
+        }
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.bindingCount=1;dl.pBindings=&binding;
+        dl.bindingCount=sampler_test?2:1;dl.pBindings=bindings;
         if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&flat_layout)!=VK_SUCCESS)return 181;
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2};
+        VkDescriptorPoolSize ps[2]={{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2},{VK_DESCRIPTOR_TYPE_SAMPLER,2}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets=2;dp.poolSizeCount=1;dp.pPoolSizes=&ps;
+        dp.maxSets=2;dp.poolSizeCount=sampler_test?2:1;dp.pPoolSizes=ps;
         if(vkCreateDescriptorPool(device,&dp,nullptr,&flat_pool)!=VK_SUCCESS)return 182;
         VkDescriptorSetLayout layouts[2]={flat_layout,flat_layout};
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -348,6 +358,15 @@ struct ProbeDraw {
             writes[i].pImageInfo=&infos[i];
         }
         vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+        if(sampler_test) {
+            VkDescriptorImageInfo si{};si.sampler=texture_sampler;
+            for(unsigned i=0;i<2;++i) {
+                writes[i].dstBinding=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLER;
+                writes[i].pImageInfo=&si;
+            }
+            vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+            log("Original sampler linear clamp Vulkan binding: PASS");
+        }
         log("Original texture upload and two sampled-image descriptors recorded: PASS");
         return 0;
     }
@@ -428,6 +447,7 @@ struct ProbeDraw {
 #ifdef TLOU_FULL_COMPILER_PROBE
         FREE_OBJ(vkDestroyDescriptorPool,flat_pool);
         FREE_OBJ(vkDestroyDescriptorSetLayout,flat_layout);
+        FREE_OBJ(vkDestroySampler,texture_sampler);
         FREE_OBJ(vkDestroyBuffer,staging);
         FREE_OBJ(vkFreeMemory,staging_memory);
         for(unsigned i=0;i<2;++i) {
@@ -504,7 +524,7 @@ struct ProbeDraw {
         uint32_t flat[2][17]{};
         uint32_t aux[32]{};
         if(texture_test) {
-            int texture=tlou_full_compiler_texture(translated.data(),translated.size(),&translated_words,log);
+            int texture=tlou_full_compiler_texture(translated.data(),translated.size(),&translated_words,sampler_test?1:0,log);
             if(texture) {char msg[100];snprintf(msg,sizeof(msg),"Original texture translation FAILED stage %d",texture);log(msg);return 160+texture;}
             int result=prepare_texture(cmd,log);
             if(result)return result;
@@ -614,7 +634,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -655,6 +675,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
 #ifdef TLOU_FULL_COMPILER_PROBE
     draw.memory_properties=props;
     draw.texture_test=texture_test;
+    draw.sampler_test=sampler_test;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
@@ -769,7 +790,14 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
 #endif
             const unsigned green=texture_test?255:(blue?0:255);
             const unsigned b=texture_test?(use_draw && ((i/4)%width)>=width/4 && ((i/4)%width)<width/2?255:0):(blue?255:0);
-            if(pixels[i]!=red||pixels[i+1]!=green||pixels[i+2]!=b||pixels[i+3]!=255) {
+            // Normalized (0.5,0.5) samples the center of the 2x2 image.
+            // Three red sentinels + one yellow/cyan texel: linear average.
+            const auto x=(i/4)%width;
+            const unsigned expected_r=sampler_test&&x<width/2?(x<width/4?255:191):red;
+            const unsigned expected_g=sampler_test&&x<width/2?64:green;
+            const unsigned expected_b=sampler_test&&x<width/2?(x<width/4?0:64):b;
+            const auto equal=[&](unsigned a,unsigned e){return a==e||(sampler_test&&x<width/2&&(a+1==e||e+1==a));};
+            if(!equal(pixels[i],expected_r)||!equal(pixels[i+1],expected_g)||!equal(pixels[i+2],expected_b)||pixels[i+3]!=255) {
                 char msg[160]; snprintf(msg,sizeof(msg),"Dozen readback mismatch at pixel %llu: %u,%u,%u,%u",
                     static_cast<unsigned long long>(i/4),pixels[i],pixels[i+1],pixels[i+2],pixels[i+3]);
                 log(msg); return 39;
@@ -777,7 +805,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         }
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
-        if(use_draw) log(texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
+        if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
 #ifdef TLOU_DOZEN_SHADERS
         if(use_draw) draw.save(log);
@@ -946,7 +974,9 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_FULL_COMPILER_PROBE
                     int resource_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,false);
                     if(resource_draw)return resource_draw;
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true);
+                    int texel_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true);
+                    if(texel_draw)return texel_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true);
 #else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
 #endif
