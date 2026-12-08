@@ -20,6 +20,9 @@ typedef struct { uint32_t groups, protected_instructions, short_relays, skipped;
 
 /* Parses a table. NULL when the file is missing, or invalid (one stderr line). */
 RedZoneTable *red_zone_load(const char *path);
+/* Parses a bounded in-memory table with the same section validation. */
+RedZoneTable *red_zone_load_bytes(const unsigned char *data,size_t size);
+void red_zone_free(RedZoneTable *t);
 /* 1 when size and sha256 match the image (as read, before anything patches it). */
 int red_zone_matches(const RedZoneTable *t, const unsigned char *image, uint64_t size);
 /* Bytes of stub code; the loader maps them at image + rz_code_offset. */
