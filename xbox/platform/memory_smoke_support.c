@@ -274,3 +274,85 @@ done:
     red_zone_free(t);
     return result;
 }
+
+#include "guest_tls.h"
+#include <malloc.h>
+typedef struct {
+    DWORD slot;
+    void *entry;
+    const TlouTlsModule *modules;
+    uint32_t marker;
+    int result;
+} SmokeTlsThread;
+static int smoke_tls_run(SmokeTlsThread *state) {
+    static const uint32_t initial=42;
+    size_t offset=0,allocation=0,alignment=0;
+    if(!tlou_tls_layout(sizeof(initial),64,64,&offset,&allocation,&alignment)||offset!=64) return 1;
+    unsigned char *block=_aligned_malloc(allocation,alignment);
+    if(!block) return 2;
+    uint64_t dtv[3]={0};
+    uint64_t *tcb=tlou_tls_init(block,offset,&initial,sizeof(initial),dtv,state);
+    unsigned char *module_blocks[TLOU_TLS_MODULES]={0};
+    int result=3;
+    if(!TlsSetValue(state->slot,tcb)) goto done;
+    typedef uint32_t (ABI *Entry)(void);
+    Entry entry=(Entry)state->entry;
+    if(entry()!=42 || tcb[0]!=(uintptr_t)tcb || tcb[2]!=(uintptr_t)state) { result=4; goto done; }
+    for(size_t i=sizeof(initial);i<offset;++i) if(block[i]) { result=5; goto done; }
+    memcpy(block,&state->marker,sizeof(state->marker));
+    if(entry()!=state->marker) { result=6; goto done; }
+    uint64_t index[2]={2,0};
+    uint32_t *value=tlou_tls_module_address(state->modules,module_blocks,index);
+    if(!value || *value!=42) { result=7; goto done; }
+    *value=state->marker;
+    if(tlou_tls_module_address(state->modules,module_blocks,index)!=value || *value!=state->marker) { result=8; goto done; }
+    index[1]=4;
+    unsigned char *zero=tlou_tls_module_address(state->modules,module_blocks,index);
+    if(!zero || *zero) { result=9; goto done; }
+    result=0;
+done:
+    TlsSetValue(state->slot,NULL);
+    for(unsigned i=0;i<TLOU_TLS_MODULES;++i) free(module_blocks[i]);
+    _aligned_free(block);
+    return result;
+}
+static DWORD WINAPI smoke_tls_thread(void *context) {
+    SmokeTlsThread *state=context;
+    state->result=smoke_tls_run(state);
+    return 0;
+}
+int tlou_guest_tls_selftest(void) {
+    static const uint32_t initial=42;
+    TlouTlsModule modules[TLOU_TLS_MODULES]={0};
+    if(!tlou_tls_module_set(modules,2,&initial,sizeof(initial),64)) return 1;
+    if(tlou_tls_module_set(modules,1,&initial,4,64) ||
+       tlou_tls_module_set(modules,3,&initial,8,4)) return 2;
+    DWORD slot=TlsAlloc();
+    if(slot==TLS_OUT_OF_INDEXES) return 3;
+    if(slot>=64) { TlsFree(slot); return 4; }
+    unsigned char *code=tlou_uwp_low_map(4096,3);
+    int result=5;
+    if(!code) goto done;
+    /* mov rax,gs:[0]; mov eax,[rax-64]; ret.
+     * Rewrite with the actual desktop loader TCB patch helper. */
+    static const unsigned char entry[]={0x65,0x48,0x8b,0x04,0x25,0,0,0,0,0x8b,0x40,0xc0,0xc3};
+    memcpy(code,entry,sizeof(entry));
+    Segment segment={0,sizeof(entry),5};
+    if(tlou_patch_tcb_loads(code,&segment,1,0x1480+8*slot)!=1 ||
+       tlou_patch_tcb_loads(code,&segment,1,0x1480+8*slot)!=0) { result=6; goto done; }
+    DWORD old;
+    if(!VirtualProtectFromApp(code,4096,PAGE_EXECUTE_READ,&old) ||
+       !FlushInstructionCache(GetCurrentProcess(),code,4096)) { result=7; goto done; }
+    SmokeTlsThread first={slot,code,modules,111,-1},second={slot,code,modules,222,-1};
+    HANDLE worker=CreateThread(NULL,0,smoke_tls_thread,&second,0,NULL);
+    if(!worker) { result=8; goto done; }
+    first.result=smoke_tls_run(&first);
+    DWORD wait=WaitForSingleObject(worker,INFINITE);
+    CloseHandle(worker);
+    if(wait!=WAIT_OBJECT_0 || first.result || second.result) { result=9; goto done; }
+    result=0;
+done:
+    if(code) VirtualFree(code,0,MEM_RELEASE);
+    TlsFree(slot);
+    return result;
+}
