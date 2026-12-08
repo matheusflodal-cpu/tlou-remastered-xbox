@@ -152,6 +152,13 @@ vk::FormatProperties3 GetFormatProperties(vk::PhysicalDevice physical, vk::Forma
         .pNext = &properties3,
     };
     physical.getFormatProperties2(format, &properties2);
+    #ifdef TLOU_UWP
+    // A Vulkan 1.2 ICD may not expose KHR_format_feature_flags2. Preserve
+    // the original 32-bit flags when the extended query is unavailable.
+    properties3.linearTilingFeatures |= vk::FormatFeatureFlags2{static_cast<VkFormatFeatureFlags2>(static_cast<VkFormatFeatureFlags>(properties2.formatProperties.linearTilingFeatures))};
+    properties3.optimalTilingFeatures |= vk::FormatFeatureFlags2{static_cast<VkFormatFeatureFlags2>(static_cast<VkFormatFeatureFlags>(properties2.formatProperties.optimalTilingFeatures))};
+    properties3.bufferFeatures |= vk::FormatFeatureFlags2{static_cast<VkFormatFeatureFlags2>(static_cast<VkFormatFeatureFlags>(properties2.formatProperties.bufferFeatures))};
+    #endif
     return properties3;
 }
 
@@ -315,7 +322,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
                VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion));
 
-    CreateDevice();
+    ASSERT_MSG(CreateDevice(), "Failed to initialize original Vulkan logical device");
     CollectPhysicalMemoryInfo();
     CollectImageFormatInfo();
     CollectToolingInfo();
@@ -446,6 +453,156 @@ bool InitializePipelineBinaryCache(vk::Device device, bool supported,
 }
 
 bool Instance::CreateDevice() {
+#ifdef TLOU_UWP
+    // Vulkan 1.2 headless device gate. Do not request sparse residency,
+    // BDA, desktop WSI, or unverified optional extension features.
+    auto has = [&](const char* name) {
+        return std::find(available_extensions.begin(), available_extensions.end(), name)
+            != available_extensions.end();
+    };
+    const char* required[] = {
+        VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+        VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
+    };
+    std::vector<const char*> extensions;
+    for (const char* name : required) {
+        if (!has(name)) {
+            LOG_ERROR(Render_Vulkan, "UWP required extension unavailable: {}", name);
+            return false;
+        }
+        extensions.push_back(name);
+    }
+    const bool copy2 = has(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME);
+    if (copy2) extensions.push_back(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME);
+    supports_memory_budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (supports_memory_budget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+
+    auto queried = physical_device.getFeatures2<
+        vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
+        vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceDynamicRenderingFeaturesKHR,
+        vk::PhysicalDeviceSynchronization2FeaturesKHR>();
+    const auto supported11 = queried.get<vk::PhysicalDeviceVulkan11Features>();
+    const auto supported12 = queried.get<vk::PhysicalDeviceVulkan12Features>();
+    const auto supported = queried.get<vk::PhysicalDeviceFeatures2>().features;
+    if (!queried.get<vk::PhysicalDeviceDynamicRenderingFeaturesKHR>().dynamicRendering ||
+        !queried.get<vk::PhysicalDeviceSynchronization2FeaturesKHR>().synchronization2 ||
+        !supported12.timelineSemaphore || !supported.shaderInt16 || !supported.shaderInt64 ||
+        !supported12.shaderInt8 || !supported12.storageBuffer8BitAccess ||
+        !supported11.storageBuffer16BitAccess) {
+        LOG_ERROR(Render_Vulkan, "UWP required shader or synchronization features unavailable");
+        return false;
+    }
+    features = supported;
+    features.sparseBinding = false;
+    features.sparseResidencyBuffer = false;
+    features.sparseResidencyImage2D = false;
+    features.sparseResidencyImage3D = false;
+    features.sparseResidency2Samples = false;
+    features.sparseResidency4Samples = false;
+    features.sparseResidency8Samples = false;
+    features.sparseResidency16Samples = false;
+    features.sparseResidencyAliased = false;
+
+    vk::PhysicalDeviceVulkan11Features enable11{};
+    enable11.storageBuffer16BitAccess = supported11.storageBuffer16BitAccess;
+    enable11.shaderDrawParameters = supported11.shaderDrawParameters;
+    vk12_features = {};
+    vk12_features.samplerMirrorClampToEdge = supported12.samplerMirrorClampToEdge;
+    vk12_features.drawIndirectCount = supported12.drawIndirectCount;
+    vk12_features.storageBuffer8BitAccess = supported12.storageBuffer8BitAccess;
+    vk12_features.shaderBufferInt64Atomics = supported12.shaderBufferInt64Atomics;
+    vk12_features.shaderSharedInt64Atomics = supported12.shaderSharedInt64Atomics;
+    vk12_features.shaderFloat16 = supported12.shaderFloat16;
+    vk12_features.shaderInt8 = supported12.shaderInt8;
+    vk12_features.scalarBlockLayout = supported12.scalarBlockLayout;
+    vk12_features.uniformBufferStandardLayout = supported12.uniformBufferStandardLayout;
+    vk12_features.separateDepthStencilLayouts = supported12.separateDepthStencilLayouts;
+    vk12_features.hostQueryReset = supported12.hostQueryReset;
+    vk12_features.timelineSemaphore = true;
+    vk12_features.shaderOutputLayer = supported12.shaderOutputLayer;
+    vk13_features = {};
+    vk13_features.dynamicRendering = true;
+    vk13_features.synchronization2 = true;
+    auto properties_chain = physical_device.getProperties2<
+        vk::PhysicalDeviceProperties2, vk::PhysicalDeviceVulkan11Properties,
+        vk::PhysicalDeviceVulkan12Properties>();
+    vk11_props = properties_chain.get<vk::PhysicalDeviceVulkan11Properties>();
+    vk12_props = properties_chain.get<vk::PhysicalDeviceVulkan12Properties>();
+    vk13_props = {};
+    // Conservative compile-gate bound; query maintenance4 when integrating
+    // real buffer arenas. No BDA or sparse allocation is enabled.
+    vk13_props.maxBufferSize = std::min<u64>(vk11_props.maxMemoryAllocationSize, 128ull << 20);
+    push_descriptor_props = {};
+
+    const auto families = physical_device.getQueueFamilyProperties();
+    bool found = false;
+    for (u32 i = 0; i < families.size(); ++i) {
+        const auto needed = vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute;
+        if (families[i].queueCount && (families[i].queueFlags & needed) == needed) {
+            queue_family_index = i;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return false;
+    copy_queue_family_index = sparse_queue_family_index = queue_family_index;
+    const float priority = 1.0f;
+    const vk::DeviceQueueCreateInfo queue_info{
+        .queueFamilyIndex = queue_family_index, .queueCount = 1,
+        .pQueuePriorities = &priority,
+    };
+    vk::StructureChain chain = {
+        vk::DeviceCreateInfo{
+            .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
+            .enabledExtensionCount = static_cast<u32>(extensions.size()),
+            .ppEnabledExtensionNames = extensions.data(),
+        },
+        vk::PhysicalDeviceFeatures2{.features = features},
+        enable11,
+        vk12_features,
+        vk::PhysicalDeviceDynamicRenderingFeaturesKHR{.dynamicRendering = true},
+        vk::PhysicalDeviceSynchronization2FeaturesKHR{.synchronization2 = true},
+    };
+    auto created = physical_device.createDeviceUnique(chain.get());
+    if (created.result != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "Dozen logical device creation failed: {}", vk::to_string(created.result));
+        return false;
+    }
+    device = std::move(created.value);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
+    auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
+    // The original renderer calls core Vulkan 1.3 names. Use their identical
+    // KHR entrypoints on a Vulkan 1.2 device with the extensions enabled.
+    dispatch.vkCmdBeginRendering = dispatch.vkCmdBeginRenderingKHR;
+    dispatch.vkCmdEndRendering = dispatch.vkCmdEndRenderingKHR;
+    dispatch.vkCmdPipelineBarrier2 = dispatch.vkCmdPipelineBarrier2KHR;
+    dispatch.vkQueueSubmit2 = dispatch.vkQueueSubmit2KHR;
+    dispatch.vkCmdSetEvent2 = dispatch.vkCmdSetEvent2KHR;
+    dispatch.vkCmdResetEvent2 = dispatch.vkCmdResetEvent2KHR;
+    dispatch.vkCmdWaitEvents2 = dispatch.vkCmdWaitEvents2KHR;
+    dispatch.vkCmdWriteTimestamp2 = dispatch.vkCmdWriteTimestamp2KHR;
+    if (copy2) {
+        dispatch.vkCmdCopyBuffer2 = dispatch.vkCmdCopyBuffer2KHR;
+        dispatch.vkCmdCopyImage2 = dispatch.vkCmdCopyImage2KHR;
+        dispatch.vkCmdCopyBufferToImage2 = dispatch.vkCmdCopyBufferToImage2KHR;
+        dispatch.vkCmdCopyImageToBuffer2 = dispatch.vkCmdCopyImageToBuffer2KHR;
+        dispatch.vkCmdBlitImage2 = dispatch.vkCmdBlitImage2KHR;
+        dispatch.vkCmdResolveImage2 = dispatch.vkCmdResolveImage2KHR;
+    }
+    if (!dispatch.vkCmdBeginRendering || !dispatch.vkCmdEndRendering ||
+        !dispatch.vkCmdPipelineBarrier2 || !dispatch.vkQueueSubmit2) {
+        LOG_ERROR(Render_Vulkan, "Dozen required KHR device dispatch unavailable");
+        return false;
+    }
+    graphics_queue = device->getQueue(queue_family_index, 0);
+    present_queue = graphics_queue;
+    if (!graphics_queue) return false;
+    // Leave copy/sparse queues empty: those paths must not execute.
+    CreateAllocator();
+    LOG_INFO(Render_Vulkan, "Dozen original device and VMA initialized (no BDA/sparse)");
+    return true;
+#else
     const vk::StructureChain feature_chain = physical_device.getFeatures2<
         vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
         vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
@@ -1213,6 +1370,7 @@ bool Instance::CreateDevice() {
     HogVideoMemoryForTests();
     CreateAllocator();
     return true;
+#endif // TLOU_UWP
 }
 
 // gow3 20 Oct 2026 test knob: GOW3_TEST_VRAM_HOG_MB=N takes N MiB of device-local memory at
@@ -1282,7 +1440,7 @@ void Instance::CreateAllocator() {
     // buffer.cpp for what happens then).
     const bool low_vram = LowVram::Enabled();
     const VmaAllocatorCreateInfo allocator_info = {
-        .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT |
+        .flags = (vk12_features.bufferDeviceAddress ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0u) |
                  (low_vram && supports_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT
                                                      : 0u),
         .physicalDevice = physical_device,
@@ -1406,6 +1564,9 @@ void Instance::CollectImageFormatInfo() {
 }
 
 void Instance::CollectToolingInfo() const {
+#ifdef TLOU_UWP
+    return; // No desktop tooling layers on the direct ICD path.
+#endif
     if (driver_id == vk::DriverId::eAmdProprietary ||
         driver_id == vk::DriverId::eIntelProprietaryWindows) {
         // AMD: Causes issues with Reshade.
