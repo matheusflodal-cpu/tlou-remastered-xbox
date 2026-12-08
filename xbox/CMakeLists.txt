@@ -15,6 +15,8 @@ foreach(source IN ITEMS
     "${CMAKE_CURRENT_LIST_DIR}/platform/low_map.c"
     "${CMAKE_CURRENT_LIST_DIR}/platform/memory_smoke_support.c"
     "${TLOU_ROOT}/gow3_pc/src/runtime_memory.c"
+    "${TLOU_ROOT}/gow3_pc/src/runtime_thread.c"
+    "${CMAKE_CURRENT_LIST_DIR}/platform/guest_jump.c"
     "${TLOU_ROOT}/gow3_pc/src/red_zone.c"
     "${TLOU_ROOT}/gow3_pc/src/cpu_check.c"
     "${TLOU_ROOT}/.github/ci/abi/guest.c")
@@ -23,7 +25,7 @@ foreach(source IN ITEMS
   add_custom_command(OUTPUT "${obj}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${runtime_dir}"
     COMMAND "${TLOU_CLANG_CL}" /nologo /TC /c /O2
-      "$<IF:$<CONFIG:Debug>,/MDd,/MD>" /clang:-std=c11 /clang:-mno-red-zone
+      "$<IF:$<CONFIG:Debug>,/MDd,/MD>" /clang:-std=c11 /clang:-mno-red-zone /clang:-masm=att
       /DWINAPI_FAMILY=WINAPI_FAMILY_APP /DTLOU_UWP=1 /D_CRT_SECURE_NO_WARNINGS
       /DWIN32_LEAN_AND_MEAN /DNOMINMAX
       "/I${CMAKE_CURRENT_LIST_DIR}/platform" "/I${TLOU_ROOT}/gow3_pc/src" "/I${TLOU_ROOT}/.github/ci/abi"
