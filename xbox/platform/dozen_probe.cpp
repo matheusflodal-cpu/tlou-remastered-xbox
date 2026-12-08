@@ -243,6 +243,8 @@ struct ProbeDraw {
     bool indexed_test=false;
     bool vertex_fetch=false;
     bool depth_test=false;
+    bool stencil_test=false;
+    VkFormat depth_format() const {return stencil_test?VK_FORMAT_D32_SFLOAT_S8_UINT:VK_FORMAT_D32_SFLOAT;}
     VkImage depth_image=VK_NULL_HANDLE;
     VkDeviceMemory depth_memory=VK_NULL_HANDLE;
     VkImageView depth_view=VK_NULL_HANDLE;
@@ -257,11 +259,12 @@ struct ProbeDraw {
         // when selecting the backing DXGI format. Mutable creation can
         // select R32_TYPELESS on drivers without relaxed format casting.
         ii.flags=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-        ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_D32_SFLOAT;
+        ii.imageType=VK_IMAGE_TYPE_2D;ii.format=depth_format();
         ii.extent={width,height,1};ii.mipLevels=1;ii.arrayLayers=1;
         ii.samples=VK_SAMPLE_COUNT_1_BIT;ii.tiling=VK_IMAGE_TILING_OPTIMAL;
         ii.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        log(stencil_test?"Dozen mutable D32S8 depth/stencil image: START":"Dozen mutable D32 depth image: START");
         if(vkCreateImage(device,&ii,nullptr,&depth_image)!=VK_SUCCESS)return 202;
         VkMemoryDedicatedRequirements dedicated_req{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
         VkMemoryRequirements2 req2{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
@@ -304,8 +307,9 @@ struct ProbeDraw {
         snprintf(msg,sizeof(msg),"Dozen D32 dedicated vkBindImageMemory VkResult=%d",int(status));log(msg);
         if(status!=VK_SUCCESS)return 206;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image=depth_image;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=VK_FORMAT_D32_SFLOAT;
+        vi.image=depth_image;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=depth_format();
         vi.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
+        if(stencil_test)vi.subresourceRange.aspectMask|=VK_IMAGE_ASPECT_STENCIL_BIT;
         if(vkCreateImageView(device,&vi,nullptr,&depth_view)!=VK_SUCCESS)return 205;
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.dstAccessMask=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -315,7 +319,7 @@ struct ProbeDraw {
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             0,0,nullptr,0,nullptr,1,&barrier);
-        log("Dozen D32 depth attachment allocated and transitioned: PASS (mutable format, dedicated memory)");
+        log(stencil_test?"Dozen D32S8 depth/stencil attachment allocated and transitioned: PASS":"Dozen D32 depth attachment allocated and transitioned: PASS (mutable format, dedicated memory)");
         return 0;
     }
     VkSampler texture_sampler=VK_NULL_HANDLE;
@@ -629,7 +633,7 @@ struct ProbeDraw {
         LOAD(vkCmdBindPipeline); LOAD(vkCmdDraw);
 #ifdef TLOU_FULL_COMPILER_PROBE
         LOAD(vkCmdPushConstants); LOAD(vkCmdBindDescriptorSets); LOAD(vkCmdSetScissor); LOAD(vkCmdPipelineBarrier);
-        LOAD(vkCmdBindIndexBuffer); LOAD(vkCmdDrawIndexed);
+        LOAD(vkCmdBindIndexBuffer); LOAD(vkCmdDrawIndexed); LOAD(vkCmdSetStencilReference);
 #endif
         LOAD(vkCmdBeginRenderingKHR); LOAD(vkCmdEndRenderingKHR);
 #undef LOAD
@@ -743,12 +747,21 @@ struct ProbeDraw {
             if(result)return result;
             depth_state.depthTestEnable=VK_TRUE;depth_state.depthWriteEnable=VK_TRUE;
             depth_state.depthCompareOp=VK_COMPARE_OP_LESS;
-            rendering.depthAttachmentFormat=VK_FORMAT_D32_SFLOAT;
+            rendering.depthAttachmentFormat=depth_format();
             gp.pDepthStencilState=&depth_state;
+            if(stencil_test) {
+                rendering.stencilAttachmentFormat=depth_format();
+                depth_state.stencilTestEnable=VK_TRUE;
+                VkStencilOpState st{};
+                st.failOp=VK_STENCIL_OP_KEEP;st.passOp=VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+                st.depthFailOp=VK_STENCIL_OP_KEEP;st.compareOp=VK_COMPARE_OP_EQUAL;
+                st.compareMask=0xff;st.writeMask=0xff;
+                depth_state.front=depth_state.back=st;
+            }
         }
-        VkDynamicState dynamic_scissor=VK_DYNAMIC_STATE_SCISSOR;
+        VkDynamicState dynamic_states[]={VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        ds.dynamicStateCount=1;ds.pDynamicStates=&dynamic_scissor;gp.pDynamicState=&ds;
+        ds.dynamicStateCount=stencil_test?2:1;ds.pDynamicStates=dynamic_states;gp.pDynamicState=&ds;
 #endif
         log("Dozen graphics PSO compilation: START");
         auto started=std::chrono::steady_clock::now();
@@ -776,6 +789,7 @@ struct ProbeDraw {
             depth_attachment.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
             depth_attachment.clearValue.depthStencil={1.f,0};
             ri.pDepthAttachment=&depth_attachment;
+            if(stencil_test)ri.pStencilAttachment=&depth_attachment;
         }
 #endif
         log("Dozen dynamic rendering and vkCmdDraw: START");
@@ -794,7 +808,14 @@ struct ProbeDraw {
             VkRect2D sentinel{{static_cast<int32_t>(width/2),0},{width/2,height}};
             vkCmdSetScissor(cmd,0,1,&sentinel);
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[0],0,nullptr);
+            if(stencil_test)vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,0);
             vkCmdDrawIndexed(cmd,3,1,0,0,0);
+            if(stencil_test) {
+                // Nondegenerate near triangle on untouched right half must
+                // fail stencil EQUAL (clear 0 versus reference 1).
+                vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,1);
+                vkCmdDrawIndexed(cmd,3,1,3,-5,0);
+            }
         }
         for(unsigned i=0;i<2;++i) {
             VkRect2D quarter{{static_cast<int32_t>(i*width/4),0},{width/4,height}};
@@ -804,10 +825,14 @@ struct ProbeDraw {
                 // Draw farther geometry with opposite texture, then the near
                 // geometry, then the far geometry again. Correct LESS + write
                 // must replace the first far draw and reject the final one.
+                if(stencil_test)vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,0);
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[1-i],0,nullptr);
                 vkCmdDrawIndexed(cmd,3,1,3,-2,0);
+                // The near draw passes only if the far draw incremented stencil to 1.
+                if(stencil_test)vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,1);
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[i],0,nullptr);
                 vkCmdDrawIndexed(cmd,3,1,3,-5,0);
+                if(stencil_test)vkCmdSetStencilReference(cmd,VK_STENCIL_FACE_FRONT_AND_BACK,2);
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[1-i],0,nullptr);
                 vkCmdDrawIndexed(cmd,3,1,3,-2,0);
             } else if(indexed_test)vkCmdDrawIndexed(cmd,3,1,3,-5,0);
@@ -815,6 +840,7 @@ struct ProbeDraw {
         }
         if(indexed_test)log("Original GCN indexed draw commands recorded: PASS");
         if(depth_test)log("Original GCN overlapping near/far depth draws recorded: PASS");
+        if(stencil_test)log("Original GCN stencil EQUAL/increment and rejection draws recorded: PASS");
 #else
         vkCmdDraw(cmd,3,1,0,0);
 #endif
@@ -829,7 +855,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false,bool vertex_fetch=false,bool depth_test=false) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false,bool vertex_fetch=false,bool depth_test=false,bool stencil_test=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -874,6 +900,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     draw.indexed_test=indexed_test;
     draw.vertex_fetch=vertex_fetch;
     draw.depth_test=depth_test;
+    draw.stencil_test=stencil_test;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
@@ -1004,7 +1031,8 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
         if(use_draw&&sampler_test)log("Original GCN vertex triangle rasterization and fragment output: PASS (921600 pixels)");
-        if(use_draw&&depth_test)log("Original GCN depth occlusion: PASS (D32, LESS, depth write, near wins over far before and after; 921600 pixels)");
+        if(use_draw&&depth_test)log(stencil_test?"Original GCN depth occlusion with D32S8: PASS (921600 pixels)":"Original GCN depth occlusion: PASS (D32, LESS, depth write, near wins over far before and after; 921600 pixels)");
+        if(use_draw&&stencil_test)log("Original GCN stencil mask and increment: PASS (921600 pixels; right half rejection; EQUAL 0 then 1)");
         if(use_draw&&vertex_fetch)log("Original GCN V# vertex buffer geometry: PASS (921600 pixels, indexed MUBUF loads, stride 32, offset 8)");
         if(use_draw&&indexed_test)log("Original GCN indexed geometry: PASS (921600 pixels; uint16; firstIndex=3; vertexOffset=-5; degenerate sentinel untouched)");
         if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
@@ -1184,7 +1212,9 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     if(indexed_draw)return indexed_draw;
                     int fetch_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true,true,true);
                     if(fetch_draw)return fetch_draw;
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true,true,true);
+                    int depth_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true,true,true,true);
+                    if(depth_draw)return depth_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true,true,true,true);
 #else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
 #endif
