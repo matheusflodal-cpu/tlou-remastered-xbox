@@ -40,9 +40,12 @@ jobs:
           name: xbox-probe-unpackaged
           path: out/xbox-probe/Release/tlou_uwp_probe.exe
           if-no-files-found: error
+      - name: Fetch verified UWP Dozen dependencies
+        timeout-minutes: 5
+        run: ./xbox/scripts/fetch-dozen.ps1 -Out out/dozen-payload
       - name: Package and verify diagnostic APPX
         timeout-minutes: 5
-        run: ./xbox/scripts/package-probe.ps1 -Exe out/xbox-probe/Release/tlou_uwp_probe.exe -Out out/xbox-package -VerifyOnHostedRunner
+        run: ./xbox/scripts/package-probe.ps1 -Exe out/xbox-probe/Release/tlou_uwp_probe.exe -Out out/xbox-package -VerifyOnHostedRunner -DozenPayload out/dozen-payload
       - uses: actions/upload-artifact@v4
         with:
           name: xbox-probe-appx
