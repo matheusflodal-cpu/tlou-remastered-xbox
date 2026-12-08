@@ -96,7 +96,14 @@ struct ProbeSource : implements<ProbeSource, IFrameworkViewSource> {
     IFrameworkView CreateView() { checkpoint("CreateView"); return make<ProbeView>(); }
 };
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    init_apartment(apartment_type::single_threaded);
+    // Xbox CoreApplication uses MTA, as in the working gow3_xbox host.
+    // The crash dump of build #8 contains RPC_E_CHANGED_MODE (0x80010106).
+    try {
+        init_apartment(apartment_type::multi_threaded);
+    } catch (hresult_error const& e) {
+        OutputDebugStringW(e.message().c_str());
+        return static_cast<int>(e.code().value);
+    }
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
