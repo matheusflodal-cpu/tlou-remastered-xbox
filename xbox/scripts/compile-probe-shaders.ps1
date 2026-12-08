@@ -14,8 +14,10 @@ if(!$compiler) { $compiler=Get-ChildItem -LiteralPath (Join-Path $dir 'tool') -R
 if(!$compiler) { throw 'Pinned shader compiler not found' }
 $root=Split-Path $PSScriptRoot -Parent
 $lines=@('#pragma once','#include <cstdint>')
-foreach($stage in @('vert','frag')) {
-    $source=Join-Path $root "shaders/probe.$stage"
+$renderer=Join-Path (Split-Path $root -Parent) 'gow3_pc/gpu/shadps4/video_core/host_shaders'
+$sources=@{ vert=(Join-Path $renderer 'fs_tri.vert'); frag=(Join-Path $root 'shaders/probe.frag'); copy=(Join-Path $renderer 'buffer_multi_copy.comp') }
+foreach($stage in @('vert','frag','copy')) {
+    $source=$sources[$stage]
     $spv=Join-Path $dir "probe.$stage.spv"
     & $compiler.FullName -V --target-env vulkan1.2 -o $spv $source
     if($LASTEXITCODE) { throw "Shader compilation failed: $stage" }
