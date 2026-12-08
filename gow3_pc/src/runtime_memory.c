@@ -954,6 +954,10 @@ void *runtime_map_guest_memory(uint64_t size) {
 #define LOW_MIN UINT64_C(0x0800000000)
 static uintptr_t low_next=LOW_MIN;
 void *runtime_low_map(size_t size, int prot) {
+#ifdef TLOU_UWP
+    extern void *tlou_uwp_low_map(size_t, int);
+    return tlou_uwp_low_map(size, prot);
+#else
     size=align_up(size,PAGE);
     write_lock();
 #ifdef _WIN32
@@ -974,6 +978,7 @@ void *runtime_low_map(size_t size, int prot) {
     write_unlock();
     return p==MAP_FAILED ? NULL : p;
 #endif
+#endif /* TLOU_UWP */
 }
 /* ---- GPU library interface (gpu/shim/gow3gpu.cpp) ---- */
 /* Optimizations switched off at run time (diagnostics): the number in the file named by
