@@ -511,7 +511,10 @@ void Scheduler::SyncRecording() {
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("gow3:VkRecorder");
 #ifdef _WIN32
+#ifndef TLOU_UWP
+    // The desktop CPU stack sampling profiler uses unavailable thread-inspection APIs.
     Gow3Profiler::Start(GetCurrentThreadId(), "Vulkan recording thread");
+#endif
     Gow3Threads::ApplyGpuThreadPriority("Vulkan recording thread");
 #endif
     while (true) {
