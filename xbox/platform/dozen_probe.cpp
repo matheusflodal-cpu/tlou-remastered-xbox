@@ -217,7 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
-extern "C" int tlou_full_compiler_srt(void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
     VkDevice device;
@@ -229,6 +229,79 @@ struct ProbeDraw {
     VkPipeline pipeline=VK_NULL_HANDLE;
     VkPipelineCache cache=VK_NULL_HANDLE;
     VkImageView view=VK_NULL_HANDLE;
+#ifdef TLOU_FULL_COMPILER_PROBE
+    VkPhysicalDeviceMemoryProperties memory_properties{};
+    VkBuffer flat_buffers[2]{};
+    VkDeviceMemory flat_memory[2]{};
+    VkDescriptorSetLayout flat_layout=VK_NULL_HANDLE;
+    VkDescriptorPool flat_pool=VK_NULL_HANDLE;
+    VkDescriptorSet flat_sets[2]{};
+    int prepare_flat(const uint32_t (&flat)[2][17],void (*log)(const char*)) {
+#define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name) return 151
+        LOAD(vkCreateBuffer); LOAD(vkGetBufferMemoryRequirements);
+        LOAD(vkAllocateMemory); LOAD(vkBindBufferMemory);
+        LOAD(vkMapMemory); LOAD(vkUnmapMemory); LOAD(vkFlushMappedMemoryRanges);
+        LOAD(vkCreateDescriptorSetLayout); LOAD(vkCreateDescriptorPool);
+        LOAD(vkAllocateDescriptorSets); LOAD(vkUpdateDescriptorSets);
+#undef LOAD
+        constexpr VkDeviceSize bytes=17*sizeof(uint32_t);
+        for(unsigned i=0;i<2;++i) {
+            VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            bi.size=bytes;bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+            if(vkCreateBuffer(device,&bi,nullptr,&flat_buffers[i])!=VK_SUCCESS)return 152;
+            VkMemoryRequirements req{};vkGetBufferMemoryRequirements(device,flat_buffers[i],&req);
+            uint32_t type=UINT32_MAX;
+            for(uint32_t j=0;j<memory_properties.memoryTypeCount;++j) {
+                auto flags=memory_properties.memoryTypes[j].propertyFlags;
+                if(!(req.memoryTypeBits&(1u<<j))||!(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))continue;
+                if(type==UINT32_MAX)type=j;
+                if(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT){type=j;break;}
+            }
+            if(type==UINT32_MAX)return 153;
+            VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            ai.allocationSize=req.size;ai.memoryTypeIndex=type;
+            if(vkAllocateMemory(device,&ai,nullptr,&flat_memory[i])!=VK_SUCCESS||
+               vkBindBufferMemory(device,flat_buffers[i],flat_memory[i],0)!=VK_SUCCESS)return 154;
+            void* mapped=nullptr;
+            if(vkMapMemory(device,flat_memory[i],0,VK_WHOLE_SIZE,0,&mapped)!=VK_SUCCESS)return 155;
+            std::memcpy(mapped,flat[i],bytes);
+            VkResult flush=VK_SUCCESS;
+            if(!(memory_properties.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+                range.memory=flat_memory[i];range.size=VK_WHOLE_SIZE;
+                flush=vkFlushMappedMemoryRanges(device,1,&range);
+            }
+            vkUnmapMemory(device,flat_memory[i]);
+            if(flush!=VK_SUCCESS)return 156;
+        }
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding=0;binding.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        binding.descriptorCount=1;binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount=1;dl.pBindings=&binding;
+        if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&flat_layout)!=VK_SUCCESS)return 157;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets=2;dp.poolSizeCount=1;dp.pPoolSizes=&ps;
+        if(vkCreateDescriptorPool(device,&dp,nullptr,&flat_pool)!=VK_SUCCESS)return 158;
+        VkDescriptorSetLayout layouts[2]={flat_layout,flat_layout};
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool=flat_pool;da.descriptorSetCount=2;da.pSetLayouts=layouts;
+        if(vkAllocateDescriptorSets(device,&da,flat_sets)!=VK_SUCCESS)return 159;
+        VkDescriptorBufferInfo infos[2]{};VkWriteDescriptorSet writes[2]{};
+        for(unsigned i=0;i<2;++i) {
+            infos[i]={flat_buffers[i],0,bytes};
+            writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet=flat_sets[i];writes[i].dstBinding=0;
+            writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo=&infos[i];
+        }
+        vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+        log("Original SRT snapshots uploaded to two Vulkan storage descriptors: PASS");
+        return 0;
+    }
+#endif
     void destroy() {
 #define FREE_OBJ(fn,obj) if(obj) reinterpret_cast<PFN_##fn>(proc(device,#fn))(device,obj,nullptr)
         FREE_OBJ(vkDestroyPipeline,pipeline);
@@ -237,6 +310,14 @@ struct ProbeDraw {
         FREE_OBJ(vkDestroyShaderModule,frag);
         FREE_OBJ(vkDestroyShaderModule,vert);
         FREE_OBJ(vkDestroyImageView,view);
+#ifdef TLOU_FULL_COMPILER_PROBE
+        FREE_OBJ(vkDestroyDescriptorPool,flat_pool);
+        FREE_OBJ(vkDestroyDescriptorSetLayout,flat_layout);
+        for(unsigned i=0;i<2;++i) {
+            FREE_OBJ(vkDestroyBuffer,flat_buffers[i]);
+            FREE_OBJ(vkFreeMemory,flat_memory[i]);
+        }
+#endif
 #undef FREE_OBJ
     }
     void save(void (*log)(const char*)) {
@@ -267,7 +348,7 @@ struct ProbeDraw {
         LOAD(vkCreateImageView); LOAD(vkDestroyImageView);
         LOAD(vkCmdBindPipeline); LOAD(vkCmdDraw);
 #ifdef TLOU_FULL_COMPILER_PROBE
-        LOAD(vkCmdPushConstants);
+        LOAD(vkCmdPushConstants); LOAD(vkCmdBindDescriptorSets); LOAD(vkCmdSetScissor); LOAD(vkCmdPipelineBarrier);
 #endif
         LOAD(vkCmdBeginRenderingKHR); LOAD(vkCmdEndRenderingKHR);
 #undef LOAD
@@ -298,6 +379,13 @@ struct ProbeDraw {
         if(translated_result) {
             char msg[100]; snprintf(msg,sizeof(msg),"Original GCN fragment FAILED stage %d",translated_result); log(msg); return 130+translated_result;
         }
+        // Preserve the resource-free translation check above. Render the
+        // resource-backed shader instead, using two actual walker snapshots.
+        uint32_t flat[2][17]{};
+        int srt_result=tlou_full_compiler_srt(translated.data(),translated.size(),&translated_words,flat[0],flat[1],log);
+        if(srt_result) {char msg[100];snprintf(msg,sizeof(msg),"Original SRT diagnostic FAILED stage %d",srt_result);log(msg);return 140+srt_result;}
+        int flat_result=prepare_flat(flat,log);
+        if(flat_result)return flat_result;
         sm.codeSize=translated_words*4; sm.pCode=translated.data();
 #endif
         if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
@@ -306,6 +394,7 @@ struct ProbeDraw {
 #ifdef TLOU_FULL_COMPILER_PROBE
         VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,128};
         li.pushConstantRangeCount=1; li.pPushConstantRanges=&push;
+        li.setLayoutCount=1;li.pSetLayouts=&flat_layout;
 #endif
         if(vkCreatePipelineLayout(device,&li,nullptr,&layout)!=VK_SUCCESS) return 73;
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -345,6 +434,11 @@ struct ProbeDraw {
         gp.pNext=&rendering; gp.stageCount=2; gp.pStages=stages;
         gp.pVertexInputState=&vi; gp.pInputAssemblyState=&ia; gp.pViewportState=&vp;
         gp.pRasterizationState=&rs; gp.pMultisampleState=&ms; gp.pColorBlendState=&cb; gp.layout=layout;
+#ifdef TLOU_FULL_COMPILER_PROBE
+        VkDynamicState dynamic_scissor=VK_DYNAMIC_STATE_SCISSOR;
+        VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        ds.dynamicStateCount=1;ds.pDynamicStates=&dynamic_scissor;gp.pDynamicState=&ds;
+#endif
         log("Dozen graphics PSO compilation: START");
         auto started=std::chrono::steady_clock::now();
         auto status=vkCreateGraphicsPipelines(device,cache,1,&gp,nullptr,&pipeline);
@@ -363,13 +457,25 @@ struct ProbeDraw {
         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
         ri.renderArea={{0,0},{width,height}}; ri.layerCount=1; ri.colorAttachmentCount=1; ri.pColorAttachments=&attachment;
         log("Dozen dynamic rendering and vkCmdDraw: START");
+#ifdef TLOU_FULL_COMPILER_PROBE
+        VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        host.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;host.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&host,0,nullptr,0,nullptr);
+#endif
         vkCmdBeginRenderingKHR(cmd,&ri);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 #ifdef TLOU_FULL_COMPILER_PROBE
         const uint32_t aux[32]{};
         vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(aux),aux);
-#endif
+        for(unsigned i=0;i<2;++i) {
+            VkRect2D quarter{{static_cast<int32_t>(i*width/4),0},{width/4,height}};
+            vkCmdSetScissor(cmd,0,1,&quarter);
+            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[i],0,nullptr);
+            vkCmdDraw(cmd,3,1,0,0);
+        }
+#else
         vkCmdDraw(cmd,3,1,0,0);
+#endif
         vkCmdEndRenderingKHR(cmd);
         return 0;
     }
@@ -419,6 +525,9 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
 #ifdef TLOU_DOZEN_SHADERS
     ProbeDraw draw{device,proc};
     draw.cache_path=cache_path;
+#ifdef TLOU_FULL_COMPILER_PROBE
+    draw.memory_properties=props;
+#endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
     get_props(physical,&draw.properties);
@@ -526,7 +635,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         for(VkDeviceSize i=0;i<bytes;i+=4) {
             const bool blue=use_draw && ((i/4)%width)<width/2;
 #ifdef TLOU_FULL_COMPILER_PROBE
-            const unsigned red=blue?255:0;
+            const unsigned red=use_draw && ((i/4)%width)<width/4?255:0;
 #else
             const unsigned red=0;
 #endif
@@ -538,7 +647,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         }
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
-        if(use_draw) log("Original GCN fragment output: PASS (460800 magenta; 460800 green pixels)");
+        if(use_draw) log("Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
 #ifdef TLOU_DOZEN_SHADERS
         if(use_draw) draw.save(log);
@@ -700,8 +809,6 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_FULL_COMPILER_PROBE
                     int full=full_compiler_dispatch(device,queue,q,device_proc,log,pending,full_compiler_features);
                     if(full) return full;
-                    int srt_result=tlou_full_compiler_srt(log);
-                    if(srt_result) {snprintf(msg,sizeof(msg),"Original SRT diagnostic FAILED stage %d",srt_result);log(msg);return 140+srt_result;}
                     if(!full_compiler_features) {log("Original GCN fragment: UNSUPPORTED required capabilities"); return 121;}
 #endif
 #endif
