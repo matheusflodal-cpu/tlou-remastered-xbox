@@ -249,7 +249,7 @@ struct ProbeDraw {
     static constexpr VkDeviceSize index_offset=1024,vertex_offset=2048,vertex_bytes=96;
     int prepare_depth(VkCommandBuffer cmd,uint32_t width,uint32_t height,void (*log)(const char*)) {
 #define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name)return 201
-        LOAD(vkCreateImage); LOAD(vkGetImageMemoryRequirements); LOAD(vkAllocateMemory);
+        LOAD(vkCreateImage); LOAD(vkGetImageMemoryRequirements2); LOAD(vkAllocateMemory);
         LOAD(vkBindImageMemory); LOAD(vkCreateImageView); LOAD(vkCmdPipelineBarrier);
 #undef LOAD
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -259,18 +259,41 @@ struct ProbeDraw {
         ii.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
         if(vkCreateImage(device,&ii,nullptr,&depth_image)!=VK_SUCCESS)return 202;
-        VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,depth_image,&req);
-        uint32_t type=UINT32_MAX;
+        VkMemoryDedicatedRequirements dedicated_req{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        VkMemoryRequirements2 req2{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+        req2.pNext=&dedicated_req;
+        VkImageMemoryRequirementsInfo2 query{VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2};
+        query.image=depth_image;
+        vkGetImageMemoryRequirements2(device,&query,&req2);
+        const auto& req=req2.memoryRequirements;
+        char msg[240];
+        snprintf(msg,sizeof(msg),"Dozen D32 memory: size=%llu alignment=%llu types=%08x dedicated_required=%u preferred=%u",
+            static_cast<unsigned long long>(req.size),static_cast<unsigned long long>(req.alignment),
+            req.memoryTypeBits,unsigned(dedicated_req.requiresDedicatedAllocation),
+            unsigned(dedicated_req.prefersDedicatedAllocation));log(msg);
+        uint32_t type=UINT32_MAX;int best=-1;
         for(uint32_t i=0;i<memory_properties.memoryTypeCount;++i) {
             if(!(req.memoryTypeBits&(1u<<i)))continue;
-            if(type==UINT32_MAX)type=i;
-            if(memory_properties.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT){type=i;break;}
+            const auto flags=memory_properties.memoryTypes[i].propertyFlags;
+            snprintf(msg,sizeof(msg),"Dozen D32 compatible memory type %u flags=%08x heap=%u",
+                i,unsigned(flags),memory_properties.memoryTypes[i].heapIndex);log(msg);
+            // Prefer an unmapped device-local type: dzn's dedicated image
+            // path creates a committed D3D12 resource, not a placed one.
+            int score=((flags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)?2:0)+
+                      ((flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)?0:4);
+            if(score>best){type=i;best=score;}
         }
         if(type==UINT32_MAX)return 203;
+        VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        dedicated.image=depth_image;
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize=req.size;ai.memoryTypeIndex=type;
-        if(vkAllocateMemory(device,&ai,nullptr,&depth_memory)!=VK_SUCCESS||
-           vkBindImageMemory(device,depth_image,depth_memory,0)!=VK_SUCCESS)return 204;
+        ai.pNext=&dedicated;ai.allocationSize=req.size;ai.memoryTypeIndex=type;
+        auto status=vkAllocateMemory(device,&ai,nullptr,&depth_memory);
+        snprintf(msg,sizeof(msg),"Dozen D32 dedicated vkAllocateMemory type=%u VkResult=%d",type,int(status));log(msg);
+        if(status!=VK_SUCCESS)return 204;
+        status=vkBindImageMemory(device,depth_image,depth_memory,0);
+        snprintf(msg,sizeof(msg),"Dozen D32 dedicated vkBindImageMemory VkResult=%d",int(status));log(msg);
+        if(status!=VK_SUCCESS)return 206;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image=depth_image;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=VK_FORMAT_D32_SFLOAT;
         vi.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
