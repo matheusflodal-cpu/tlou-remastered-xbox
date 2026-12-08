@@ -240,6 +240,8 @@ struct ProbeDraw {
     VkDescriptorSet flat_sets[2]{};
     bool texture_test=false;
     bool sampler_test=false;
+    bool indexed_test=false;
+    static constexpr VkDeviceSize index_offset=1024;
     VkSampler texture_sampler=VK_NULL_HANDLE;
     VkImage textures[2]{};
     VkDeviceMemory texture_memory[2]{};
@@ -270,8 +272,12 @@ struct ProbeDraw {
         // sentinels everywhere else. The original shader fetches (0,0).
         constexpr VkDeviceSize pitch=64*4, slice=pitch*2;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size=slice*2;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if(sampler_test)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+        static_assert(slice*2==index_offset);
+        bi.size=slice*2+(indexed_test?6*sizeof(uint16_t):0);
+        bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if(sampler_test)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if(indexed_test)bi.usage|=VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         if(vkCreateBuffer(device,&bi,nullptr,&staging)!=VK_SUCCESS)return 172;
         VkMemoryRequirements br{};vkGetBufferMemoryRequirements(device,staging,&br);
         auto bt=choose(br.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -285,6 +291,12 @@ struct ProbeDraw {
         for(size_t j=0;j<slice*2/4;++j)pixels[j]=0xff0000ffu;
         pixels[0]=0xff00ffffu; // yellow RGBA
         pixels[slice/4]=0xffffff00u; // cyan RGBA
+        if(indexed_test) {
+            // First triangle is degenerate, second is the full-screen
+            // triangle with permuted indices and a nonzero base vertex.
+            const uint16_t indices[6]={0,0,0,5,7,6};
+            std::memcpy(static_cast<unsigned char*>(mapped)+index_offset,indices,sizeof(indices));
+        }
         VkResult flush=VK_SUCCESS;
         if(!(memory_properties.memoryTypes[bt].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
             VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -298,6 +310,12 @@ struct ProbeDraw {
         host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         host.buffer=staging;host.size=VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,1,&host,0,nullptr);
+        if(indexed_test) {
+            host.dstAccessMask=VK_ACCESS_INDEX_READ_BIT;
+            host.offset=index_offset;host.size=6*sizeof(uint16_t);
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,0,0,nullptr,1,&host,0,nullptr);
+            log("Original vertex index data uploaded: PASS (uint16, firstIndex=3, vertexOffset=-5)");
+        }
         for(unsigned i=0;i<2;++i) {
             VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_R8G8B8A8_UNORM;
@@ -502,6 +520,7 @@ struct ProbeDraw {
         LOAD(vkCmdBindPipeline); LOAD(vkCmdDraw);
 #ifdef TLOU_FULL_COMPILER_PROBE
         LOAD(vkCmdPushConstants); LOAD(vkCmdBindDescriptorSets); LOAD(vkCmdSetScissor); LOAD(vkCmdPipelineBarrier);
+        LOAD(vkCmdBindIndexBuffer); LOAD(vkCmdDrawIndexed);
 #endif
         LOAD(vkCmdBeginRenderingKHR); LOAD(vkCmdEndRenderingKHR);
 #undef LOAD
@@ -639,12 +658,22 @@ struct ProbeDraw {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 #ifdef TLOU_FULL_COMPILER_PROBE
         vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(aux),aux);
+        if(indexed_test) {
+            vkCmdBindIndexBuffer(cmd,staging,index_offset,VK_INDEX_TYPE_UINT16);
+            // A degenerate triangle must leave the right half untouched.
+            VkRect2D sentinel{{static_cast<int32_t>(width/2),0},{width/2,height}};
+            vkCmdSetScissor(cmd,0,1,&sentinel);
+            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[0],0,nullptr);
+            vkCmdDrawIndexed(cmd,3,1,0,0,0);
+        }
         for(unsigned i=0;i<2;++i) {
             VkRect2D quarter{{static_cast<int32_t>(i*width/4),0},{width/4,height}};
             vkCmdSetScissor(cmd,0,1,&quarter);
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[i],0,nullptr);
-            vkCmdDraw(cmd,3,1,0,0);
+            if(indexed_test)vkCmdDrawIndexed(cmd,3,1,3,-5,0);
+            else vkCmdDraw(cmd,3,1,0,0);
         }
+        if(indexed_test)log("Original GCN indexed draw commands recorded: PASS");
 #else
         vkCmdDraw(cmd,3,1,0,0);
 #endif
@@ -659,7 +688,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -701,6 +730,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     draw.memory_properties=props;
     draw.texture_test=texture_test;
     draw.sampler_test=sampler_test;
+    draw.indexed_test=indexed_test;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
@@ -831,6 +861,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
         if(use_draw&&sampler_test)log("Original GCN vertex triangle rasterization and fragment output: PASS (921600 pixels)");
+        if(use_draw&&indexed_test)log("Original GCN indexed geometry: PASS (921600 pixels; uint16; firstIndex=3; vertexOffset=-5; degenerate sentinel untouched)");
         if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
 #ifdef TLOU_DOZEN_SHADERS
@@ -1002,7 +1033,9 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     if(resource_draw)return resource_draw;
                     int texel_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true);
                     if(texel_draw)return texel_draw;
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true);
+                    int vertex_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true);
+                    if(vertex_draw)return vertex_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true);
 #else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
 #endif
