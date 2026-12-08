@@ -87,9 +87,11 @@ endif()
 # use the same MSVC UWP CRT/linker as the already tested C runtime.
 set(TLOU_RENDERER_FMT "" CACHE PATH "Pinned fmt source root")
 set(TLOU_RENDERER_MAGIC_ENUM "" CACHE PATH "Pinned magic_enum source root")
+set(TLOU_RENDERER_BOOST "" CACHE PATH "Pinned Boost header root")
 if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
   if(NOT EXISTS "${TLOU_RENDERER_FMT}/include/fmt/format.h" OR
-     NOT EXISTS "${TLOU_RENDERER_MAGIC_ENUM}/include/magic_enum/magic_enum.hpp")
+     NOT EXISTS "${TLOU_RENDERER_MAGIC_ENUM}/include/magic_enum/magic_enum.hpp" OR
+     NOT EXISTS "${TLOU_RENDERER_BOOST}/include/boost/container/small_vector.hpp")
     message(FATAL_ERROR "Both original renderer header dependencies are required")
   endif()
   set(renderer_root "${TLOU_ROOT}/gow3_pc/gpu")
@@ -103,6 +105,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
       "${renderer_root}/shadps4/shader_recompiler/frontend/decode.cpp"
       "${renderer_root}/shadps4/shader_recompiler/frontend/format.cpp"
       "${renderer_root}/shadps4/shader_recompiler/frontend/instruction.cpp"
+      "${renderer_root}/shadps4/shader_recompiler/frontend/control_flow_graph.cpp"
       "${renderer_root}/shadps4/shader_recompiler/ir/type.cpp"
       "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
     get_filename_component(stem "${source}" NAME_WE)
@@ -116,6 +119,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
         /FIoptional
         "/I${renderer_root}/shim" "/I${renderer_root}/shadps4"
         "/I${TLOU_RENDERER_FMT}/include" "/I${TLOU_RENDERER_MAGIC_ENUM}/include"
+        "/I${TLOU_RENDERER_BOOST}/include"
         "/Fo${obj}" "${source}"
       DEPENDS "${source}" ${renderer_headers} VERBATIM)
     list(APPEND renderer_objects "${obj}")
@@ -128,4 +132,19 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
   add_dependencies(tlou_uwp_probe tlou_gcn_frontend_build)
   target_link_libraries(tlou_uwp_probe PRIVATE "${renderer_lib}")
   target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_ORIGINAL_GCN=1)
+endif()
+
+# Compile the vendored Sirit assembler with the same native UWP C++ compiler.
+# No desktop loader or game data is required. Use the original SPIR-V headers.
+if(TLOU_PROBE_SHADERS AND TLOU_RENDERER_FMT)
+  set(sirit_root "${TLOU_ROOT}/gow3_pc/gpu/third_party/sirit")
+  file(GLOB sirit_instructions CONFIGURE_DEPENDS "${sirit_root}/src/instructions/*.cpp")
+  add_library(tlou_sirit STATIC "${sirit_root}/src/sirit.cpp" ${sirit_instructions})
+  target_include_directories(tlou_sirit PUBLIC "${sirit_root}/include"
+    "${sirit_root}/externals/SPIRV-Headers/include" PRIVATE "${sirit_root}/src")
+  target_compile_features(tlou_sirit PUBLIC cxx_std_20)
+  target_compile_definitions(tlou_sirit PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_options(tlou_sirit PRIVATE /EHsc /bigobj)
+  target_link_libraries(tlou_uwp_probe PRIVATE tlou_sirit)
+  target_compile_definitions(tlou_uwp_probe PRIVATE TLOU_ORIGINAL_SIRIT=1)
 endif()
