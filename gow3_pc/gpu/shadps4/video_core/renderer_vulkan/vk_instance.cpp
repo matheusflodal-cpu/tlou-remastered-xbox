@@ -484,6 +484,14 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
         vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceDynamicRenderingFeaturesKHR,
         vk::PhysicalDeviceSynchronization2FeaturesKHR>();
+    vk::PhysicalDeviceRobustness2FeaturesEXT robustness{};
+    const bool robustness_extension = has(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    if (robustness_extension) {
+        vk::PhysicalDeviceFeatures2 robustness_query{.pNext = &robustness};
+        physical_device.getFeatures2(&robustness_query);
+        extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+        null_descriptors = robustness.nullDescriptor;
+    }
     const auto supported11 = queried.get<vk::PhysicalDeviceVulkan11Features>();
     const auto supported12 = queried.get<vk::PhysicalDeviceVulkan12Features>();
     const auto supported = queried.get<vk::PhysicalDeviceFeatures2>().features;
@@ -565,7 +573,12 @@ bool Instance::CreateDevice() {
         vk12_features,
         vk::PhysicalDeviceDynamicRenderingFeaturesKHR{.dynamicRendering = true},
         vk::PhysicalDeviceSynchronization2FeaturesKHR{.synchronization2 = true},
+        robustness,
     };
+    if (!robustness_extension) {
+        chain.unlink<vk::PhysicalDeviceRobustness2FeaturesEXT>();
+    }
+    LOG_INFO(Render_Vulkan, "UWP conventional descriptor sets, null descriptors: {}", null_descriptors);
     auto created = physical_device.createDeviceUnique(chain.get());
     if (created.result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Dozen logical device creation failed: {}", vk::to_string(created.result));
