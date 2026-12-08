@@ -90,3 +90,24 @@ target_compile_options(tlou_shader_link_test PRIVATE
 # supplied by WindowsApp. The hosted IOFile uses CreateFileMappingW.
 # Keep the hosted-only desktop support libraries for this execution gate.
 target_link_libraries(tlou_shader_link_test PRIVATE tlou_shader_compiler Zydis ntdll WindowsApp)
+
+option(TLOU_BUILD_UWP_PROBE_SUPPORT "Build support archive for packaged compiler diagnostic" OFF)
+if(TLOU_BUILD_UWP_PROBE_SUPPORT)
+    target_compile_definitions(tlou_shader_compiler PRIVATE TLOU_UWP_COMPILER_PROBE=1)
+    add_library(tlou_shader_probe_support STATIC
+        "${CMAKE_CURRENT_LIST_DIR}/uwp_test.cpp"
+        "${GPU}/shadps4/common/decoder.cpp"
+        "${GPU}/shadps4/common/signal_context.cpp"
+        "${GPU}/shadps4/common/io_file.cpp"
+        "${GPU}/shadps4/common/error.cpp"
+        "${GPU}/shim/gow3_movie.cpp")
+    target_include_directories(tlou_shader_probe_support PRIVATE ${compiler_includes})
+    target_compile_definitions(tlou_shader_probe_support PRIVATE
+        TLOU_UWP=1 TLOU_UWP_COMPILER_PROBE=1 WINAPI_FAMILY=WINAPI_FAMILY_APP
+        NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY
+        ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
+    target_compile_options(tlou_shader_probe_support PRIVATE
+        /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
+        /FIoptional /FIbit /FIcstring "/FI${CMAKE_CURRENT_LIST_DIR}/compat.h")
+    target_link_libraries(tlou_shader_probe_support PRIVATE Zydis)
+endif()
