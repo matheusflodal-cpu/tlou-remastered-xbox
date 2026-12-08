@@ -72,6 +72,12 @@ jobs:
           ref: fa2c02bb6e21974a89ea9824bc53c9932abe5f9c
           path: out/renderer-sdl
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: richgel999/miniz
+          ref: 2948eebafc5b9f1c69bebed80333e403a09bd62d
+          path: out/renderer-miniz
+          persist-credentials: false
       - name: Configure original renderer core
         shell: cmd
         run: |
