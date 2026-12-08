@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdio>
+#include <stdexcept>
+#include <vector>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <boost/container/flat_map.hpp>
@@ -34,15 +37,31 @@
 using namespace Xbyak::util;
 
 #ifdef TLOU_UWP_COMPILER_PROBE
-// The resource-free diagnostic must not allocate executable SRT code at app startup.
-// Actual resource-table walkers need their own UWP allocator and fault integration.
-static Xbyak::CodeGenerator& ProbeSrtCodegen() {
-    UNREACHABLE_MSG("UWP compiler probe: executable SRT walker not enabled");
+// Diagnostic W^X publisher: generate each walker in non-executable scratch,
+// then publish a distinct immutable RX allocation. Keep addresses stable for
+// the lifetime of this process; bound the total committed memory to 32 MiB.
+// Fault recovery and shared production cache lifetime are not enabled yet.
+static std::mutex g_srt_codegen_mutex;
+static size_t g_srt_rx_bytes=0;
+static Shader::PFN_SrtWalker PublishSrtWalker(const u8* code,size_t size) {
+    constexpr size_t max_walker=64*1024, budget=32*1024*1024;
+    if(!code||!size||size>max_walker) throw std::runtime_error("SRT walker size");
+    const size_t allocation=(size+4095)&~size_t(4095);
+    if(allocation>budget-g_srt_rx_bytes) throw std::runtime_error("SRT walker RX budget");
+    void* memory=VirtualAllocFromApp(nullptr,allocation,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    if(!memory) throw std::runtime_error("SRT walker allocation");
+    std::memcpy(memory,code,size);
+    DWORD old=0;
+    if(!VirtualProtectFromApp(memory,allocation,PAGE_EXECUTE_READ,&old)||
+       !FlushInstructionCache(GetCurrentProcess(),memory,size)) {
+        VirtualFree(memory,0,MEM_RELEASE);
+        throw std::runtime_error("SRT walker RX publication");
+    }
+    g_srt_rx_bytes+=allocation;
+    return reinterpret_cast<Shader::PFN_SrtWalker>(memory);
 }
-#define g_srt_codegen (ProbeSrtCodegen())
 #else
 static Xbyak::CodeGenerator g_srt_codegen(32_MB);
-#endif
 static const u8* g_srt_codegen_start = nullptr;
 // gow3: the shader compiler and the background cache warm-up append walkers from different
 // threads.
@@ -81,6 +100,16 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
 }
 
 } // namespace Shader
+#endif
+
+#ifdef TLOU_UWP_COMPILER_PROBE
+namespace Shader {
+PFN_SrtWalker RegisterWalkerCode(const u8* ptr,size_t size) {
+    std::scoped_lock lock{g_srt_codegen_mutex};
+    return PublishSrtWalker(ptr,size);
+}
+}
+#endif
 
 namespace {
 
@@ -109,6 +138,7 @@ static void DumpSrtProgram(const Shader::Info& info, const u8* code, size_t code
     }
 }
 
+#ifndef TLOU_UWP_COMPILER_PROBE
 static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     // Only handle if the fault address is within the SRT code range
     const u8* code_start = g_srt_codegen_start;
@@ -230,6 +260,7 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
     report();
     return true;
 }
+#endif
 
 using namespace Shader;
 
@@ -754,12 +785,15 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     if (pass_info.srt_roots.empty()) {
         return;
     }
-    Xbyak::CodeGenerator& c = g_srt_codegen;
     std::scoped_lock lock{g_srt_codegen_mutex};
-
+#ifdef TLOU_UWP_COMPILER_PROBE
+    std::vector<u8> scratch(64*1024);
+    Xbyak::CodeGenerator c(scratch.size(),scratch.data());
+#else
+    Xbyak::CodeGenerator& c = g_srt_codegen;
     RegisterSrtWalkerFaultHandler();
-
     info.srt_info.walker_func = c.getCurr<PFN_SrtWalker>();
+#endif
     pass_info.dst_off_dw = NUM_USER_DATA_REGS;
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
@@ -768,10 +802,15 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     }
 
     c.ret();
+#ifdef TLOU_UWP_COMPILER_PROBE
+    c.readyRE(); // user-supplied scratch: resolves labels without setting executable protection
+    info.srt_info.walker_func_size=c.getSize();
+    info.srt_info.walker_func=PublishSrtWalker(c.getCode(),c.getSize());
+#else
     c.ready();
-
     info.srt_info.walker_func_size =
         c.getCurr() - reinterpret_cast<const u8*>(info.srt_info.walker_func);
+#endif
 
     if (EmulatorSettings.IsDumpShaders()) {
         DumpSrtProgram(info, reinterpret_cast<const u8*>(info.srt_info.walker_func),
