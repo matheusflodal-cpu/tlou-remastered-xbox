@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Out,
-    [switch]$VerifyOnHostedRunner
+    [switch]$VerifyOnHostedRunner,
+    [string]$DozenPayload
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -21,6 +22,22 @@ try {
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage 'tlou_uwp_probe.exe')
     Copy-Item -LiteralPath (Join-Path $root 'AppxManifest.xml') -Destination $stage
     Copy-Item -LiteralPath (Join-Path (Split-Path $root -Parent) 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
+    if ($DozenPayload) {
+        # Explicit trusted input only; no download of unverified DLLs.
+        $payload = (Resolve-Path -LiteralPath $DozenPayload).Path
+        foreach ($name in @('vulkan_dzn.dll','dxil.dll')) {
+            $file = Join-Path $payload $name
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing Dozen dependency: $name" }
+            Copy-Item -LiteralPath $file -Destination $stage
+        }
+        $licenses = Join-Path $payload 'ThirdParty'
+        if (!(Test-Path -LiteralPath $licenses -PathType Container)) { throw 'Dozen and DXC license directory required' }
+        foreach ($name in @('Mesa-MIT.txt','DXC-LICENCE-MIT.txt','DXC-LICENSE-LLVM.txt','DXC-LICENSE-MS.txt')) {
+            if (!(Test-Path -LiteralPath (Join-Path $licenses $name) -PathType Leaf)) { throw "Missing license: $name" }
+        }
+        Copy-Item -LiteralPath $licenses -Destination $stage -Recurse
+        Get-ChildItem -LiteralPath $payload -File -Filter '*.dll' | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+    }
     Add-Type -AssemblyName System.Drawing
     foreach ($size in @(44,50,150)) {
         $name = switch ($size) { 44 {'Square44x44Logo.png'} 50 {'StoreLogo.png'} 150 {'Square150x150Logo.png'} }
