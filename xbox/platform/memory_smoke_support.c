@@ -26,3 +26,43 @@ __attribute__((noinline)) uint32_t tlou_smoke_guest_store(void *address,uint32_t
     GuestStore volatile entry=synthetic_guest_store;
     return entry(address,value,1,2,3,4,5,6);
 }
+
+#include "boot_header.h"
+typedef struct { const unsigned char *data; size_t remaining; } SmokeBoot;
+static size_t smoke_boot_read(void *context,void *dest,size_t bytes) {
+    SmokeBoot *source=context;
+    if(bytes>source->remaining) bytes=source->remaining;
+    memcpy(dest,source->data,bytes);
+    source->data+=bytes; source->remaining-=bytes;
+    return bytes;
+}
+static void smoke_boot_put64(unsigned char *p,uint64_t n) {
+    for(unsigned i=0;i<8;++i) { p[i]=(unsigned char)n; n>>=8; }
+}
+int tlou_boot_header_selftest(void) {
+    unsigned char data[57]={0};
+    memcpy(data,"G3PROBE1",8);
+    smoke_boot_put64(data+8,16384);
+    smoke_boot_put64(data+16,128);
+    smoke_boot_put64(data+24,1);
+    smoke_boot_put64(data+32,2);
+    smoke_boot_put64(data+40,3);
+    smoke_boot_put64(data+48,1);
+    for(unsigned version=1;version<=5;++version) {
+        data[7]=(unsigned char)('0'+version);
+        SmokeBoot source={data,version==1?49:57};
+        TlouBootHeader h={0};
+        if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_OK ||
+           h.version!=version || h.size!=16384 || h.entry!=128 || h.segments!=1 ||
+           h.relocs!=2 || h.imports!=3 || h.capabilities!=(version==1?0:1) || source.remaining!=1) return 1;
+    }
+    SmokeBoot source={data,55}; TlouBootHeader h={0};
+    if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_TRUNCATED) return 2;
+    data[7]='6'; source=(SmokeBoot){data,56};
+    if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_MAGIC) return 3;
+    data[7]='5'; smoke_boot_put64(data+48,2); source=(SmokeBoot){data,56};
+    if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_CAPABILITIES) return 4;
+    smoke_boot_put64(data+48,1); smoke_boot_put64(data+16,16384); source=(SmokeBoot){data,56};
+    if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_LIMITS) return 5;
+    return 0;
+}
