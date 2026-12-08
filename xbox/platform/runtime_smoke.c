@@ -20,3 +20,38 @@ int tlou_probe_abi(void) {
     if (guest_callback(host_callback)!=137) return 3;
     return 0;
 }
+
+/* Exercise the original region-lock algorithm with a queued writer.
+ * Keep the test bounded; static storage remains valid if a failing writer
+ * does not exit before the timeout. No guest or proprietary data. */
+#define TLOU_UWP 1
+#include "rwlock_rp.h"
+static RpLock region_test_lock = RP_LOCK_INITIALIZER;
+static volatile LONG region_writer_entered;
+static DWORD WINAPI region_writer(void *unused) {
+    (void)unused;
+    rp_write_lock(&region_test_lock);
+    InterlockedExchange(&region_writer_entered, 1);
+    rp_write_unlock(&region_test_lock);
+    return 0;
+}
+int tlou_probe_region_lock(void) {
+    rp_read_lock(&region_test_lock);
+    HANDLE writer = CreateThread(NULL, 0, region_writer, NULL, 0, NULL);
+    if (!writer) { rp_read_unlock(&region_test_lock); return 1; }
+    ULONGLONG start = GetTickCount64();
+    while (!__atomic_load_n(&region_test_lock.waiters, __ATOMIC_SEQ_CST) &&
+           GetTickCount64() - start < 2000) Sleep(1);
+    int result = 0;
+    if (!__atomic_load_n(&region_test_lock.waiters, __ATOMIC_SEQ_CST)) result = 2;
+    else if (rp_try_read_lock(&region_test_lock)) result = 3;
+    else {
+        if (InterlockedCompareExchange(&region_writer_entered, 0, 0)) result = 4;
+        rp_read_unlock(&region_test_lock);
+    }
+    rp_read_unlock(&region_test_lock);
+    if (WaitForSingleObjectEx(writer, 2000, FALSE) != WAIT_OBJECT_0 ||
+        !InterlockedCompareExchange(&region_writer_entered, 0, 0)) result = 5;
+    CloseHandle(writer);
+    return result;
+}
