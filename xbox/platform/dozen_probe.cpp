@@ -217,6 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_srt(void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
     VkDevice device;
@@ -699,6 +700,8 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_FULL_COMPILER_PROBE
                     int full=full_compiler_dispatch(device,queue,q,device_proc,log,pending,full_compiler_features);
                     if(full) return full;
+                    int srt_result=tlou_full_compiler_srt(log);
+                    if(srt_result) {snprintf(msg,sizeof(msg),"Original SRT diagnostic FAILED stage %d",srt_result);log(msg);return 140+srt_result;}
                     if(!full_compiler_features) {log("Original GCN fragment: UNSUPPORTED required capabilities"); return 121;}
 #endif
 #endif
