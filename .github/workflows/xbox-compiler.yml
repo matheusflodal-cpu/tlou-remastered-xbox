@@ -4,6 +4,7 @@ on:
     branches: ['xbox/uwp-bringup']
     paths:
       - 'xbox/renderer-compiler/**'
+      - 'xbox/scripts/fetch-renderer-boost.py'
       - 'gow3_pc/gpu/shadps4/shader_recompiler/**'
       - 'gow3_pc/gpu/shadps4/video_core/amdgpu/**'
       - '.github/workflows/xbox-compiler.yml'
