@@ -130,3 +130,80 @@ done:
     free(file);
     return result;
 }
+
+/* This milestone intentionally resolves only real memory exports; the full
+ * runtime_resolve still needs the other runtime subsystems. */
+static uintptr_t smoke_memory_resolve(const char *name,int is_data) {
+    return is_data?0:runtime_memory_resolve(name);
+}
+int tlou_boot_linked_selftest(void) {
+    enum { IMAGE_SIZE=8192,PAGE_SIZE=4096,HEADER_BYTES=56 };
+    /* G3PROBE5: procparam, main TLS, one linked module, one binding,
+     * two segments, three import names, three relocations. */
+    enum { TABLE_BYTES=(5+1+7+1+3)*8+48+384+96 };
+    unsigned char *file=calloc(1,HEADER_BYTES+TABLE_BYTES+IMAGE_SIZE);
+    if(!file) return 1;
+    unsigned char *w=file;
+    memcpy(w,"G3PROBE5",8); w+=8;
+    const uint64_t words[]={IMAGE_SIZE,0,2,3,3,1,
+        4096,4160,4,16,8,1,
+        64,64,64,0,0,0,0,1,1,64,1,
+        0,PAGE_SIZE,5,PAGE_SIZE,PAGE_SIZE,6};
+    for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i) smoke_table_word(&w,words[i]);
+    memcpy(w,"pO96TwzOm5E#libkernel",sizeof("pO96TwzOm5E#libkernel")); w+=128;
+    memcpy(w,"synthetic_native",sizeof("synthetic_native")); w+=128;
+    memcpy(w,"unresolved_test",sizeof("unresolved_test")); w+=128;
+    const uint64_t reloc_words[]={4096,1,0,0,4104,1,1,0,4112,1,2,0};
+    for(unsigned i=0;i<sizeof(reloc_words)/sizeof(reloc_words[0]);++i) smoke_table_word(&w,reloc_words[i]);
+    /* Two tail calls via relocated pointers. No proprietary guest code.
+     * Entry 0 calls the real direct-size export. Entry 16 calls the
+     * synthetic native export at offset 64. */
+    const unsigned char entry0[]={0xff,0x25,0xfa,0x0f,0,0};
+    const unsigned char entry16[]={0xff,0x25,0xf2,0x0f,0,0};
+    const unsigned char native[]={0xb8,42,0,0,0,0xc3};
+    memcpy(w,entry0,sizeof(entry0)); memcpy(w+16,entry16,sizeof(entry16));
+    memcpy(w+64,native,sizeof(native));
+    SmokeBoot source={file,HEADER_BYTES+TABLE_BYTES+IMAGE_SIZE};
+    TlouBootHeader h={0}; Segment seg[2]={0}; Reloc reloc[3]={0};
+    LinkedModule mods[16]={0}; char names[3][128]={0};
+    uint64_t count=0,procparam=0,tls[4]={0},bindings[3]={0},kinds[3]={0};
+    unsigned char *image=NULL;
+    int result=2;
+    if(tlou_boot_header_read(smoke_boot_read,&source,&h)!=TLOU_BOOT_OK) goto done;
+    if(tlou_boot_tables_read(smoke_boot_read,&source,&h,PAGE_SIZE,seg,reloc,names,
+        mods,&count,tls,&procparam,bindings,kinds)) { result=3; goto done; }
+    if(count!=1 || procparam!=4096 || tls[0]!=4160 || tls[1]!=4 ||
+       tls[2]!=16 || tls[3]!=8 || mods[0].init!=64 ||
+       bindings[1]!=64 || kinds[1]!=1 || source.remaining!=IMAGE_SIZE) { result=4; goto done; }
+    image=tlou_uwp_low_map(IMAGE_SIZE,3);
+    if(!image) { result=5; goto done; }
+    if(smoke_boot_read(&source,image,IMAGE_SIZE)!=IMAGE_SIZE || source.remaining) { result=6; goto done; }
+    for(unsigned i=0;i<3;++i) {
+        uintptr_t value=0; int resolved=0;
+        if(tlou_boot_reloc_resolve(&reloc[i],(uintptr_t)image,UINT64_C(0x100000),
+             UINT64_C(0x200000),PAGE_SIZE,seg,2,(const char (*)[128])names,
+             bindings,kinds,1,smoke_memory_resolve,&value,&resolved)) { result=7; goto done; }
+        if(resolved!=(i<2)) { result=8; goto done; }
+        if((i==0 && value!=runtime_memory_resolve(names[0])) ||
+           (i==1 && value!=(uintptr_t)(image+64)) ||
+           (i==2 && value!=UINT64_C(0x100040))) { result=9; goto done; }
+        tlou_boot_reloc_write(image,&reloc[i],value);
+    }
+    /* Mismatched linked binding type must be rejected, even if its
+     * address is inside an otherwise valid segment. */
+    kinds[1]=2;
+    uintptr_t value=0; int resolved=0;
+    if(!tlou_boot_reloc_resolve(&reloc[1],(uintptr_t)image,0,0,PAGE_SIZE,seg,2,
+        (const char (*)[128])names,bindings,kinds,1,smoke_memory_resolve,&value,&resolved)) { result=10; goto done; }
+    DWORD previous;
+    if(!VirtualProtectFromApp(image,PAGE_SIZE,PAGE_EXECUTE_READ,&previous) ||
+       !FlushInstructionCache(GetCurrentProcess(),image,PAGE_SIZE)) { result=11; goto done; }
+    typedef uint64_t (ABI *Entry)(void);
+    if(((Entry)image)()!=UINT64_C(4608)*1024*1024) { result=12; goto done; }
+    if(((Entry)(image+16))()!=42) { result=13; goto done; }
+    result=0;
+done:
+    if(image) VirtualFree(image,0,MEM_RELEASE);
+    free(file);
+    return result;
+}
