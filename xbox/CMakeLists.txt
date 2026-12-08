@@ -36,7 +36,7 @@ add_custom_command(OUTPUT "${runtime_lib}"
   COMMAND "${CMAKE_AR}" /NOLOGO "/OUT:${runtime_lib}" ${runtime_objects}
   DEPENDS ${runtime_objects} VERBATIM)
 add_custom_target(tlou_runtime_smoke_build DEPENDS "${runtime_lib}")
-add_executable(tlou_uwp_probe WIN32 platform/probe.cpp)
+add_executable(tlou_uwp_probe WIN32 platform/probe.cpp platform/pager_host.cpp)
 add_dependencies(tlou_uwp_probe tlou_runtime_smoke_build)
 target_compile_features(tlou_uwp_probe PRIVATE cxx_std_17)
 target_compile_definitions(tlou_uwp_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
