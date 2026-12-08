@@ -91,6 +91,14 @@ jobs:
           set RESULT=%ERRORLEVEL%
           type out\renderer-core-build.log
           exit /b %RESULT%
+      - name: Link original device and VMA (not executed on desktop)
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake --build out/xbox-renderer-core --target tlou_renderer_device_link_test --parallel 2 > out/renderer-device-link.log 2>&1
+          set RESULT=%ERRORLEVEL%
+          type out\renderer-device-link.log
+          exit /b %RESULT%
       - name: Upload compile diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -98,6 +106,7 @@ jobs:
           name: original-renderer-core-build-log
           path: |
             out/renderer-core-build.log
+            out/renderer-device-link.log
             out/xbox-renderer-core/compile_commands.json
           if-no-files-found: warn
       - name: Upload renderer archive
