@@ -253,6 +253,10 @@ struct ProbeDraw {
         LOAD(vkBindImageMemory); LOAD(vkCreateImageView); LOAD(vkCmdPipelineBarrier);
 #undef LOAD
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        // The reference dzn image path strips the depth attachment usage
+        // when selecting the backing DXGI format. Mutable creation can
+        // select R32_TYPELESS on drivers without relaxed format casting.
+        ii.flags=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_D32_SFLOAT;
         ii.extent={width,height,1};ii.mipLevels=1;ii.arrayLayers=1;
         ii.samples=VK_SAMPLE_COUNT_1_BIT;ii.tiling=VK_IMAGE_TILING_OPTIMAL;
@@ -271,6 +275,11 @@ struct ProbeDraw {
             static_cast<unsigned long long>(req.size),static_cast<unsigned long long>(req.alignment),
             req.memoryTypeBits,unsigned(dedicated_req.requiresDedicatedAllocation),
             unsigned(dedicated_req.prefersDedicatedAllocation));log(msg);
+        if(!req.size||req.size==UINT64_MAX||!req.alignment||!req.memoryTypeBits) {
+            log("Dozen mutable D32 image returned invalid memory requirements; no allocation attempted");
+            return 207;
+        }
+        log("Dozen mutable D32 image memory requirements: PASS");
         uint32_t type=UINT32_MAX;int best=-1;
         for(uint32_t i=0;i<memory_properties.memoryTypeCount;++i) {
             if(!(req.memoryTypeBits&(1u<<i)))continue;
@@ -306,7 +315,7 @@ struct ProbeDraw {
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
             0,0,nullptr,0,nullptr,1,&barrier);
-        log("Dozen D32 depth attachment allocated and transitioned: PASS");
+        log("Dozen D32 depth attachment allocated and transitioned: PASS (mutable format, dedicated memory)");
         return 0;
     }
     VkSampler texture_sampler=VK_NULL_HANDLE;
