@@ -242,7 +242,50 @@ struct ProbeDraw {
     bool sampler_test=false;
     bool indexed_test=false;
     bool vertex_fetch=false;
+    bool depth_test=false;
+    VkImage depth_image=VK_NULL_HANDLE;
+    VkDeviceMemory depth_memory=VK_NULL_HANDLE;
+    VkImageView depth_view=VK_NULL_HANDLE;
     static constexpr VkDeviceSize index_offset=1024,vertex_offset=2048,vertex_bytes=96;
+    int prepare_depth(VkCommandBuffer cmd,uint32_t width,uint32_t height,void (*log)(const char*)) {
+#define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name)return 201
+        LOAD(vkCreateImage); LOAD(vkGetImageMemoryRequirements); LOAD(vkAllocateMemory);
+        LOAD(vkBindImageMemory); LOAD(vkCreateImageView); LOAD(vkCmdPipelineBarrier);
+#undef LOAD
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_D32_SFLOAT;
+        ii.extent={width,height,1};ii.mipLevels=1;ii.arrayLayers=1;
+        ii.samples=VK_SAMPLE_COUNT_1_BIT;ii.tiling=VK_IMAGE_TILING_OPTIMAL;
+        ii.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+        if(vkCreateImage(device,&ii,nullptr,&depth_image)!=VK_SUCCESS)return 202;
+        VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,depth_image,&req);
+        uint32_t type=UINT32_MAX;
+        for(uint32_t i=0;i<memory_properties.memoryTypeCount;++i) {
+            if(!(req.memoryTypeBits&(1u<<i)))continue;
+            if(type==UINT32_MAX)type=i;
+            if(memory_properties.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT){type=i;break;}
+        }
+        if(type==UINT32_MAX)return 203;
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize=req.size;ai.memoryTypeIndex=type;
+        if(vkAllocateMemory(device,&ai,nullptr,&depth_memory)!=VK_SUCCESS||
+           vkBindImageMemory(device,depth_image,depth_memory,0)!=VK_SUCCESS)return 204;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image=depth_image;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=VK_FORMAT_D32_SFLOAT;
+        vi.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
+        if(vkCreateImageView(device,&vi,nullptr,&depth_view)!=VK_SUCCESS)return 205;
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.dstAccessMask=VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;barrier.newLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.image=depth_image;barrier.subresourceRange=vi.subresourceRange;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            0,0,nullptr,0,nullptr,1,&barrier);
+        log("Dozen D32 depth attachment allocated and transitioned: PASS");
+        return 0;
+    }
     VkSampler texture_sampler=VK_NULL_HANDLE;
     VkImage textures[2]{};
     VkDeviceMemory texture_memory[2]{};
@@ -275,7 +318,8 @@ struct ProbeDraw {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         static_assert(slice*2==index_offset);
         if(vertex_fetch&&vertex_offset%properties.limits.minStorageBufferOffsetAlignment)return 185;
-        bi.size=vertex_fetch?vertex_offset+vertex_bytes:slice*2+(indexed_test?6*sizeof(uint16_t):0);
+        const VkDeviceSize position_bytes=depth_test?2*vertex_bytes:vertex_bytes;
+        bi.size=vertex_fetch?vertex_offset+position_bytes:slice*2+(indexed_test?6*sizeof(uint16_t):0);
         bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if(sampler_test)bi.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if(indexed_test)bi.usage|=VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
@@ -306,6 +350,11 @@ struct ProbeDraw {
                 {99,99,-1, 3,0.5f,1,99,99}};
             static_assert(sizeof(records)==vertex_bytes);
             std::memcpy(static_cast<unsigned char*>(mapped)+vertex_offset,records,sizeof(records));
+            if(depth_test) {
+                float far_records[3][8];std::memcpy(far_records,records,sizeof(records));
+                for(auto& row:far_records)row[4]=0.75f;
+                std::memcpy(static_cast<unsigned char*>(mapped)+vertex_offset+vertex_bytes,far_records,sizeof(far_records));
+            }
         }
         VkResult flush=VK_SUCCESS;
         if(!(memory_properties.memoryTypes[bt].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
@@ -327,7 +376,7 @@ struct ProbeDraw {
             log("Original vertex index data uploaded: PASS (uint16, firstIndex=3, vertexOffset=-5)");
         }
         if(vertex_fetch) {
-            host.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;host.offset=vertex_offset;host.size=vertex_bytes;
+            host.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;host.offset=vertex_offset;host.size=position_bytes;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,0,0,nullptr,1,&host,0,nullptr);
             log("Original V# vertex records uploaded: PASS");
         }
@@ -413,7 +462,7 @@ struct ProbeDraw {
             }
             vkUpdateDescriptorSets(device,2,writes,0,nullptr);
             if(vertex_fetch) {
-                VkDescriptorBufferInfo positions{staging,vertex_offset,vertex_bytes};
+                VkDescriptorBufferInfo positions{staging,vertex_offset,position_bytes};
                 for(unsigned i=0;i<2;++i) {
                     writes[i].dstBinding=0;writes[i].pBufferInfo=&positions;
                 }
@@ -503,6 +552,9 @@ struct ProbeDraw {
 #ifdef TLOU_FULL_COMPILER_PROBE
         FREE_OBJ(vkDestroyDescriptorPool,flat_pool);
         FREE_OBJ(vkDestroyDescriptorSetLayout,flat_layout);
+        FREE_OBJ(vkDestroyImageView,depth_view);
+        FREE_OBJ(vkDestroyImage,depth_image);
+        FREE_OBJ(vkFreeMemory,depth_memory);
         FREE_OBJ(vkDestroySampler,texture_sampler);
         FREE_OBJ(vkDestroyBuffer,staging);
         FREE_OBJ(vkFreeMemory,staging_memory);
@@ -556,7 +608,7 @@ struct ProbeDraw {
         std::vector<uint32_t> translated_vertex(4096);
         if(sampler_test) {
             size_t count=0;
-            int result=tlou_full_compiler_vertex(translated_vertex.data(),translated_vertex.size(),&count,vertex_fetch?1:0,log);
+            int result=tlou_full_compiler_vertex(translated_vertex.data(),translated_vertex.size(),&count,depth_test?2:vertex_fetch?1:0,log);
             if(result) {char msg[100];snprintf(msg,sizeof(msg),"Original GCN vertex FAILED stage %d",result);log(msg);return 190+result;}
             sm.codeSize=count*sizeof(uint32_t);sm.pCode=translated_vertex.data();
         }
@@ -653,6 +705,15 @@ struct ProbeDraw {
         gp.pVertexInputState=&vi; gp.pInputAssemblyState=&ia; gp.pViewportState=&vp;
         gp.pRasterizationState=&rs; gp.pMultisampleState=&ms; gp.pColorBlendState=&cb; gp.layout=layout;
 #ifdef TLOU_FULL_COMPILER_PROBE
+        VkPipelineDepthStencilStateCreateInfo depth_state{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        if(depth_test) {
+            int result=prepare_depth(cmd,width,height,log);
+            if(result)return result;
+            depth_state.depthTestEnable=VK_TRUE;depth_state.depthWriteEnable=VK_TRUE;
+            depth_state.depthCompareOp=VK_COMPARE_OP_LESS;
+            rendering.depthAttachmentFormat=VK_FORMAT_D32_SFLOAT;
+            gp.pDepthStencilState=&depth_state;
+        }
         VkDynamicState dynamic_scissor=VK_DYNAMIC_STATE_SCISSOR;
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         ds.dynamicStateCount=1;ds.pDynamicStates=&dynamic_scissor;gp.pDynamicState=&ds;
@@ -674,6 +735,17 @@ struct ProbeDraw {
         attachment.clearValue.color.float32[1]=1; attachment.clearValue.color.float32[3]=1;
         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
         ri.renderArea={{0,0},{width,height}}; ri.layerCount=1; ri.colorAttachmentCount=1; ri.pColorAttachments=&attachment;
+#ifdef TLOU_FULL_COMPILER_PROBE
+        VkRenderingAttachmentInfo depth_attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        if(depth_test) {
+            depth_attachment.imageView=depth_view;
+            depth_attachment.imageLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth_attachment.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            depth_attachment.clearValue.depthStencil={1.f,0};
+            ri.pDepthAttachment=&depth_attachment;
+        }
+#endif
         log("Dozen dynamic rendering and vkCmdDraw: START");
 #ifdef TLOU_FULL_COMPILER_PROBE
         VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -696,10 +768,21 @@ struct ProbeDraw {
             VkRect2D quarter{{static_cast<int32_t>(i*width/4),0},{width/4,height}};
             vkCmdSetScissor(cmd,0,1,&quarter);
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[i],0,nullptr);
-            if(indexed_test)vkCmdDrawIndexed(cmd,3,1,3,-5,0);
+            if(depth_test) {
+                // Draw farther geometry with opposite texture, then the near
+                // geometry, then the far geometry again. Correct LESS + write
+                // must replace the first far draw and reject the final one.
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[1-i],0,nullptr);
+                vkCmdDrawIndexed(cmd,3,1,3,-2,0);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[i],0,nullptr);
+                vkCmdDrawIndexed(cmd,3,1,3,-5,0);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,1,&flat_sets[1-i],0,nullptr);
+                vkCmdDrawIndexed(cmd,3,1,3,-2,0);
+            } else if(indexed_test)vkCmdDrawIndexed(cmd,3,1,3,-5,0);
             else vkCmdDraw(cmd,3,1,0,0);
         }
         if(indexed_test)log("Original GCN indexed draw commands recorded: PASS");
+        if(depth_test)log("Original GCN overlapping near/far depth draws recorded: PASS");
 #else
         vkCmdDraw(cmd,3,1,0,0);
 #endif
@@ -714,7 +797,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false,bool vertex_fetch=false) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false,bool sampler_test=false,bool indexed_test=false,bool vertex_fetch=false,bool depth_test=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -758,6 +841,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     draw.sampler_test=sampler_test;
     draw.indexed_test=indexed_test;
     draw.vertex_fetch=vertex_fetch;
+    draw.depth_test=depth_test;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
@@ -888,6 +972,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
         if(use_draw&&sampler_test)log("Original GCN vertex triangle rasterization and fragment output: PASS (921600 pixels)");
+        if(use_draw&&depth_test)log("Original GCN depth occlusion: PASS (D32, LESS, depth write, near wins over far before and after; 921600 pixels)");
         if(use_draw&&vertex_fetch)log("Original GCN V# vertex buffer geometry: PASS (921600 pixels, indexed MUBUF loads, stride 32, offset 8)");
         if(use_draw&&indexed_test)log("Original GCN indexed geometry: PASS (921600 pixels; uint16; firstIndex=3; vertexOffset=-5; degenerate sentinel untouched)");
         if(use_draw) log(sampler_test?"Original GCN bilinear texture output: PASS (230400 orange; 230400 muted red; 460800 green pixels; same PSO; tolerance 1)":texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
@@ -1065,7 +1150,9 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     if(vertex_draw)return vertex_draw;
                     int indexed_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true,true);
                     if(indexed_draw)return indexed_draw;
-                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true,true);
+                    int fetch_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,true,true,true,true);
+                    if(fetch_draw)return fetch_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true,true,true,true,true);
 #else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
 #endif
