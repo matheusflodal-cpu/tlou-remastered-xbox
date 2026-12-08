@@ -217,7 +217,7 @@ static std::vector<uint32_t> assemble_probe_fragment(uint32_t channel) {
 
 #ifdef TLOU_FULL_COMPILER_PROBE
 extern "C" int tlou_full_compiler_fragment(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
-extern "C" int tlou_full_compiler_texture(void (*)(const char*)) noexcept;
+extern "C" int tlou_full_compiler_texture(uint32_t*,size_t,size_t*,void (*)(const char*)) noexcept;
 extern "C" int tlou_full_compiler_srt(uint32_t*,size_t,size_t*,uint32_t*,uint32_t*,uint32_t*,void (*)(const char*)) noexcept;
 #endif
 struct ProbeDraw {
@@ -237,6 +237,120 @@ struct ProbeDraw {
     VkDescriptorSetLayout flat_layout=VK_NULL_HANDLE;
     VkDescriptorPool flat_pool=VK_NULL_HANDLE;
     VkDescriptorSet flat_sets[2]{};
+    bool texture_test=false;
+    VkImage textures[2]{};
+    VkDeviceMemory texture_memory[2]{};
+    VkImageView texture_views[2]{};
+    VkBuffer staging=VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory=VK_NULL_HANDLE;
+    int prepare_texture(VkCommandBuffer cmd,void (*log)(const char*)) {
+#define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name)return 171
+        LOAD(vkCreateImage); LOAD(vkGetImageMemoryRequirements); LOAD(vkBindImageMemory);
+        LOAD(vkCreateImageView); LOAD(vkCreateBuffer); LOAD(vkGetBufferMemoryRequirements);
+        LOAD(vkBindBufferMemory); LOAD(vkAllocateMemory); LOAD(vkMapMemory); LOAD(vkUnmapMemory);
+        LOAD(vkFlushMappedMemoryRanges); LOAD(vkCreateDescriptorSetLayout); LOAD(vkCreateDescriptorPool);
+        LOAD(vkAllocateDescriptorSets); LOAD(vkUpdateDescriptorSets);
+        LOAD(vkCmdPipelineBarrier); LOAD(vkCmdCopyBufferToImage);
+#undef LOAD
+        auto choose=[&](uint32_t bits,VkMemoryPropertyFlags required,VkMemoryPropertyFlags preferred) {
+            uint32_t fallback=UINT32_MAX;
+            for(uint32_t j=0;j<memory_properties.memoryTypeCount;++j) {
+                auto flags=memory_properties.memoryTypes[j].propertyFlags;
+                if(!(bits&(1u<<j))||(flags&required)!=required)continue;
+                if((flags&preferred)==preferred)return j;
+                if(fallback==UINT32_MAX)fallback=j;
+            }
+            return fallback;
+        };
+        // Match the original synthetic 2x2 T# with 64 texels per row.
+        // Two independent images, with distinct (0,0) texels and red
+        // sentinels everywhere else. The original shader fetches (0,0).
+        constexpr VkDeviceSize pitch=64*4, slice=pitch*2;
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size=slice*2;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+        if(vkCreateBuffer(device,&bi,nullptr,&staging)!=VK_SUCCESS)return 172;
+        VkMemoryRequirements br{};vkGetBufferMemoryRequirements(device,staging,&br);
+        auto bt=choose(br.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if(bt==UINT32_MAX)return 173;
+        VkMemoryAllocateInfo ba{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ba.allocationSize=br.size;ba.memoryTypeIndex=bt;
+        if(vkAllocateMemory(device,&ba,nullptr,&staging_memory)!=VK_SUCCESS||
+           vkBindBufferMemory(device,staging,staging_memory,0)!=VK_SUCCESS)return 174;
+        void* mapped=nullptr;
+        if(vkMapMemory(device,staging_memory,0,VK_WHOLE_SIZE,0,&mapped)!=VK_SUCCESS)return 175;
+        auto* pixels=static_cast<uint32_t*>(mapped);
+        for(size_t j=0;j<slice*2/4;++j)pixels[j]=0xff0000ffu;
+        pixels[0]=0xff00ffffu; // yellow RGBA
+        pixels[slice/4]=0xffffff00u; // cyan RGBA
+        VkResult flush=VK_SUCCESS;
+        if(!(memory_properties.memoryTypes[bt].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+            mr.memory=staging_memory;mr.size=VK_WHOLE_SIZE;
+            flush=vkFlushMappedMemoryRanges(device,1,&mr);
+        }
+        vkUnmapMemory(device,staging_memory);
+        if(flush!=VK_SUCCESS)return 176;
+        VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        host.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;host.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        host.buffer=staging;host.size=VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,1,&host,0,nullptr);
+        for(unsigned i=0;i<2;++i) {
+            VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_R8G8B8A8_UNORM;
+            ii.extent={2,2,1};ii.mipLevels=1;ii.arrayLayers=1;
+            ii.samples=VK_SAMPLE_COUNT_1_BIT;ii.tiling=VK_IMAGE_TILING_OPTIMAL;
+            ii.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+            ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+            if(vkCreateImage(device,&ii,nullptr,&textures[i])!=VK_SUCCESS)return 177;
+            VkMemoryRequirements req{};vkGetImageMemoryRequirements(device,textures[i],&req);
+            auto type=choose(req.memoryTypeBits,0,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if(type==UINT32_MAX)return 178;
+            VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
+            if(vkAllocateMemory(device,&ai,nullptr,&texture_memory[i])!=VK_SUCCESS||
+               vkBindImageMemory(device,textures[i],texture_memory[i],0)!=VK_SUCCESS)return 179;
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image=textures[i];vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=ii.format;
+            vi.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+            if(vkCreateImageView(device,&vi,nullptr,&texture_views[i])!=VK_SUCCESS)return 180;
+            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            barrier.image=textures[i];barrier.subresourceRange=vi.subresourceRange;
+            barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+            VkBufferImageCopy copy{};
+            copy.bufferOffset=i*slice;copy.bufferRowLength=64;copy.bufferImageHeight=2;
+            copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={2,2,1};
+            vkCmdCopyBufferToImage(cmd,staging,textures[i],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+            barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        }
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding=0;binding.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        binding.descriptorCount=1;binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount=1;dl.pBindings=&binding;
+        if(vkCreateDescriptorSetLayout(device,&dl,nullptr,&flat_layout)!=VK_SUCCESS)return 181;
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,2};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets=2;dp.poolSizeCount=1;dp.pPoolSizes=&ps;
+        if(vkCreateDescriptorPool(device,&dp,nullptr,&flat_pool)!=VK_SUCCESS)return 182;
+        VkDescriptorSetLayout layouts[2]={flat_layout,flat_layout};
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool=flat_pool;da.descriptorSetCount=2;da.pSetLayouts=layouts;
+        if(vkAllocateDescriptorSets(device,&da,flat_sets)!=VK_SUCCESS)return 183;
+        VkDescriptorImageInfo infos[2]{};VkWriteDescriptorSet writes[2]{};
+        for(unsigned i=0;i<2;++i) {
+            infos[i].imageView=texture_views[i];infos[i].imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=flat_sets[i];
+            writes[i].dstBinding=0;writes[i].descriptorCount=1;writes[i].descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            writes[i].pImageInfo=&infos[i];
+        }
+        vkUpdateDescriptorSets(device,2,writes,0,nullptr);
+        log("Original texture upload and two sampled-image descriptors recorded: PASS");
+        return 0;
+    }
     int prepare_flat(const uint32_t (&flat)[2][17],void (*log)(const char*)) {
 #define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name) return 151
         LOAD(vkCreateBuffer); LOAD(vkGetBufferMemoryRequirements);
@@ -314,7 +428,12 @@ struct ProbeDraw {
 #ifdef TLOU_FULL_COMPILER_PROBE
         FREE_OBJ(vkDestroyDescriptorPool,flat_pool);
         FREE_OBJ(vkDestroyDescriptorSetLayout,flat_layout);
+        FREE_OBJ(vkDestroyBuffer,staging);
+        FREE_OBJ(vkFreeMemory,staging_memory);
         for(unsigned i=0;i<2;++i) {
+            FREE_OBJ(vkDestroyImageView,texture_views[i]);
+            FREE_OBJ(vkDestroyImage,textures[i]);
+            FREE_OBJ(vkFreeMemory,texture_memory[i]);
             FREE_OBJ(vkDestroyBuffer,flat_buffers[i]);
             FREE_OBJ(vkFreeMemory,flat_memory[i]);
         }
@@ -384,10 +503,17 @@ struct ProbeDraw {
         // resource-backed shader instead, using two actual walker snapshots.
         uint32_t flat[2][17]{};
         uint32_t aux[32]{};
+        if(texture_test) {
+            int texture=tlou_full_compiler_texture(translated.data(),translated.size(),&translated_words,log);
+            if(texture) {char msg[100];snprintf(msg,sizeof(msg),"Original texture translation FAILED stage %d",texture);log(msg);return 160+texture;}
+            int result=prepare_texture(cmd,log);
+            if(result)return result;
+        } else {
         int srt_result=tlou_full_compiler_srt(translated.data(),translated.size(),&translated_words,flat[0],flat[1],aux,log);
         if(srt_result) {char msg[100];snprintf(msg,sizeof(msg),"Original SRT diagnostic FAILED stage %d",srt_result);log(msg);return 140+srt_result;}
         int flat_result=prepare_flat(flat,log);
         if(flat_result)return flat_result;
+        }
         sm.codeSize=translated_words*4; sm.pCode=translated.data();
 #endif
         if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
@@ -488,7 +614,7 @@ struct ProbeDraw {
 // then every pixel is checked after fence completion.
 static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queue,uint32_t family,
     PFN_vkGetInstanceProcAddr get,VkInstance instance,PFN_vkGetDeviceProcAddr proc,
-    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr) {
+    void (*log)(const char*),bool& pending,IUnknown* window=nullptr,const wchar_t* cache_path=nullptr,bool offscreen_draw=false,bool texture_test=false) {
     const bool external=window!=nullptr;
     constexpr uint32_t width=1280,height=720;
     constexpr VkDeviceSize bytes=VkDeviceSize(width)*height*4;
@@ -528,11 +654,12 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     draw.cache_path=cache_path;
 #ifdef TLOU_FULL_COMPILER_PROBE
     draw.memory_properties=props;
+    draw.texture_test=texture_test;
 #endif
     auto get_props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get(instance,"vkGetPhysicalDeviceProperties"));
     if(!get_props) return 21;
     get_props(physical,&draw.properties);
-    const bool use_draw=external;
+    const bool use_draw=external||offscreen_draw;
 #else
     const bool use_draw=false;
 #endif
@@ -640,7 +767,9 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
 #else
             const unsigned red=0;
 #endif
-            if(pixels[i]!=red||pixels[i+1]!=(blue?0:255)||pixels[i+2]!=(blue?255:0)||pixels[i+3]!=255) {
+            const unsigned green=texture_test?255:(blue?0:255);
+            const unsigned b=texture_test?(use_draw && ((i/4)%width)>=width/4 && ((i/4)%width)<width/2?255:0):(blue?255:0);
+            if(pixels[i]!=red||pixels[i+1]!=green||pixels[i+2]!=b||pixels[i+3]!=255) {
                 char msg[160]; snprintf(msg,sizeof(msg),"Dozen readback mismatch at pixel %llu: %u,%u,%u,%u",
                     static_cast<unsigned long long>(i/4),pixels[i],pixels[i+1],pixels[i+2],pixels[i+3]);
                 log(msg); return 39;
@@ -648,7 +777,7 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         }
         log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
 #ifdef TLOU_FULL_COMPILER_PROBE
-        if(use_draw) log("Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
+        if(use_draw) log(texture_test?"Original GCN texture output: PASS (230400 yellow; 230400 cyan; 460800 green pixels; same PSO)":"Original GCN resource-backed output: PASS (230400 magenta; 230400 blue; 460800 green pixels; same PSO)");
 #endif
 #ifdef TLOU_DOZEN_SHADERS
         if(use_draw) draw.save(log);
@@ -810,13 +939,17 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_FULL_COMPILER_PROBE
                     int full=full_compiler_dispatch(device,queue,q,device_proc,log,pending,full_compiler_features);
                     if(full) return full;
-                    int texture=tlou_full_compiler_texture(log);
-                    if(texture) {snprintf(msg,sizeof(msg),"Original texture translation FAILED stage %d",texture);log(msg);return 160+texture;}
                     if(!full_compiler_features) {log("Original GCN fragment: UNSUPPORTED required capabilities"); return 121;}
 #endif
 #endif
                     if(!external_supported || !window) { log("CoreWindow interop unavailable: external memory Win32 extension or window missing"); return 40; }
+#ifdef TLOU_FULL_COMPILER_PROBE
+                    int resource_draw=clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,nullptr,cache_path,true,false);
+                    if(resource_draw)return resource_draw;
+                    return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path,false,true);
+#else
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
+#endif
                 }
             }
             return 13;
