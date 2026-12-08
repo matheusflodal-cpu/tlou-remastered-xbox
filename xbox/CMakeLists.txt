@@ -15,6 +15,7 @@ foreach(source IN ITEMS
     "${CMAKE_CURRENT_LIST_DIR}/platform/low_map.c"
     "${CMAKE_CURRENT_LIST_DIR}/platform/memory_smoke_support.c"
     "${TLOU_ROOT}/gow3_pc/src/runtime_memory.c"
+    "${TLOU_ROOT}/gow3_pc/src/red_zone.c"
     "${TLOU_ROOT}/gow3_pc/src/cpu_check.c"
     "${TLOU_ROOT}/.github/ci/abi/guest.c")
   get_filename_component(stem "${source}" NAME_WE)
@@ -33,6 +34,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/runtime.h"
       "${TLOU_ROOT}/gow3_pc/src/boot_header.h"
       "${TLOU_ROOT}/gow3_pc/src/boot_tables.h"
+      "${TLOU_ROOT}/gow3_pc/src/red_zone.h"
       "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_swap.inc"
