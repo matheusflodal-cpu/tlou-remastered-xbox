@@ -41,13 +41,21 @@ set(SOURCES
 list(TRANSFORM SOURCES PREPEND "${GPU}/shadps4/video_core/")
 list(LENGTH SOURCES SOURCE_COUNT)
 message(STATUS "Original renderer compile gate: ${SOURCE_COUNT} translation units")
+# Use the exact original miniz submodule revision, including its generated export header.
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+add_subdirectory("${DEPS}/renderer-miniz" "${CMAKE_BINARY_DIR}/miniz" EXCLUDE_FROM_ALL)
+target_compile_definitions(miniz PRIVATE WINAPI_FAMILY=WINAPI_FAMILY_APP _CRT_SECURE_NO_WARNINGS)
 add_library(tlou_renderer_core STATIC ${SOURCES})
+target_link_libraries(tlou_renderer_core PRIVATE miniz)
 target_include_directories(tlou_renderer_core PRIVATE
     "${GPU}/shim" "${GPU}/shadps4"
     "${GPU}/third_party/gcn/include" "${GPU}/third_party/half/include"
     "${GPU}/third_party/xess"
     "${GPU}/third_party/imgui" "${GPU}/third_party/imgui/backends"
-    "${GPU}/third_party/miniz"
     "${DEPS}/renderer-fmt/include" "${DEPS}/renderer-magic-enum/include"
     "${DEPS}/renderer-boost/include" "${DEPS}/robin-map/include"
     "${DEPS}/renderer-xbyak" "${DEPS}/renderer-zydis/include"
