@@ -9,6 +9,11 @@
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <vk_mem_alloc.h>
+#ifdef TLOU_SCHEDULER_LINK_TEST
+#include <windows.h>
+#include "common/thread.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#endif
 
 #ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
@@ -28,6 +33,41 @@ void FlushImageReaper() {}
 void DescribeGpuMemory(u64,u64) { std::abort(); }
 }
 
+#ifdef TLOU_SCHEDULER_LINK_TEST
+// Hosted-only diagnostic services; no guest memory or rasterizer is loaded.
+extern "C" { std::uint64_t runtime_disabled_optimizations=0; }
+namespace Vulkan {
+void DumpTracedDispatches() {
+    std::fputs("No rasterizer dispatch history in scheduler-only test\n",stderr);
+}
+}
+namespace Common {
+void SetCurrentThreadName(const char* name) {
+    // A diagnostic name is not a scheduling dependency.
+    OutputDebugStringA(name);
+}
+}
+static int test_scheduler(Vulkan::Instance& instance,VkBuffer buffer,VmaAllocation allocation,
+                          const void* mapped,void (*log)(const char*)) {
+    log("Original Vulkan scheduler and timeline semaphore: START");
+    Vulkan::Scheduler scheduler{instance,false};
+    scheduler.EnableHostReadBarrier();
+    for(const uint32_t pattern : {0x12345678u,0xa5c39e17u}) {
+        const u64 tick=scheduler.CurrentTick();
+        scheduler.Record([buffer,pattern](vk::CommandBuffer cmd) {
+            cmd.fillBuffer(vk::Buffer{buffer},0,4096,pattern);
+        });
+        scheduler.Finish();
+        if(!scheduler.IsFree(tick)) return 5;
+        if(vmaInvalidateAllocation(instance.GetAllocator(),allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS)
+            return 6;
+        const auto* words=static_cast<const uint32_t*>(mapped);
+        for(size_t i=0;i<1024;++i) if(words[i]!=pattern) return 7;
+    }
+    log("Original scheduler GPU fill and timeline readback: PASS (2 submissions, 1024 dwords each)");
+    return 0;
+}
+#endif
 static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
@@ -55,8 +95,11 @@ static int test_device(void (*log)(const char*)) {
         if(vmaFlushAllocation(allocator,allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS)
             result=4;
     }
-    vmaDestroyBuffer(allocator,buffer,allocation);
     if(!result) log("Original VMA host-visible buffer allocation and flush: PASS");
+#ifdef TLOU_SCHEDULER_LINK_TEST
+    if(!result) result=test_scheduler(instance,buffer,allocation,mapped.pMappedData,log);
+#endif
+    vmaDestroyBuffer(allocator,buffer,allocation);
     return result;
 }
 
