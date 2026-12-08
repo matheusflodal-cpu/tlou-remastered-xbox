@@ -7,6 +7,7 @@
 #include <string>
 #include <array>
 #include "common/assert.h"
+#include "common/ntapi.h"
 #include "gow3_toggles.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -30,6 +31,7 @@ void* runtime_map_guest_memory(std::uint64_t) { std::abort(); }
 }
 int main() {
     try {
+        Common::NtApi::Initialize();
         std::puts("Original TranslateProgram -> EmitSPIRV: START");
         std::fflush(stdout);
         // Hand-written, resource-free synthetic GCN compute program.
