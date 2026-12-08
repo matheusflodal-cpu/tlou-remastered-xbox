@@ -100,6 +100,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
   file(GLOB_RECURSE renderer_headers CONFIGURE_DEPENDS
     "${renderer_root}/shadps4/shader_recompiler/*.h"
     "${renderer_root}/shadps4/common/*.h"
+    "${renderer_root}/shadps4/video_core/amdgpu/*.h"
     "${renderer_root}/shim/common/*.h")
   foreach(source IN ITEMS
       "${renderer_root}/shadps4/shader_recompiler/frontend/decode.cpp"
@@ -117,6 +118,7 @@ if(TLOU_RENDERER_FMT OR TLOU_RENDERER_MAGIC_ENUM)
       "${renderer_root}/shadps4/shader_recompiler/ir/post_order.cpp"
       "${renderer_root}/shadps4/shader_recompiler/ir/dominance.cpp"
       "${renderer_root}/shadps4/shader_recompiler/ir/passes/constant_propagation_pass.cpp"
+      "${renderer_root}/shadps4/video_core/amdgpu/pixel_format.cpp"
       "${CMAKE_CURRENT_LIST_DIR}/platform/original_gcn_probe.cpp")
     get_filename_component(stem "${source}" NAME_WE)
     set(obj "${renderer_dir}/${stem}.obj")
