@@ -13,7 +13,12 @@
 #include <fcntl.h>
 #include <io.h>
 #include <direct.h>
+#ifdef TLOU_UWP
+/* The memory-only UWP milestone needs ssize_t, not MinGW's unistd.h. */
+typedef intptr_t ssize_t;
+#else
 #include <unistd.h>
+#endif
 #include <sys/types.h>
 #include <sys/stat.h>
 
