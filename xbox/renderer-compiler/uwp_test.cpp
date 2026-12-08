@@ -357,7 +357,7 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
         AmdGpu::Buffer descriptor{};
         if(fetch) {
             descriptor.base_address=0x1000000;
-            descriptor.stride=32;descriptor.num_records=3;
+            descriptor.stride=32;descriptor.num_records=fetch==2?6:3;
             descriptor.data_format=u32(AmdGpu::DataFormat::Format32_32_32_32);
             descriptor.num_format=u32(AmdGpu::NumberFormat::Float);
             static_assert(sizeof(descriptor)==4*sizeof(u32));
@@ -395,7 +395,7 @@ extern "C" int tlou_full_compiler_vertex(uint32_t* code,size_t capacity,size_t* 
             if(res.buffer_type!=Shader::BufferType::Guest||res.is_written||res.is_formatted||
                res.used_types!=Shader::IR::Type::U32||!(sharp==descriptor)||
                res.access_extent!=24)return 10;
-            log("Original vertex V# resource and stride/offset: PASS (3 records, stride 32, offset 8, 16 bytes)");
+            log(fetch==2?"Original vertex V# resource and stride/offset: PASS (6 records, stride 32, offset 8, 16 bytes)":"Original vertex V# resource and stride/offset: PASS (3 records, stride 32, offset 8, 16 bytes)");
         }
         log("Original vertex clip-plane storage binding: PASS (disabled planes)");
         for(u32 c=0;c<4;++c)
