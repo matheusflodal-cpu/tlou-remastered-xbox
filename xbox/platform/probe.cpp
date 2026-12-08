@@ -344,7 +344,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v32 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v33 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
