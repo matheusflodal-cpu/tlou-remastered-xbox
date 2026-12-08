@@ -207,8 +207,9 @@ extern "C" int tlou_full_compiler_srt(uint32_t* code,size_t capacity,size_t* cou
     catch(...) {return 8;}
 }
 
-extern "C" int tlou_full_compiler_texture(void (*log)(const char*)) noexcept {
-    if(!log) return 1;
+extern "C" int tlou_full_compiler_texture(uint32_t* code,size_t capacity,size_t* count,void (*log)(const char*)) noexcept {
+    if(!log||!code||!count) return 1;
+    *count=0;
     try {
         // Synthetic GCN IMAGE_LOAD v[4:7], v[0:3], s[0:7], dmask=15.
         // Four zero coordinate registers select texel (0,0), mip 0.
@@ -294,6 +295,9 @@ extern "C" int tlou_full_compiler_texture(void (*log)(const char*)) noexcept {
             i+=length;
         }
         if(fetches!=1)return 7;
+        if(bindings.buffer||bindings.user_data||bindings.unified!=1||binary.size()>capacity)return 10;
+        std::memcpy(code,binary.data(),binary.size()*sizeof(u32));
+        *count=binary.size();
         char msg[180];std::snprintf(msg,sizeof(msg),
             "Original texture SPIR-V OpImageFetch: PASS (%zu words; images=1 buffers=%u user_data=%u)",
             binary.size(),unsigned(bindings.buffer),unsigned(bindings.user_data));log(msg);
