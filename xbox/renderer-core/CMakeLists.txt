@@ -73,3 +73,16 @@ target_compile_options(tlou_renderer_core PRIVATE
     /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
     /FIoptional /FIbit /FIcstring
     "/FI${ROOT}/xbox/renderer-compiler/compat.h")
+
+# Real executable link gate for the UWP device/VMA path. This is intentionally
+# not executed on the hosted desktop runner: it requires a packaged ICD.
+add_executable(tlou_renderer_device_link_test device_link_test.cpp)
+get_target_property(renderer_includes tlou_renderer_core INCLUDE_DIRECTORIES)
+get_target_property(renderer_definitions tlou_renderer_core COMPILE_DEFINITIONS)
+get_target_property(renderer_options tlou_renderer_core COMPILE_OPTIONS)
+target_include_directories(tlou_renderer_device_link_test PRIVATE ${renderer_includes})
+target_compile_definitions(tlou_renderer_device_link_test PRIVATE ${renderer_definitions})
+target_compile_options(tlou_renderer_device_link_test PRIVATE ${renderer_options} /Gy)
+target_compile_options(tlou_renderer_core PRIVATE /Gy)
+target_link_options(tlou_renderer_device_link_test PRIVATE /OPT:REF /OPT:ICF)
+target_link_libraries(tlou_renderer_device_link_test PRIVATE tlou_renderer_core WindowsApp)
