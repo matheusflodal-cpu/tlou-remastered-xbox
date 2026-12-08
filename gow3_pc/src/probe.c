@@ -10,6 +10,7 @@
 #include "runtime.h"
 #include "cpu_check.h"
 #include "boot_tables.h"
+#include "guest_tls.h"
 #include "red_zone.h"
 #include "orb_hook.h"
 #include "menu_exit_hook.h"
@@ -604,17 +605,8 @@ static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exce
 /* Guest code reads its TCB with `mov rax, gs:[0]` (link_*.py rewrote fs:[0]); on Windows
  * the displacement becomes the TEB TLS slot that holds the guest TCB (runtime_thread.c). */
 uint32_t runtime_thread_tcb_offset(void);
-static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
-    static const unsigned char load[]={0x65,0x48,0x8b,0x04,0x25,0,0,0,0};
-    uint32_t displacement=runtime_thread_tcb_offset();
-    uint64_t patched=0;
-    for (uint64_t s=0;s<count;++s) {
-        if (!(segments[s].flags&1) || segments[s].size<sizeof(load)) continue;
-        unsigned char *at=image+segments[s].address, *end=at+segments[s].size-sizeof(load);
-        for (; at<=end; ++at)
-            if (at[0]==0x65 && !memcmp(at,load,sizeof(load))) { memcpy(at+5,&displacement,4); ++patched; at+=sizeof(load)-1; }
-    }
-    return patched;
+static uint64_t patch_tcb_loads(const Segment *segments,uint64_t count) {
+    return tlou_patch_tcb_loads(image,segments,count,runtime_thread_tcb_offset());
 }
 #endif
 #ifndef _WIN32
