@@ -12,7 +12,31 @@
 #define GOW3_RWLOCK_RP_H
 #include <errno.h>
 #include <stdlib.h>
+#ifdef TLOU_UWP
+/* Keep the original reader-preference algorithm. Only its wait mutex and
+ * condition variable use native app-family primitives on UWP. */
+#include <windows.h>
+typedef SRWLOCK RpWaitMutex;
+typedef CONDITION_VARIABLE RpWaitCondition;
+#define RP_MUTEX_INIT SRWLOCK_INIT
+#define RP_CONDITION_INIT CONDITION_VARIABLE_INIT
+static inline void rp_wait_lock(RpWaitMutex *m) { AcquireSRWLockExclusive(m); }
+static inline void rp_wait_unlock(RpWaitMutex *m) { ReleaseSRWLockExclusive(m); }
+static inline void rp_wait_sleep(RpWaitCondition *c, RpWaitMutex *m) {
+    if (!SleepConditionVariableSRW(c, m, INFINITE, 0)) abort();
+}
+static inline void rp_wait_wake(RpWaitCondition *c) { WakeAllConditionVariable(c); }
+#else
 #include <pthread.h>
+typedef pthread_mutex_t RpWaitMutex;
+typedef pthread_cond_t RpWaitCondition;
+#define RP_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#define RP_CONDITION_INIT PTHREAD_COND_INITIALIZER
+static inline void rp_wait_lock(RpWaitMutex *m) { pthread_mutex_lock(m); }
+static inline void rp_wait_unlock(RpWaitMutex *m) { pthread_mutex_unlock(m); }
+static inline void rp_wait_sleep(RpWaitCondition *c, RpWaitMutex *m) { pthread_cond_wait(c,m); }
+static inline void rp_wait_wake(RpWaitCondition *c) { pthread_cond_broadcast(c); }
+#endif
 
 /* gow3 15 Nov 2026: the lock state is one atomic word, so a reader or writer that does not wait
  * takes no mutex (before, every region lookup of the GPU and copy threads went through one
@@ -25,11 +49,11 @@
 typedef struct {
     unsigned state; /* RP_WRITER while a writer holds it, otherwise the number of readers */
     unsigned waiters;
-    pthread_mutex_t mutex;
-    pthread_cond_t changed;
+    RpWaitMutex mutex;
+    RpWaitCondition changed;
 } RpLock;
 #define RP_WRITER 0x80000000u
-#define RP_LOCK_INITIALIZER {0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
+#define RP_LOCK_INITIALIZER {0, 0, RP_MUTEX_INIT, RP_CONDITION_INIT}
 
 /* GOW3_FAST_REGION_LOCK=0 (launcher debug menu): every lock and unlock also takes the mutex, the
  * cost of the lock before 15 Nov 2026 (A/B). */
@@ -56,33 +80,33 @@ static inline int rp_try_write_lock_fast(RpLock *l) {
 }
 static inline int rp_try_read_lock(RpLock *l) {
     if (!rp_slow()) return rp_try_read_lock_fast(l);
-    pthread_mutex_lock(&l->mutex);
+    rp_wait_lock(&l->mutex);
     const int r = rp_try_read_lock_fast(l);
-    pthread_mutex_unlock(&l->mutex);
+    rp_wait_unlock(&l->mutex);
     return r;
 }
 static inline int rp_try_write_lock(RpLock *l) {
     if (!rp_slow()) return rp_try_write_lock_fast(l);
-    pthread_mutex_lock(&l->mutex);
+    rp_wait_lock(&l->mutex);
     const int r = rp_try_write_lock_fast(l);
-    pthread_mutex_unlock(&l->mutex);
+    rp_wait_unlock(&l->mutex);
     return r;
 }
 static inline void rp_wake(RpLock *l) {
     if (rp_slow() || __atomic_load_n(&l->waiters, __ATOMIC_SEQ_CST)) {
-        pthread_mutex_lock(&l->mutex);
-        pthread_cond_broadcast(&l->changed);
-        pthread_mutex_unlock(&l->mutex);
+        rp_wait_lock(&l->mutex);
+        rp_wait_wake(&l->changed);
+        rp_wait_unlock(&l->mutex);
     }
 }
 static inline void rp_read_lock(RpLock *l) {
     while (rp_try_read_lock(l)) {
-        pthread_mutex_lock(&l->mutex);
+        rp_wait_lock(&l->mutex);
         __atomic_add_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         while (__atomic_load_n(&l->state, __ATOMIC_SEQ_CST) & RP_WRITER)
-            pthread_cond_wait(&l->changed, &l->mutex);
+            rp_wait_sleep(&l->changed, &l->mutex);
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
-        pthread_mutex_unlock(&l->mutex);
+        rp_wait_unlock(&l->mutex);
     }
 }
 static inline void rp_read_unlock(RpLock *l) {
@@ -90,12 +114,12 @@ static inline void rp_read_unlock(RpLock *l) {
 }
 static inline void rp_write_lock(RpLock *l) {
     while (rp_try_write_lock(l)) {
-        pthread_mutex_lock(&l->mutex);
+        rp_wait_lock(&l->mutex);
         __atomic_add_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         while (__atomic_load_n(&l->state, __ATOMIC_SEQ_CST))
-            pthread_cond_wait(&l->changed, &l->mutex);
+            rp_wait_sleep(&l->changed, &l->mutex);
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
-        pthread_mutex_unlock(&l->mutex);
+        rp_wait_unlock(&l->mutex);
     }
 }
 static inline void rp_write_unlock(RpLock *l) {
