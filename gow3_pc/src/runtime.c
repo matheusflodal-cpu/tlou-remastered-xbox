@@ -1,6 +1,7 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
 #define _CRT_RAND_S
 #include "runtime.h"
+#include "guest_tls.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,8 +22,8 @@ static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
 /* Dynamic TLS of linked modules: module IDs 2..7 (1 is the eboot's static TLS). */
-#define TLS_MODULES 8
-static struct { const void *data; uint64_t filesz, memsz; } tls_modules[TLS_MODULES];
+#define TLS_MODULES TLOU_TLS_MODULES
+static TlouTlsModule tls_modules[TLS_MODULES];
 static _Thread_local unsigned char *tls_blocks[TLS_MODULES];
 static void *process_param;
 void runtime_set_procparam(void *param) { process_param=param; }
@@ -33,22 +34,16 @@ static ABI void guest_set_heap_api(void **api) {
     puts("Runtime: application heap API registered");
 }
 void **runtime_application_heap_api(void) { return application_heap_api; }
-void runtime_set_module_tls(uint64_t module, const void *data, uint64_t filesz, uint64_t memsz) {
-    if (module<2 || module>=TLS_MODULES) { fputs("STOP: unsupported TLS module id\n",stderr); exit(21); }
-    tls_modules[module].data=data; tls_modules[module].filesz=filesz; tls_modules[module].memsz=memsz;
+void runtime_set_module_tls(uint64_t module,const void *data,uint64_t filesz,uint64_t memsz) {
+    if(!tlou_tls_module_set(tls_modules,module,data,filesz,memsz)) {
+        fputs("STOP: unsupported TLS module metadata\n",stderr); exit(21);
+    }
 }
-void runtime_set_libc_tls(const void *data, uint64_t filesz, uint64_t memsz) { runtime_set_module_tls(2,data,filesz,memsz); }
+void runtime_set_libc_tls(const void *data,uint64_t filesz,uint64_t memsz) { runtime_set_module_tls(2,data,filesz,memsz); }
 static ABI void *guest_tls_get_addr(const uint64_t *index) {
-    if (!index || index[0]<2 || index[0]>=TLS_MODULES || !tls_modules[index[0]].data || index[1]>=tls_modules[index[0]].memsz) {
-        fputs("STOP: unsupported TLS module/offset\n",stderr); exit(21);
-    }
-    unsigned char **block=&tls_blocks[index[0]];
-    if (!*block) {
-        *block=calloc(1,tls_modules[index[0]].memsz);
-        if (!*block) { fputs("Cannot allocate module TLS\n",stderr); exit(1); }
-        memcpy(*block,tls_modules[index[0]].data,tls_modules[index[0]].filesz);
-    }
-    return *block+index[1];
+    void *address=tlou_tls_module_address(tls_modules,tls_blocks,index);
+    if(!address) { fputs("STOP: unsupported TLS module/offset or allocation failure\n",stderr); exit(21); }
+    return address;
 }
 
 void runtime_start(uint64_t flags) {
