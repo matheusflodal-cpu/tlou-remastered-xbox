@@ -38,6 +38,36 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
         return;
     }
 
+#ifdef TLOU_UWP
+    // Do not submit invalid descriptors to an ICD without nullDescriptor.
+    // A typed dummy resource fallback belongs in the original resource
+    // binding path; this gate deliberately reports unsupported inputs
+    // instead of pretending that an arbitrary 2D image fits every shader.
+    for (const auto& write : set_writes) {
+        for (u32 i = 0; i < write.descriptorCount; ++i) {
+            if (write.pBufferInfo) {
+                ASSERT_MSG(write.pBufferInfo[i].buffer || instance.SupportsNullDescriptors(),
+                           "UWP null buffer descriptor at binding {} requires a fallback", write.dstBinding);
+            }
+            if (write.pImageInfo) {
+                const auto& info = write.pImageInfo[i];
+                if (write.descriptorType == vk::DescriptorType::eSampler ||
+                    write.descriptorType == vk::DescriptorType::eCombinedImageSampler) {
+                    ASSERT_MSG(info.sampler, "UWP missing sampler at binding {}", write.dstBinding);
+                }
+                if (write.descriptorType != vk::DescriptorType::eSampler) {
+                    ASSERT_MSG(info.imageView || instance.SupportsNullDescriptors(),
+                               "UWP null image descriptor at binding {} requires a fallback", write.dstBinding);
+                }
+            }
+            if (write.pTexelBufferView) {
+                ASSERT_MSG(write.pTexelBufferView[i] || instance.SupportsNullDescriptors(),
+                           "UWP null texel buffer at binding {} requires a fallback", write.dstBinding);
+            }
+        }
+    }
+#endif
+
     if (uses_push_descriptors) {
         if (!scheduler.IsRecordingDeferred()) {
             scheduler.Record([&](vk::CommandBuffer cmdbuf) {
