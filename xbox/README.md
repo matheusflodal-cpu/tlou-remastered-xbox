@@ -7,7 +7,7 @@ No game files are included. The desktop runtime remains unchanged.
 
 The CoreApplication host queries the app memory budget, attempts D3D12 device creation and writes and flushes probe.log checkpoints in LocalState starting before CoreApplication activation. No guest loader or Vulkan driver yet. The unpackaged x64 executable compiled and linked on Windows CI run 47933090612 (SDK 10.0.26100.0). This is not a playable build.
 
-On Windows with Visual Studio 2022 C++ UWP tooling and a Windows 10 SDK:
+On Windows from a VS 2022 x64 developer prompt with C++ UWP tooling, clang-cl and a Windows SDK:
 ```powershell
 cmake -S xbox -B out/xbox-probe -G "Visual Studio 17 2022" -A x64 "-DCMAKE_SYSTEM_NAME=WindowsStore" "-DCMAKE_SYSTEM_VERSION=10.0"
 cmake --build out/xbox-probe --config Release
@@ -21,11 +21,11 @@ Packaging uses MakeAppx and a fresh self-signed test certificate; the public cer
 User-tested on Xbox Series S in Dev Mode, App type Game:
 - Build #9: activation, worker, memory query and D3D12 device creation passed; app memory limit 5120 MiB.
 - Build #10 (1.0.1.0): same results plus VirtualAllocFromApp, RW-to-RX VirtualProtectFromApp and a synthetic x64 function returning 42. Final checkpoint: Diagnostics: PASS.
-- The synthetic test does not establish full guest loader, System V ABI on Xbox, fixed-address mappings, graphics presentation or game compatibility. Desktop clang-cl ABI CI passed separately.
+- Build #12: original CPU feature check plus synthetic integer, floating-point and callback System V ABI passed on the console.\n- Build #13: fixed guest placeholders at 64 GiB, 16 KiB splits, live aliases, 4 KiB protection and remap preservation passed on the console.\n- These are bounded diagnostic results, not full guest loader, graphics presentation or game compatibility.
 
 ## Next milestones
 
-1. Adapt the original guest loader and minimal runtime for UWP using clang-cl; validate actual System V calling conventions and address-space mapping on console.
+1. Integrate the actual guest image/stack low-address allocator (UWP implementation in platform/low_map.c, selected by TLOU_UWP in runtime_memory.c); then the direct/flexible memory backend and guest loader. The allocator is not yet console-tested.
 2. Measure committed memory and distinguish virtual reservations from physical budget; preserve TLOU-specific behavior.
 3. Compare gow3_pc/src runtime interfaces against Cosmo/gow3_xbox; preserve TLOU-specific red-zone, memory, input and rendering fixes.
 4. Integrate Cosmo's UWP Dozen and test required Vulkan features before connecting the renderer.
