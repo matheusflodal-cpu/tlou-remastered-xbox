@@ -104,6 +104,27 @@ static int section_valid(RedZoneTable *t) {
     return g == end;
 }
 
+/* Same parser/section validation for a package-local in-memory table.
+ * No temporary file or desktop-only filesystem API is needed. */
+RedZoneTable *red_zone_load_bytes(const unsigned char *data,size_t size) {
+    if(!data || size<HEADER_BYTES || memcmp(data,"G3RZTAB1",8)) return NULL;
+    uint64_t section_size=read_u64(data+48);
+    if(section_size>RZ_MAX_SECTION || section_size!=size-HEADER_BYTES) return NULL;
+    RedZoneTable *t=calloc(1,sizeof *t);
+    if(!t) return NULL;
+    t->image_size=read_u64(data+8);
+    memcpy(t->sha256,data+16,32);
+    t->rz_size=section_size;
+    t->rz=malloc((size_t)section_size);
+    if(!t->rz) { free(t); return NULL; }
+    memcpy(t->rz,data+HEADER_BYTES,(size_t)section_size);
+    if(!section_valid(t)) { red_zone_free(t); return NULL; }
+    return t;
+}
+void red_zone_free(RedZoneTable *t) {
+    if(!t) return;
+    free(t->rz_applied); free(t->rz); free(t);
+}
 RedZoneTable *red_zone_load(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
