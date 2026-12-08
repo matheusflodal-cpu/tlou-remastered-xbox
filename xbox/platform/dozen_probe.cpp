@@ -14,6 +14,9 @@
 #include <vector>
 #include <string>
 #include <cstdio>
+#ifdef TLOU_DOZEN_SHADERS
+#include "probe_shaders.h"
+#endif
 
 
 
@@ -113,6 +116,99 @@ static int present_shared(VkPhysicalDevice physical,VkDevice device,VkDeviceMemo
     return 0;
 }
 
+
+#ifdef TLOU_DOZEN_SHADERS
+// Keep Vulkan pipeline/image-view objects live through GPU completion.
+struct ProbeDraw {
+    VkDevice device;
+    PFN_vkGetDeviceProcAddr proc;
+    VkShaderModule vert=VK_NULL_HANDLE,frag=VK_NULL_HANDLE;
+    VkPipelineLayout layout=VK_NULL_HANDLE;
+    VkPipeline pipeline=VK_NULL_HANDLE;
+    VkPipelineCache cache=VK_NULL_HANDLE;
+    VkImageView view=VK_NULL_HANDLE;
+    void destroy() {
+#define FREE_OBJ(fn,obj) if(obj) reinterpret_cast<PFN_##fn>(proc(device,#fn))(device,obj,nullptr)
+        FREE_OBJ(vkDestroyPipeline,pipeline);
+        FREE_OBJ(vkDestroyPipelineCache,cache);
+        FREE_OBJ(vkDestroyPipelineLayout,layout);
+        FREE_OBJ(vkDestroyShaderModule,frag);
+        FREE_OBJ(vkDestroyShaderModule,vert);
+        FREE_OBJ(vkDestroyImageView,view);
+#undef FREE_OBJ
+    }
+    int record(VkCommandBuffer cmd,VkImage image,uint32_t width,uint32_t height,void (*log)(const char*)) {
+#define LOAD(name) auto name=reinterpret_cast<PFN_##name>(proc(device,#name)); if(!name) return 70
+        LOAD(vkCreateShaderModule); LOAD(vkDestroyShaderModule);
+        LOAD(vkCreatePipelineLayout); LOAD(vkDestroyPipelineLayout);
+        LOAD(vkCreateGraphicsPipelines); LOAD(vkDestroyPipeline);
+        LOAD(vkCreatePipelineCache); LOAD(vkDestroyPipelineCache);
+        LOAD(vkCreateImageView); LOAD(vkDestroyImageView);
+        LOAD(vkCmdBindPipeline); LOAD(vkCmdDraw);
+        LOAD(vkCmdBeginRenderingKHR); LOAD(vkCmdEndRenderingKHR);
+#undef LOAD
+        log("Dozen SPIR-V shader modules: START");
+        VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        sm.codeSize=sizeof(probe_vert_spv); sm.pCode=probe_vert_spv;
+        if(vkCreateShaderModule(device,&sm,nullptr,&vert)!=VK_SUCCESS) return 71;
+        sm.codeSize=sizeof(probe_frag_spv); sm.pCode=probe_frag_spv;
+        if(vkCreateShaderModule(device,&sm,nullptr,&frag)!=VK_SUCCESS) return 72;
+        log("Dozen SPIR-V shader modules: PASS");
+        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        if(vkCreatePipelineLayout(device,&li,nullptr,&layout)!=VK_SUCCESS) return 73;
+        VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        if(vkCreatePipelineCache(device,&pci,nullptr,&cache)!=VK_SUCCESS) return 74;
+        VkPipelineShaderStageCreateInfo stages[2]{};
+        stages[0].sType=stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT; stages[0].module=vert; stages[0].pName="main";
+        stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=frag; stages[1].pName="main";
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkViewport viewport{0,0,float(width),float(height),0,1};
+        VkRect2D scissor{{0,0},{width/2,height}};
+        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        vp.viewportCount=1; vp.pViewports=&viewport; vp.scissorCount=1; vp.pScissors=&scissor;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rs.polygonMode=VK_POLYGON_MODE_FILL; rs.cullMode=VK_CULL_MODE_NONE;
+        rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth=1;
+        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount=1; cb.pAttachments=&blend;
+        VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
+        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        rendering.colorAttachmentCount=1; rendering.pColorAttachmentFormats=&format;
+        VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        gp.pNext=&rendering; gp.stageCount=2; gp.pStages=stages;
+        gp.pVertexInputState=&vi; gp.pInputAssemblyState=&ia; gp.pViewportState=&vp;
+        gp.pRasterizationState=&rs; gp.pMultisampleState=&ms; gp.pColorBlendState=&cb; gp.layout=layout;
+        log("Dozen graphics PSO compilation: START");
+        auto status=vkCreateGraphicsPipelines(device,cache,1,&gp,nullptr,&pipeline);
+        if(status!=VK_SUCCESS) { char msg[96]; snprintf(msg,sizeof(msg),"Graphics PSO VkResult %d",int(status)); log(msg); return 75; }
+        log("Dozen graphics PSO compilation: PASS");
+        VkImageViewCreateInfo iv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        iv.image=image; iv.viewType=VK_IMAGE_VIEW_TYPE_2D; iv.format=format;
+        iv.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        if(vkCreateImageView(device,&iv,nullptr,&view)!=VK_SUCCESS) return 76;
+        VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        attachment.imageView=view; attachment.imageLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR; attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.clearValue.color.float32[1]=1; attachment.clearValue.color.float32[3]=1;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea={{0,0},{width,height}}; ri.layerCount=1; ri.colorAttachmentCount=1; ri.pColorAttachments=&attachment;
+        log("Dozen dynamic rendering and vkCmdDraw: START");
+        vkCmdBeginRenderingKHR(cmd,&ri);
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+        vkCmdDraw(cmd,3,1,0,0);
+        vkCmdEndRenderingKHR(cmd);
+        return 0;
+    }
+};
+#endif
+
 // Validate real GPU execution without a surface or shader compiler. A 720p
 // optimal-tiled RGBA image is cleared, copied to a host-visible buffer,
 // then every pixel is checked after fence completion.
@@ -153,6 +249,12 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
     VkCommandPool pool=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
     void *mapped=nullptr;
+#ifdef TLOU_DOZEN_SHADERS
+    ProbeDraw draw{device,proc};
+    const bool use_draw=external;
+#else
+    const bool use_draw=false;
+#endif
     int result=[&]() -> int {
         log("Dozen 720p image allocation: START");
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -195,15 +297,31 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         if(vkBeginCommandBuffer(cmd,&begin)!=VK_SUCCESS) return 32;
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED; barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        barrier.image=image; barrier.subresourceRange=range; barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
-        VkClearColorValue color{}; color.float32[1]=1.f; color.float32[3]=1.f;
-        vkCmdClearColorImage(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&range);
-        barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        barrier.image=image; barrier.subresourceRange=range;
+#ifdef TLOU_DOZEN_SHADERS
+        if(use_draw) {
+            barrier.newLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+            int draw_result=draw.record(cmd,image,width,height,log);
+            if(draw_result) return draw_result;
+            barrier.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            barrier.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        } else
+#endif
+        {
+            barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+            VkClearColorValue color{}; color.float32[1]=1.f; color.float32[3]=1.f;
+            vkCmdClearColorImage(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&range);
+            barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+        }
         VkBufferImageCopy copy{}; copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; copy.imageExtent={width,height,1};
         vkCmdCopyImageToBuffer(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buffer,1,&copy);
         VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -235,13 +353,14 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         }
         auto pixels=static_cast<const unsigned char*>(mapped);
         for(VkDeviceSize i=0;i<bytes;i+=4) {
-            if(pixels[i]!=0||pixels[i+1]!=255||pixels[i+2]!=0||pixels[i+3]!=255) {
+            const bool blue=use_draw && ((i/4)%width)<width/2;
+            if(pixels[i]!=0||pixels[i+1]!=(blue?0:255)||pixels[i+2]!=(blue?255:0)||pixels[i+3]!=255) {
                 char msg[160]; snprintf(msg,sizeof(msg),"Dozen readback mismatch at pixel %llu: %u,%u,%u,%u",
                     static_cast<unsigned long long>(i/4),pixels[i],pixels[i+1],pixels[i+2],pixels[i+3]);
                 log(msg); return 39;
             }
         }
-        log("Dozen 1280x720 image clear and 921600-pixel readback: PASS");
+        log(use_draw ? "Dozen shader draw and 921600-pixel readback: PASS" : "Dozen 1280x720 image clear and 921600-pixel readback: PASS");
         if(external) {
             vkUnmapMemory(device,buffer_mem); mapped=nullptr;
             log("Dozen shared image presentation: START");
@@ -255,6 +374,9 @@ static int clear_readback(VkPhysicalDevice physical,VkDevice device,VkQueue queu
         if(mapped) vkUnmapMemory(device,buffer_mem);
         if(fence) vkDestroyFence(device,fence,nullptr);
         if(pool) vkDestroyCommandPool(device,pool,nullptr);
+#ifdef TLOU_DOZEN_SHADERS
+        draw.destroy();
+#endif
         if(buffer) vkDestroyBuffer(device,buffer,nullptr);
         if(image) vkDestroyImage(device,image,nullptr);
         if(buffer_mem) vkFreeMemory(device,buffer_mem,nullptr);
@@ -337,18 +459,28 @@ extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexc
                     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
                     di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
                     auto enumerate_extensions=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get(instance,"vkEnumerateDeviceExtensionProperties"));
-                    bool external_supported=false;
+                    bool external_supported=false,dynamic_supported=false;
                     if(enumerate_extensions) {
                         uint32_t ext_count=0;
                         if(enumerate_extensions(physical[i],nullptr,&ext_count,nullptr)==VK_SUCCESS && ext_count<=4096) {
                             std::vector<VkExtensionProperties> extensions(ext_count);
                             if(enumerate_extensions(physical[i],nullptr,&ext_count,extensions.data())==VK_SUCCESS)
-                                for(uint32_t e=0;e<ext_count;++e)
+                                for(uint32_t e=0;e<ext_count;++e) {
                                     if(std::strcmp(extensions[e].extensionName,VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME)==0) external_supported=true;
+                                    if(std::strcmp(extensions[e].extensionName,VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)==0) dynamic_supported=true;
+                                }
                         }
                     }
-                    const char *external_name=VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
-                    if(external_supported) { di.enabledExtensionCount=1; di.ppEnabledExtensionNames=&external_name; }
+                    const char *enabled[2]{};
+                    if(external_supported) enabled[di.enabledExtensionCount++]=VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+#ifdef TLOU_DOZEN_SHADERS
+                    VkPhysicalDeviceDynamicRenderingFeatures enable_dynamic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
+                    if(!dynamic_supported||!dynamic.dynamicRendering) { log("Dynamic rendering unavailable"); return 41; }
+                    enabled[di.enabledExtensionCount++]=VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+                    enable_dynamic.dynamicRendering=VK_TRUE;
+                    di.pNext=&enable_dynamic;
+#endif
+                    di.ppEnabledExtensionNames=enabled;
                     if(make_device(physical[i],&di,nullptr,&device)!=VK_SUCCESS) return 9;
                     destroy_device=reinterpret_cast<PFN_vkDestroyDevice>(device_proc(device,"vkDestroyDevice"));
                     if(!destroy_device) return 10;
