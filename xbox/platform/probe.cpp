@@ -272,9 +272,9 @@ static void run_diagnostics() {
         const int thread_test=tlou_runtime_thread_selftest();
         checkpoint(thread_test == 0 ? "Original guest thread create/join/exit: PASS" : "Original guest thread runtime: FAILED stage " + std::to_string(thread_test));
 #ifdef TLOU_ORIGINAL_GCN
-        checkpoint("Original TLOU GCN decoder and IR: START");
+        checkpoint("Original TLOU GCN decoder, CFG and IR: START");
         const int gcn_test=tlou_original_gcn_selftest();
-        checkpoint(gcn_test==0 ? "Original TLOU GCN decoder and IR: PASS" : "Original GCN frontend: FAILED stage "+std::to_string(gcn_test));
+        checkpoint(gcn_test==0 ? "Original TLOU GCN decoder, CFG and IR: PASS" : "Original GCN frontend: FAILED stage "+std::to_string(gcn_test));
 #else
         const int gcn_test=0;
 #endif
@@ -344,7 +344,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v25 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v26 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
