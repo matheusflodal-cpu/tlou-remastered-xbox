@@ -207,3 +207,70 @@ done:
     free(file);
     return result;
 }
+
+#include "red_zone.h"
+static void smoke_put32(unsigned char *p,uint32_t n) {
+    for(unsigned i=0;i<4;++i) { p[i]=(unsigned char)n; n>>=8; }
+}
+int tlou_red_zone_selftest(void) {
+    enum { PAGE_SIZE=4096, HEADER=56, SECTION_HEADER=36+44 };
+    /* Original SysV leaf writes and reads rsp-8. The synthetic protected
+     * stub reserves 128 bytes and uses rsp+120 instead. Both return 42.
+     * This verifies the actual TLOU table parser, SHA, patch application,
+     * group skip semantics and executable stub, not the Python generator. */
+    static const unsigned char original[]={0xc7,0x44,0x24,0xf8,42,0,0,0,0x8b,0x44,0x24,0xf8,0xc3};
+    static const unsigned char patch[]={0xe9,0xfb,0x0f,0,0,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90};
+    static const unsigned char stub[]={0x48,0x81,0xec,0x80,0,0,0,0xc7,0x44,0x24,0x78,42,0,0,0,
+        0x8b,0x44,0x24,0x78,0x48,0x81,0xc4,0x80,0,0,0,0xc3};
+    static const unsigned char digest[]={0x18,0x19,0x59,0x8d,0x18,0xba,0x6a,0x88,0x83,0xfd,0x43,0xd6,0x82,0xee,0x02,0xe9,
+        0x54,0xc4,0x96,0x4b,0x3b,0xda,0xd9,0xe6,0x5d,0x63,0xd4,0xd5,0x2b,0xec,0x7d,0x11};
+    enum { GROUP_BYTES=20+10+2*sizeof(original),
+           TABLE_BYTES=HEADER+SECTION_HEADER+sizeof(stub)+GROUP_BYTES };
+    unsigned char table[TABLE_BYTES]={0};
+    memcpy(table,"G3RZTAB1",8);
+    smoke_boot_put64(table+8,PAGE_SIZE);
+    memcpy(table+16,digest,32);
+    smoke_boot_put64(table+48,TABLE_BYTES-HEADER);
+    unsigned char *sec=table+HEADER;
+    memcpy(sec,"G3RZONE1",8);
+    smoke_boot_put64(sec+8,PAGE_SIZE);
+    smoke_put32(sec+16,sizeof(stub)); smoke_put32(sec+20,1);
+    smoke_put32(sec+24,GROUP_BYTES); smoke_put32(sec+28,1);
+    memcpy(sec+SECTION_HEADER,stub,sizeof(stub));
+    unsigned char *group=sec+SECTION_HEADER+sizeof(stub);
+    smoke_put32(group+12,sizeof(stub));
+    group[16]=2; group[18]=1;
+    unsigned char *record=group+20; record[8]=sizeof(original);
+    memcpy(record+10,original,sizeof(original));
+    memcpy(record+10+sizeof(original),patch,sizeof(patch));
+    RedZoneTable *t=red_zone_load_bytes(table,sizeof(table));
+    if(!t) return 1;
+    unsigned char *image=tlou_uwp_low_map(PAGE_SIZE*2,3);
+    int result=2;
+    if(!image) goto done;
+    memset(image,0,PAGE_SIZE*2);
+    memcpy(image,original,sizeof(original));
+    if(!red_zone_matches(t,image,PAGE_SIZE)||red_zone_code_size(t)!=sizeof(stub)) { result=3; goto done; }
+    RedZoneTable *bad=red_zone_load_bytes(table,sizeof(table)-1);
+    if(bad) { red_zone_free(bad); result=4; goto done; }
+    image[0]^=1;
+    if(red_zone_matches(t,image,PAGE_SIZE)) { result=5; goto done; }
+    RedZoneReport report=red_zone_apply(t,image,image+PAGE_SIZE);
+    if(report.groups || report.skipped!=1 || image[0]!=(original[0]^1)) { result=6; goto done; }
+    memcpy(image,original,sizeof(original));
+    report=red_zone_apply(t,image,image+PAGE_SIZE);
+    if(report.groups!=1 || report.protected_instructions!=2 || report.skipped ||
+       memcmp(image,patch,sizeof(patch)) || memcmp(image+PAGE_SIZE,stub,sizeof(stub))) { result=7; goto done; }
+    uint64_t site=UINT64_MAX;
+    if(!red_zone_site_of_stub(t,(uintptr_t)(image+PAGE_SIZE+8),&site)||site!=0) { result=8; goto done; }
+    DWORD old;
+    if(!VirtualProtectFromApp(image,PAGE_SIZE*2,PAGE_EXECUTE_READ,&old) ||
+       !FlushInstructionCache(GetCurrentProcess(),image,PAGE_SIZE*2)) { result=9; goto done; }
+    typedef uint32_t (ABI *Entry)(void);
+    if(((Entry)image)()!=42) { result=10; goto done; }
+    result=0;
+done:
+    if(image) VirtualFree(image,0,MEM_RELEASE);
+    red_zone_free(t);
+    return result;
+}
