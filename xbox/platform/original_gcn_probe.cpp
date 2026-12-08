@@ -7,6 +7,10 @@
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/ir/type.h"
 #include "shader_recompiler/frontend/control_flow_graph.h"
+#include "shader_recompiler/ir/ir_emitter.h"
+#include "shader_recompiler/ir/post_order.h"
+#include "shader_recompiler/ir/dominance.h"
+namespace Shader::Optimization { void ConstantPropagationPass(IR::BlockList&); }
 
 namespace Common::Log {
 bool ShouldLog(Level) { return false; }
@@ -54,6 +58,36 @@ extern "C" int tlou_original_gcn_selftest() noexcept {
            true_path->branch_true->begin!=20||true_path->branch_true->num_predecessors!=2||
            true_path->branch_true->end_class!=EndClass::Exit) return 8;
         if(std::distance(graph.begin(),graph.end())!=4||graph.Dot().find("digraph shader")==std::string::npos) return 9;
+        return 0;
+    } catch(...) { return 6; }
+}
+
+extern "C" int tlou_original_ir_selftest(uint32_t* result) noexcept {
+    if(!result) return 1;
+    *result=0;
+    try {
+        namespace IR=Shader::IR;
+        Common::ObjectPool<IR::Inst> instructions{16};
+        IR::Block entry{instructions},left{instructions},right{instructions},merge{instructions};
+        entry.AddBranch(&left); entry.AddBranch(&right);
+        left.AddBranch(&merge); right.AddBranch(&merge);
+        auto order=IR::PostOrder(&entry);
+        if(order.size()!=4||order.front()!=&merge||order.back()!=&entry) return 2;
+        IR::ComputeDominators(order); IR::ComputeDominanceFrontiers(order);
+        if(left.immediate_dominator!=&entry||right.immediate_dominator!=&entry||
+           merge.immediate_dominator!=&entry||left.dominance_frontiers.size()!=1||
+           right.dominance_frontiers.size()!=1||left.dominance_frontiers.front()!=&merge||
+           right.dominance_frontiers.front()!=&merge) return 3;
+        IR::IREmitter ir{entry};
+        auto a=ir.IAdd(ir.Imm32(19u),ir.Imm32(23u));
+        auto b=ir.IAdd(a,ir.Imm32(213u));
+        auto output=entry.PrependNewInst(entry.end(),IR::Opcode::SetScalarRegister,
+            {IR::Value{static_cast<IR::ScalarReg>(0)},b});
+        if(a.Type()!=IR::Type::U32||!a.Inst()->HasUses()||!b.Inst()->HasUses()||
+           output->Arg(1).IsImmediate()) return 4;
+        Shader::Optimization::ConstantPropagationPass(order);
+        if(!output->Arg(1).IsImmediate()||output->Arg(1).U32()!=255u) return 5;
+        *result=output->Arg(1).U32();
         return 0;
     } catch(...) { return 6; }
 }
