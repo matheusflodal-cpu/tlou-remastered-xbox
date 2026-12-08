@@ -463,7 +463,9 @@ bool Instance::CreateDevice() {
     const char* required[] = {
         VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
         VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
-        VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
+        // The Win32 extension name is declared only by vulkan_win32.h.
+        // This headless device code does not use Win32 Vulkan structures.
+        "VK_KHR_external_memory_win32",
     };
     std::vector<const char*> extensions;
     for (const char* name : required) {
