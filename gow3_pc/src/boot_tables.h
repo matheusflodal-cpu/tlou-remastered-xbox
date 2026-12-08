@@ -122,4 +122,32 @@ static inline void tlou_boot_reloc_write(unsigned char *image,const Reloc *r,uin
     uint64_t encoded=(uint64_t)value;
     memcpy(image+r->target,&encoded,sizeof(encoded));
 }
+/* Shared relocation resolution order: real HLE first, linked native export
+ * second (when enabled), then the original unsupported-import trap.
+ * A missing import must never become a successful stub. */
+typedef uintptr_t (*TlouBootResolve)(const char *name,int is_data);
+static inline const char *tlou_boot_reloc_resolve(const Reloc *r,
+    uintptr_t image,uintptr_t traps,uintptr_t data_traps,size_t page_size,
+    const Segment *segments,uint64_t ns,const char (*names)[128],
+    const uint64_t *bindings,const uint64_t *binding_kinds,int native_libc,
+    TlouBootResolve resolve,uintptr_t *out,int *resolved_import) {
+    *out=tlou_boot_reloc_default(r,image,traps,data_traps,page_size);
+    *resolved_import=0;
+    if(!r->kind) return NULL;
+    uintptr_t resolved=resolve(names[r->value],r->kind==2);
+    if(resolved) {
+        if(r->addend>UINTPTR_MAX-resolved) return "resolved import overflow";
+        *out=resolved+r->addend;
+        *resolved_import=1;
+    } else if(native_libc && bindings[r->value]) {
+        uint64_t address=bindings[r->value];
+        if(binding_kinds[r->value]!=r->kind ||
+           !tlou_boot_mapped(segments,ns,address,r->addend+1))
+            return "native export kind/range mismatch";
+        *out=image+address+r->addend;
+        *resolved_import=1;
+    }
+    return NULL;
+}
+
 #endif
