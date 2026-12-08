@@ -32,7 +32,7 @@ extern "C" int tlou_red_zone_selftest(void);
 extern "C" int tlou_guest_tls_selftest(void);
 extern "C" int tlou_runtime_thread_selftest(void);
 #ifdef TLOU_DOZEN_PROBE
-extern "C" int tlou_dozen_probe(IUnknown* window,void (*log)(const char*)) noexcept;
+extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void (*log)(const char*)) noexcept;
 static winrt::agile_ref<CoreWindow> presentation_window;
 #endif
 extern "C" int tlou_memory_selftest(void (*log)(const char*));
@@ -272,7 +272,9 @@ static void run_diagnostics() {
 #ifdef TLOU_DOZEN_PROBE
         checkpoint("Optional Dozen driver diagnostic: START");
         auto core_window=presentation_window.get();
-        const int dozen=tlou_dozen_probe(reinterpret_cast<IUnknown*>(winrt::get_abi(core_window)),[](const char* text) { checkpoint(text); });
+        const auto folder=winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+        const std::wstring cache_path=std::wstring(folder.Path().c_str())+L"\\tlou-probe-pso-v1.bin";
+        const int dozen=tlou_dozen_probe(reinterpret_cast<IUnknown*>(winrt::get_abi(core_window)),cache_path.c_str(),[](const char* text) { checkpoint(text); });
         checkpoint(dozen==0 ? "Dozen initialization: PASS" :
             dozen==1 ? "Dozen initialization: FAILED (packaged driver absent or unloadable)" :
             "Dozen initialization: FAILED stage " + std::to_string(dozen));
@@ -332,7 +334,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v22 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v23 (no game loaded)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
