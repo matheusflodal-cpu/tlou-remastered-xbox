@@ -182,6 +182,9 @@ static bool store_cache(const wchar_t* path,const VkPhysicalDeviceProperties& pr
 }
 
 #include "original_compute_probe.inc"
+#ifdef TLOU_FULL_COMPILER_PROBE
+#include "full_compiler_dispatch.inc"
+#endif
 
 
 #ifdef TLOU_ORIGINAL_SIRIT
@@ -625,6 +628,27 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
                     enable_dynamic.dynamicRendering=VK_TRUE;
                     di.pNext=&enable_dynamic;
 #endif
+#ifdef TLOU_FULL_COMPILER_PROBE
+                    VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+                    VkPhysicalDeviceVulkan12Features supported12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+                    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    supported.pNext=&f11; f11.pNext=&supported12; features(physical[i],&supported);
+                    bool full_compiler_features=supported.features.shaderInt16&&supported.features.shaderInt64&&
+                        supported12.shaderInt8&&supported12.storageBuffer8BitAccess&&f11.storageBuffer16BitAccess;
+                    VkPhysicalDeviceFeatures core{};
+                    VkPhysicalDeviceVulkan11Features enable11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+                    VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+                    snprintf(msg,sizeof(msg),"Full compiler features: int8=%u int16=%u int64=%u storage8=%u storage16=%u",
+                        supported12.shaderInt8,supported.features.shaderInt16,supported.features.shaderInt64,
+                        supported12.storageBuffer8BitAccess,f11.storageBuffer16BitAccess); log(msg);
+                    if(full_compiler_features) {
+                        core.shaderInt16=VK_TRUE;core.shaderInt64=VK_TRUE;
+                        enable11.storageBuffer16BitAccess=VK_TRUE;enable12.shaderInt8=VK_TRUE;
+                        enable12.storageBuffer8BitAccess=VK_TRUE;
+                        enable11.pNext=&enable12;enable12.pNext=const_cast<void*>(di.pNext);di.pNext=&enable11;
+                        di.pEnabledFeatures=&core;
+                    }
+#endif
                     di.ppEnabledExtensionNames=enabled;
                     if(make_device(physical[i],&di,nullptr,&device)!=VK_SUCCESS) return 9;
                     destroy_device=reinterpret_cast<PFN_vkDestroyDevice>(device_proc(device,"vkDestroyDevice"));
@@ -639,6 +663,10 @@ extern "C" int tlou_dozen_probe(IUnknown* window,const wchar_t* cache_path,void 
 #ifdef TLOU_DOZEN_SHADERS
                     int compute=original_buffer_copy(physical[i],device,queue,q,get,instance,device_proc,log,pending);
                     if(compute) return compute;
+#ifdef TLOU_FULL_COMPILER_PROBE
+                    int full=full_compiler_dispatch(device,queue,q,device_proc,log,pending,full_compiler_features);
+                    if(full) return full;
+#endif
 #endif
                     if(!external_supported || !window) { log("CoreWindow interop unavailable: external memory Win32 extension or window missing"); return 40; }
                     return clear_readback(physical[i],device,queue,q,get,instance,device_proc,log,pending,window,cache_path);
