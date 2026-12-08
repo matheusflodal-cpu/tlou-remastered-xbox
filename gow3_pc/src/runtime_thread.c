@@ -513,7 +513,8 @@ static ABI int32_t thread_set_prio(GuestThread *t,int prio) {
 static ABI int32_t thread_set_affinity(GuestThread *t,uint64_t mask) {
     if (!find_thread(t)) return ERR(3);
     t->attr.affinity=mask;
-#ifdef _WIN32
+/* UWP records guest affinity; desktop-only winpthread scheduling is unavailable. */
+#if defined(_WIN32) && !defined(TLOU_UWP)
     if (!t->host_owned && !t->finished) apply_guest_scheduling(t,pthread_gethandle(t->host),"set affinity");
     else if (t==current) apply_guest_scheduling(t,GetCurrentThread(),"set affinity");
 #endif
