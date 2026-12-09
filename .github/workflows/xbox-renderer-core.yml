@@ -78,6 +78,9 @@ jobs:
           ref: 2948eebafc5b9f1c69bebed80333e403a09bd62d
           path: out/renderer-miniz
           persist-credentials: false
+      - name: Compile original host copy shader for descriptor link gate
+        timeout-minutes: 5
+        run: ./xbox/scripts/compile-probe-shaders.ps1 -Out out/probe-shaders
       - name: Configure original renderer core
         shell: cmd
         run: |
