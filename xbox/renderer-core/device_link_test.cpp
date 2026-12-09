@@ -18,6 +18,9 @@
 #include "video_core/renderer_vulkan/vk_pipeline_common.h"
 #include "probe_shaders.h"
 #endif
+#ifdef TLOU_BUFFER_LINK_TEST
+#include "video_core/buffer_cache/buffer.h"
+#endif
 
 #ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
@@ -34,7 +37,6 @@ void assert_fail_impl() { std::abort(); }
 // These symbols are scoped to this executable, never the renderer archive.
 namespace VideoCore {
 void FlushImageReaper() {}
-void DescribeGpuMemory(u64,u64) { std::abort(); }
 }
 
 #ifdef TLOU_SCHEDULER_LINK_TEST
@@ -183,6 +185,48 @@ static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAlloca
     return 0;
 }
 #endif
+#ifdef TLOU_BUFFER_LINK_TEST
+static int test_buffers(Vulkan::Instance& instance,void (*log)(const char*)) {
+    log("Original Buffer and StreamBuffer: START");
+    Vulkan::Scheduler scheduler{instance,false};
+    scheduler.EnableHostReadBarrier();
+    // Three original buffer types, small enough to avoid large guest arenas.
+    VideoCore::StreamBuffer upload{instance,scheduler,VideoCore::MemoryType::HostUncached,16384};
+    VideoCore::Buffer local{instance,0,4096,VideoCore::MemoryType::DeviceLocal,"Original buffer probe local"};
+    VideoCore::Buffer readback{instance,0,4096,VideoCore::MemoryType::HostCached,"Original buffer probe readback"};
+    if(upload.mapped_data.empty() || readback.mapped_data.empty()) return 17;
+    for(u32 round=0;round<6;++round) {
+        const auto [data,offset]=upload.Map(4096,4096);
+        if(!data || offset%4096 || offset+4096>upload.SizeBytes()) return 18;
+        std::array<u32,1024> expected{};
+        for(u32 i=0;i<expected.size();++i) expected[i]=0x87650000u+round*1024+i;
+        std::memcpy(data,expected.data(),4096);
+        upload.Commit();
+        const auto tick=scheduler.CurrentTick();
+        if(upload.LastTick()!=tick) return 19;
+        scheduler.Record([src=upload.Handle(),dst=local.Handle(),out=readback.Handle(),offset](vk::CommandBuffer cmd){
+            const vk::BufferCopy to_local{.srcOffset=offset,.dstOffset=0,.size=4096};
+            cmd.copyBuffer(src,dst,1,&to_local);
+            const vk::MemoryBarrier barrier{.srcAccessMask=vk::AccessFlagBits::eTransferWrite,
+                .dstAccessMask=vk::AccessFlagBits::eTransferRead};
+            cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eTransfer,{},1,&barrier,0,nullptr,0,nullptr);
+            const vk::BufferCopy to_host{.srcOffset=0,.dstOffset=0,.size=4096};
+            cmd.copyBuffer(dst,out,1,&to_host);
+        });
+        scheduler.Flush();
+        if(!scheduler.GetWorkSemaphore()->WaitFor(tick,10000000000ull)) {
+            log("Original stream buffer timeline: FAILED (timeout)");
+            std::abort();
+        }
+        readback.Invalidate(0,4096);
+        if(std::memcmp(readback.mapped_data.data(),expected.data(),4096)!=0) return 20;
+    }
+    if(upload.Wraps()==0) return 21;
+    log("Original Buffer and StreamBuffer upload/readback: PASS (6 copies, ring wrap)");
+    return 0;
+}
+#endif
 static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
@@ -222,6 +266,9 @@ static int test_device(void (*log)(const char*)) {
     if(!result) result=test_descriptors(instance,buffer,allocation,mapped.pMappedData,log);
 #endif
     vmaDestroyBuffer(allocator,buffer,allocation);
+#ifdef TLOU_BUFFER_LINK_TEST
+    if(!result) result=test_buffers(instance,log);
+#endif
     return result;
 }
 
