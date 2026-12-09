@@ -34,8 +34,11 @@ void DescribeGpuMemory(u64,u64) { std::abort(); }
 }
 
 #ifdef TLOU_SCHEDULER_LINK_TEST
-// Hosted-only diagnostic services; no guest memory or rasterizer is loaded.
+// The hosted link test supplies its own toggle; the APPX uses runtime_memory.c.
+#ifndef TLOU_PACKAGED_DEVICE_TEST
 extern "C" { std::uint64_t runtime_disabled_optimizations=0; }
+#endif
+// Diagnostic hooks only; no rasterizer is loaded.
 namespace Vulkan {
 void DumpTracedDispatches() {
     std::fputs("No rasterizer dispatch history in scheduler-only test\n",stderr);
@@ -52,19 +55,32 @@ static int test_scheduler(Vulkan::Instance& instance,VkBuffer buffer,VmaAllocati
     log("Original Vulkan scheduler and timeline semaphore: START");
     Vulkan::Scheduler scheduler{instance,false};
     scheduler.EnableHostReadBarrier();
-    for(const uint32_t pattern : {0x12345678u,0xa5c39e17u}) {
+    unsigned submission=0;
+    for(const uint32_t pattern : {0x12345678u,0xa5c39e17u,0x9012bcdeu,0xfedc4321u,0x13579bdfu,0x2468ace0u}) {
+        char checkpoint[96];
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original scheduler submission %u: START",++submission);
+        log(checkpoint);
         const u64 tick=scheduler.CurrentTick();
         scheduler.Record([buffer,pattern](vk::CommandBuffer cmd) {
             cmd.fillBuffer(vk::Buffer{buffer},0,4096,pattern);
         });
-        scheduler.Finish();
+        scheduler.Flush();
+        // Bounded timeline wait for diagnostics. On timeout the GPU may still
+        // own the buffer and scheduler objects: terminate rather than destroy
+        // in-flight resources. The host checkpoint survives termination.
+        if(!scheduler.GetWorkSemaphore()->WaitFor(tick,10000000000ull)) {
+            log("Original scheduler timeline: FAILED (10 second timeout)");
+            std::abort();
+        }
         if(!scheduler.IsFree(tick)) return 5;
         if(vmaInvalidateAllocation(instance.GetAllocator(),allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS)
             return 6;
         const auto* words=static_cast<const uint32_t*>(mapped);
         for(size_t i=0;i<1024;++i) if(words[i]!=pattern) return 7;
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original scheduler submission %u: PASS",submission);
+        log(checkpoint);
     }
-    log("Original scheduler GPU fill and timeline readback: PASS (2 submissions, 1024 dwords each)");
+    log("Original scheduler GPU fill and timeline readback: PASS (6 submissions, 1024 dwords each)");
     return 0;
 }
 #endif
