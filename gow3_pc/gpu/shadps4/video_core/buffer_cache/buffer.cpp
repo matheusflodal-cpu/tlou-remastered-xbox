@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
+#include <mutex>
+#include <vector>
+#include <cstring>
 #include <string_view>
 
 #include "common/alignment.h"
@@ -17,8 +20,76 @@
 #include <vk_mem_alloc.h>
 
 namespace VideoCore {
-void RecordGpuAllocation(u64 handle, const VmaAllocationInfo& info, const char* what);
-void RecordGpuFree(u64 handle);
+// Diagnostics: which image or buffer occupies a VkDeviceMemory range, so a GPU fault address
+// next to a memory block names its owner (Vulkan::DescribeBoundAddress).
+struct GpuAllocationRecord {
+    u64 memory, offset, size, handle;
+    char what[160];
+    bool alive;
+};
+static std::mutex gpu_allocations_mutex;
+static std::vector<GpuAllocationRecord> gpu_allocations;
+/// gow3: the records are kept only with the GPU fault diagnostics on (GOW3_GPU_CHECKPOINTS, the
+/// one reader: Vulkan::DescribeBoundAddress). Always on, the list grew by every image and buffer
+/// made in a session (never shrunk) and each free searched it (18 Oct 2026).
+bool GpuAllocationRecords() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_GPU_CHECKPOINTS");
+        return env && env[0] != '0';
+    }();
+    return on;
+}
+void RecordGpuAllocation(u64 handle, const VmaAllocationInfo& info, const char* what) {
+    if (!GpuAllocationRecords()) {
+        return;
+    }
+    std::scoped_lock lock{gpu_allocations_mutex};
+    GpuAllocationRecord record{u64(info.deviceMemory), info.offset, info.size, handle, {}, true};
+    std::snprintf(record.what, sizeof(record.what), "%s", what);
+    gpu_allocations.push_back(record);
+}
+/// Appends the guest identity of a texture cache image to its allocation record.
+void NoteGpuAllocation(u64 handle, VAddr guest_address, u32 guest_size) {
+    if (!GpuAllocationRecords()) {
+        return;
+    }
+    std::scoped_lock lock{gpu_allocations_mutex};
+    for (auto it = gpu_allocations.rbegin(); it != gpu_allocations.rend(); ++it) {
+        if (it->handle == handle && it->alive) {
+            const size_t used = std::strlen(it->what);
+            std::snprintf(it->what + used, sizeof(it->what) - used, " guest %#llx+%#x",
+                          (unsigned long long)guest_address, guest_size);
+            return;
+        }
+    }
+}
+void RecordGpuFree(u64 handle) {
+    if (!GpuAllocationRecords()) {
+        return;
+    }
+    std::scoped_lock lock{gpu_allocations_mutex};
+    for (auto it = gpu_allocations.rbegin(); it != gpu_allocations.rend(); ++it) {
+        if (it->handle == handle && it->alive) {
+            it->alive = false;
+            return;
+        }
+    }
+}
+void DescribeGpuMemory(u64 memory, u64 offset) {
+    std::scoped_lock lock{gpu_allocations_mutex};
+    int printed = 0;
+    for (auto it = gpu_allocations.rbegin(); it != gpu_allocations.rend() && printed < 16; ++it) {
+        if (it->memory != memory) {
+            continue;
+        }
+        ++printed;
+        std::fprintf(stderr, "  memory %#llx+%#llx..%#llx %s %#llx: %s%s\n",
+                     (unsigned long long)memory, (unsigned long long)it->offset,
+                     (unsigned long long)(it->offset + it->size), it->alive ? "live" : "FREED",
+                     (unsigned long long)it->handle, it->what,
+                     offset >= it->offset && offset < it->offset + it->size ? " <== fault" : "");
+    }
+}
 
 std::string_view BufferTypeName(MemoryType type) {
     switch (type) {
