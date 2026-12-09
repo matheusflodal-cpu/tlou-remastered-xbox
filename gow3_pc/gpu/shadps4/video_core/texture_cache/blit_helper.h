@@ -3,12 +3,16 @@
 
 #pragma once
 
+#include <memory>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 namespace Vulkan {
 class Instance;
 class Scheduler;
+#ifdef TLOU_UWP
+class DescriptorHeap;
+#endif
 } // namespace Vulkan
 
 namespace VideoCore {
@@ -34,6 +38,9 @@ public:
 private:
     void CreateShaders();
     void CreatePipelineLayouts();
+#ifdef TLOU_UWP
+    void BindTexture(vk::CommandBuffer cmdbuf, vk::WriteDescriptorSet write);
+#endif
 
     struct MsPipelineKey {
         u32 num_samples;
@@ -50,6 +57,9 @@ private:
     Vulkan::Scheduler& scheduler;
     vk::UniqueDescriptorSetLayout single_texture_descriptor_set_layout;
     vk::UniquePipelineLayout single_texture_pl_layout;
+#ifdef TLOU_UWP
+    std::unique_ptr<Vulkan::DescriptorHeap> texture_heap;
+#endif
     vk::ShaderModule fs_tri_vertex;
     vk::ShaderModule color_to_ms_depth_frag;
     vk::ShaderModule src_msaa_copy_frag;
