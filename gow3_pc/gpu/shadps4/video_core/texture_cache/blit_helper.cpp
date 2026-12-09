@@ -3,6 +3,9 @@
 
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#ifdef TLOU_UWP
+#include "video_core/renderer_vulkan/vk_resource_pool.h"
+#endif
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
@@ -114,8 +117,12 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
         .descriptorType = vk::DescriptorType::eSampledImage,
         .pImageInfo = &image_info,
     };
+#ifdef TLOU_UWP
+    BindTexture(cmdbuf, texture_write);
+#else
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *single_texture_pl_layout, 0U,
                                 texture_write);
+#endif
 
     const MsPipelineKey key{num_samples, dst_pixel_format, false};
     auto it = std::ranges::find(color_to_ms_depth_pl, key, &MsPipeline::first);
@@ -133,13 +140,21 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
+#ifdef TLOU_UWP
+    cmdbuf.setViewport(0, viewport);
+#else
     cmdbuf.setViewportWithCount(viewport);
+#endif
 
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
+#ifdef TLOU_UWP
+    cmdbuf.setScissor(0, scissor);
+#else
     cmdbuf.setScissorWithCount(scissor);
+#endif
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -215,8 +230,12 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
         .descriptorType = vk::DescriptorType::eSampledImage,
         .pImageInfo = &image_info,
     };
+#ifdef TLOU_UWP
+    BindTexture(cmdbuf, texture_write);
+#else
     cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *single_texture_pl_layout, 0U,
                                 texture_write);
+#endif
 
     const MsPipelineKey key{num_samples, pixel_format, src_msaa};
     auto it = std::ranges::find(ms_image_copy_pl, key, &MsPipeline::first);
@@ -234,13 +253,21 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
+#ifdef TLOU_UWP
+    cmdbuf.setViewport(0, viewport);
+#else
     cmdbuf.setViewportWithCount(viewport);
+#endif
 
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
+#ifdef TLOU_UWP
+    cmdbuf.setScissor(0, scissor);
+#else
     cmdbuf.setScissorWithCount(scissor);
+#endif
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -264,13 +291,24 @@ void BlitHelper::CreatePipelineLayouts() {
         .stageFlags = vk::ShaderStageFlagBits::eFragment,
     };
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci = {
+#ifndef TLOU_UWP
         .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+#endif
         .bindingCount = 1U,
         .pBindings = &texture_binding,
     };
     auto [desc_layout_result, desc_layout] =
         instance.GetDevice().createDescriptorSetLayoutUnique(desc_layout_ci);
+    ASSERT_MSG(desc_layout_result == vk::Result::eSuccess,
+               "Failed to create blit descriptor layout: {}", vk::to_string(desc_layout_result));
     single_texture_descriptor_set_layout = std::move(desc_layout);
+#ifdef TLOU_UWP
+    // The heap retains a span of sizes; give it static lifetime.
+    static constexpr std::array<vk::DescriptorPoolSize,1> sizes{{
+        {.type=vk::DescriptorType::eSampledImage,.descriptorCount=128}}};
+    texture_heap = std::make_unique<Vulkan::DescriptorHeap>(
+        instance, scheduler.GetWorkSemaphore(), sizes, 128);
+#endif
     const vk::DescriptorSetLayout set_layout = *single_texture_descriptor_set_layout;
     const vk::PipelineLayoutCreateInfo layout_info = {
         .setLayoutCount = 1U,
@@ -286,6 +324,16 @@ void BlitHelper::CreatePipelineLayouts() {
     single_texture_pl_layout = std::move(pipeline_layout);
 }
 
+#ifdef TLOU_UWP
+void BlitHelper::BindTexture(vk::CommandBuffer cmdbuf, vk::WriteDescriptorSet write) {
+    const auto set = texture_heap->Commit(*single_texture_descriptor_set_layout);
+    write.dstSet = set;
+    instance.GetDevice().updateDescriptorSets(write, {});
+    cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
+                              *single_texture_pl_layout, 0, set, {});
+}
+#endif
+
 void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = vk::PrimitiveTopology::eTriangleList,
@@ -298,8 +346,12 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = true,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
+#ifdef TLOU_UWP
+    const std::array dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+#else
     const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
                                        vk::DynamicState::eScissorWithCount};
+#endif
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -325,7 +377,11 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
     };
 
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
+#ifdef TLOU_UWP
+    const vk::PipelineViewportStateCreateInfo viewport_info{.viewportCount=1,.scissorCount=1};
+#else
     const vk::PipelineViewportStateCreateInfo viewport_info{};
+#endif
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
@@ -365,8 +421,12 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = false,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
+#ifdef TLOU_UWP
+    const std::array dynamic_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+#else
     const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
                                        vk::DynamicState::eScissorWithCount};
+#endif
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -403,7 +463,11 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .attachmentCount = 1u,
         .pAttachments = &attachment,
     };
+#ifdef TLOU_UWP
+    const vk::PipelineViewportStateCreateInfo viewport_info{.viewportCount=1,.scissorCount=1};
+#else
     const vk::PipelineViewportStateCreateInfo viewport_info{};
+#endif
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
