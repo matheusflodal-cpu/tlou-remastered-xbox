@@ -7,6 +7,7 @@
 
 #include <boost/container/small_vector.hpp>
 #include "common/alignment.h"
+#include "common/div_ceil.h"
 #include "gow3_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -89,22 +90,31 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
     return std::make_pair(src_layers, dst_layers);
 }
 
-static u32 BufferImageCopySize(const vk::BufferImageCopy& copy, const vk::Format pixel_format) {
-    const u32 row_length = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
-    const u32 height = copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
+static constexpr u64 BufferImageCopySize(const vk::BufferImageCopy& copy, vk::Format format) {
+    const auto extent = copy.imageExtent;
+    const auto block = vk::blockExtent(format);
+    const u64 block_bytes = vk::blockSize(format);
+    const auto blocks = [](u64 texels, u64 block_extent) {
+        return Common::DivCeil(texels, block_extent);
+    };
 
-    const auto block = vk::blockExtent(pixel_format);
-    const u32 block_size = vk::blockSize(pixel_format);
-    const u32 row_pitch = (row_length / block[0]) * block_size;
-    const u32 slice_pitch = (height / block[1]) * row_pitch;
+    // Even a partial edge block occupies a whole block in buffer memory.
+    const u64 row_texels = copy.bufferRowLength ? copy.bufferRowLength : extent.width;
+    const u64 slice_rows = copy.bufferImageHeight ? copy.bufferImageHeight : extent.height;
+    const u64 row_pitch = blocks(row_texels, block[0]) * block_bytes;
+    const u64 slice_pitch = blocks(slice_rows, block[1]) * row_pitch;
+    const u64 slices = blocks(extent.depth, block[2]) * copy.imageSubresource.layerCount;
 
-    const u32 width_in_blocks = (copy.imageExtent.width + block[0] - 1) / block[0];
-    const u32 height_in_blocks = (copy.imageExtent.height + block[1] - 1) / block[1];
-    const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
-
-    return (num_slices - 1) * slice_pitch + (height_in_blocks - 1) * row_pitch +
-           width_in_blocks * block_size;
+    // Only the last copied block counts towards the end, excluding trailing padding.
+    return (slices - 1) * slice_pitch + (blocks(extent.height, block[1]) - 1) * row_pitch +
+           blocks(extent.width, block[0]) * block_bytes;
 }
+
+static_assert(BufferImageCopySize({.imageSubresource = {.layerCount = 2}, .imageExtent = {7, 5, 1}},
+                                  vk::Format::eBc1RgbaUnormBlock) == 64);
+static_assert(BufferImageCopySize({.bufferRowLength = 12, .bufferImageHeight = 12,
+                                   .imageSubresource = {.layerCount = 2}, .imageExtent = {7, 5, 1}},
+                                  vk::Format::eBc1RgbaUnormBlock) == 112);
 
 // gow3 24 Oct 2026 diagnostics: buffer/image copy regions past the buffer's end or the image's
 // level are logged (the first 16), as buffer copies are (CopyBuffer).

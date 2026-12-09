@@ -25,6 +25,8 @@
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #endif
 #ifdef TLOU_RUNTIME_LINK_TEST
+#include "common/slot_vector.h"
+#include "video_core/amdgpu/resource.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #endif
@@ -304,6 +306,67 @@ static int test_staging(Vulkan::Instance& instance,void (*log)(const char*)) {
 }
 #endif
 #ifdef TLOU_RUNTIME_LINK_TEST
+static int test_texture_transfer(Vulkan::Instance& instance, Vulkan::Runtime& runtime,
+                                 void (*log)(const char*)) {
+    log("Original Runtime BC1 two-layer texture transfer: START");
+    Common::SlotVector<VideoCore::ImageView> views;
+    VideoCore::ImageInfo info{};
+    info.type = AmdGpu::ImageType::Color2DArray;
+    info.pixel_format = vk::Format::eBc1RgbaUnormBlock;
+    info.props.is_block = 1;
+    info.size = {7, 5, 1};
+    info.resources.layers = 2;
+    info.pitch = 8;
+    info.guest_size = 64;
+    VideoCore::Image texture{instance, runtime, views, info};
+    log("Original BC1 image allocation: PASS");
+
+    constexpr u32 bytes = 1024;
+    VideoCore::Buffer upload{instance, 0, bytes, VideoCore::MemoryType::HostUncached, "BC1 upload"};
+    VideoCore::Buffer output{instance, 0, bytes, VideoCore::MemoryType::HostCached, "BC1 readback"};
+    if (upload.mapped_data.size() < bytes || output.mapped_data.size() < bytes) return 28;
+    std::array<u8, bytes> expected;
+    expected.fill(0xcd);
+    // Two 8-byte BC1 blocks per row, two block rows per layer.
+    for (u32 i = 0; i < 64; ++i) {
+        const u8 value = static_cast<u8>(17 + 3 * i);
+        upload.mapped_data[i] = value;
+        expected[512 + (i / 32) * 192 + ((i / 16) % 2) * 64 + i % 16] = value;
+    }
+    upload.Flush(0, 64);
+    runtime.FillBuffer(&output, 0, bytes, 0xcdcdcdcdu);
+    const std::array<vk::BufferImageCopy, 1> packed{{
+        {.imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 2},
+         .imageExtent = {7, 5, 1}}
+    }};
+    auto padded = packed;
+    padded[0].bufferOffset = 512;
+    padded[0].bufferRowLength = 32;
+    padded[0].bufferImageHeight = 12;
+    runtime.UploadImage(&texture, &upload, packed);
+    runtime.DownloadImage(&texture, &output, padded);
+    runtime.FlushBarriers();
+    auto& scheduler = runtime.GetScheduler();
+    const auto tick = scheduler.CurrentTick();
+    scheduler.Flush();
+    if (!scheduler.GetWorkSemaphore()->WaitFor(tick, 10000000000ull)) {
+        log("Original Runtime texture transfer timeline: FAILED");
+        std::abort();
+    }
+    output.Invalidate(0, bytes);
+    for (u32 i = 0; i < bytes; ++i) {
+        if (output.mapped_data[i] != expected[i]) {
+            char message[120];
+            std::snprintf(message, sizeof(message), "BC1 mismatch at %u: expected %u, read %u",
+                          i, unsigned(expected[i]), unsigned(output.mapped_data[i]));
+            log(message);
+            return 29;
+        }
+    }
+    log("Original Runtime BC1 texture upload and padded readback: PASS (64 bytes, 960 guards)");
+    return 0;
+}
+
 static int test_runtime(Vulkan::Instance& instance,void (*log)(const char*)) {
     log("Original Vulkan Runtime and BlitHelper: START");
     Vulkan::Scheduler scheduler{instance,false};
@@ -338,7 +401,7 @@ static int test_runtime(Vulkan::Instance& instance,void (*log)(const char*)) {
         }
     }
     log("Original Vulkan Runtime fill, inline update and tracked copies: PASS");
-    return 0;
+    return test_texture_transfer(instance, runtime, log);
 }
 #endif
 static int test_device(void (*log)(const char*)) {

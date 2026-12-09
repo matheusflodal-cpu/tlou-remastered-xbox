@@ -583,7 +583,10 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     if (GpuAllocationRecords()) {
         RecordGpuAllocation(u64(unsafe_image), alloc_info, what);
     }
+#ifndef TLOU_UWP
+    // The desktop spare worker retains the allocator beyond the UWP instance lifetime.
     SpareBlockKeeper::Note(allocator, alloc_info.memoryType);
+#endif
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
