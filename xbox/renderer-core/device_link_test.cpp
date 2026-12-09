@@ -24,6 +24,10 @@
 #ifdef TLOU_STAGING_LINK_TEST
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #endif
+#ifdef TLOU_RUNTIME_LINK_TEST
+#include "video_core/texture_cache/blit_helper.h"
+#include "video_core/renderer_vulkan/vk_runtime.h"
+#endif
 
 #ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
@@ -297,6 +301,44 @@ static int test_staging(Vulkan::Instance& instance,void (*log)(const char*)) {
     return 0;
 }
 #endif
+#ifdef TLOU_RUNTIME_LINK_TEST
+static int test_runtime(Vulkan::Instance& instance,void (*log)(const char*)) {
+    log("Original Vulkan Runtime and BlitHelper: START");
+    Vulkan::Scheduler scheduler{instance,false};
+    scheduler.EnableHostReadBarrier();
+    Vulkan::Runtime runtime{instance,scheduler};
+    log("Original Vulkan Runtime and BlitHelper initialization: PASS");
+    VideoCore::Buffer local{instance,0,4096,VideoCore::MemoryType::DeviceLocal,"Runtime source"};
+    VideoCore::Buffer out{instance,0,4096,VideoCore::MemoryType::HostCached,"Runtime readback"};
+    if(out.mapped_data.empty()) return 26;
+    for(u32 round=0;round<3;++round) {
+        const u32 pattern=0x24680000u+round;
+        runtime.FillBuffer(&local,0,4096,pattern);
+        runtime.InlineData(&local,12,0xabcdef01u);
+        runtime.FillBuffer(&out,0,4096,0xdeadbeefu);
+        const std::array<vk::BufferCopy,2> copies{{
+            {.srcOffset=0,.dstOffset=256,.size=1024},
+            {.srcOffset=2048,.dstOffset=2048,.size=1024}}};
+        runtime.CopyBuffer(&local,&out,copies);
+        runtime.FlushBarriers();
+        const auto tick=scheduler.CurrentTick();
+        scheduler.Flush();
+        if(!scheduler.GetWorkSemaphore()->WaitFor(tick,10000000000ull)) {
+            log("Original Vulkan Runtime timeline: FAILED (timeout)");
+            std::abort();
+        }
+        out.Invalidate(0,4096);
+        const auto* words=reinterpret_cast<const u32*>(out.mapped_data.data());
+        for(u32 i=0;i<1024;++i) {
+            const u32 expected=i==67 ? 0xabcdef01u :
+                ((i>=64 && i<320) || (i>=512 && i<768)) ? pattern : 0xdeadbeefu;
+            if(words[i]!=expected) return 27;
+        }
+    }
+    log("Original Vulkan Runtime fill, inline update and tracked copies: PASS");
+    return 0;
+}
+#endif
 static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
@@ -341,6 +383,9 @@ static int test_device(void (*log)(const char*)) {
 #endif
 #ifdef TLOU_STAGING_LINK_TEST
     if(!result) result=test_staging(instance,log);
+#endif
+#ifdef TLOU_RUNTIME_LINK_TEST
+    if(!result) result=test_runtime(instance,log);
 #endif
     return result;
 }
