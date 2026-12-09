@@ -14,7 +14,9 @@
 #include "video_core/renderer_vulkan/vk_low_vram.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
+#ifndef TLOU_RENDERER_CORE_DIAGNOSTIC
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
+#endif
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
@@ -284,7 +286,9 @@ bool Runtime::Transit(VideoCore::Image* image, vk::ImageLayout dst_layout,
                       vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access,
                       std::optional<VideoCore::SubresourceRange> subres_range) {
     BeforeImageAccess();
+#ifndef TLOU_RENDERER_CORE_DIAGNOSTIC
     if (scene_targets) scene_targets->NativeAccess(*image, dst_access);
+#endif
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());
     // gow3 diagnostics (GOW3_TRACE_IMAGE=<hex guest address>): this image's transitions.
     static const u64 trace_address = [] {

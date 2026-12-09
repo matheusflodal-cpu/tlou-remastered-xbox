@@ -55,7 +55,14 @@ set(SOURCES
     blob_pack.cpp)
 list(TRANSFORM SOURCES PREPEND "${GPU}/shadps4/video_core/")
 # Original numeric format conversion helpers used by liverpool_to_vk and pixel formats.
-list(APPEND SOURCES "${GPU}/shadps4/common/number_utils.cpp" "${GPU}/shim/gow3_copy.cpp")
+list(APPEND SOURCES
+    "${GPU}/shadps4/common/number_utils.cpp"
+    "${GPU}/shim/common/slot_vector_pages.cpp"
+    "${GPU}/shim/gow3_copy.cpp")
+# The isolated Runtime diagnostic has no scene-resolution proxy module.
+set_source_files_properties(
+    "${GPU}/shadps4/video_core/renderer_vulkan/vk_runtime.cpp"
+    PROPERTIES COMPILE_DEFINITIONS TLOU_RENDERER_CORE_DIAGNOSTIC=1)
 list(LENGTH SOURCES SOURCE_COUNT)
 message(STATUS "Original renderer compile gate: ${SOURCE_COUNT} translation units")
 # Use the exact original miniz submodule revision, including its generated export header.

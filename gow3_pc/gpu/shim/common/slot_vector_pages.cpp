@@ -13,9 +13,19 @@
 
 namespace Common {
 
+#ifdef _WIN32
+static void* AllocatePages(void* address, std::size_t size, DWORD allocation, DWORD protection) {
+#ifdef TLOU_UWP
+    return VirtualAllocFromApp(address, size, allocation, protection);
+#else
+    return VirtualAlloc(address, size, allocation, protection);
+#endif
+}
+#endif
+
 void* SlotVectorReservePages(std::size_t size) noexcept {
 #ifdef _WIN32
-    void* base = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+    void* base = AllocatePages(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
     if (!base) {
         std::fprintf(stderr, "SlotVector: reserving %zu bytes failed (%lu)\n", size,
                      GetLastError());
@@ -33,7 +43,7 @@ void* SlotVectorReservePages(std::size_t size) noexcept {
 
 void SlotVectorCommitPages(void* address, std::size_t size) noexcept {
 #ifdef _WIN32
-    if (!VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE)) {
+    if (!AllocatePages(address, size, MEM_COMMIT, PAGE_READWRITE)) {
         std::fprintf(stderr, "SlotVector: committing %zu bytes failed (%lu)\n", size,
                      GetLastError());
         std::abort();
