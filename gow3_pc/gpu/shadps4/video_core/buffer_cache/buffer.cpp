@@ -119,6 +119,15 @@ void UniqueBuffer::Destroy() {
 void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                           VmaAllocationInfo* out_alloc_info) {
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
+#ifdef TLOU_UWP
+    // Dozen on Xbox does not expose BDA or sparse residency. Never silently
+    // accept an explicitly address-based or sparse allocation request.
+    ASSERT_MSG(!with_bda && mem_type != MemoryType::Sparse &&
+                   !(buffer_ci.flags & (vk::BufferCreateFlagBits::eSparseBinding |
+                                        vk::BufferCreateFlagBits::eSparseResidency |
+                                        vk::BufferCreateFlagBits::eSparseAliased)),
+               "UWP buffer allocation requires conventional non-sparse descriptors");
+#endif
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
             with_bda ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
@@ -195,7 +204,12 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     const auto families = instance.BufferQueueFamilies();
     vk::BufferCreateInfo buffer_ci = {
         .size = size_bytes,
+#ifdef TLOU_UWP
+        // Ordinary upload/readback/descriptor buffers need no device address.
+        .usage = AllFlags & ~vk::BufferUsageFlagBits::eShaderDeviceAddress,
+#else
         .usage = AllFlags,
+#endif
         .sharingMode = families.empty() ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent,
         .queueFamilyIndexCount = static_cast<u32>(families.size()),
         .pQueueFamilyIndices = families.data(),
