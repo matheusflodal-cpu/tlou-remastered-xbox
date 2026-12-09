@@ -109,6 +109,6 @@ target_link_libraries(tlou_renderer_device_link_test PRIVATE tlou_renderer_core 
 # Same test compiled as a C-ABI entry for the existing UWP diagnostic host.
 add_library(tlou_renderer_device_probe STATIC device_link_test.cpp)
 target_include_directories(tlou_renderer_device_probe PRIVATE ${renderer_includes})
-target_compile_definitions(tlou_renderer_device_probe PRIVATE ${renderer_definitions} TLOU_PACKAGED_DEVICE_TEST=1 TLOU_SCHEDULER_LINK_TEST=1 TLOU_DESCRIPTOR_LINK_TEST=1)
+target_compile_definitions(tlou_renderer_device_probe PRIVATE ${renderer_definitions} TLOU_PACKAGED_DEVICE_TEST=1 TLOU_SCHEDULER_LINK_TEST=1 TLOU_DESCRIPTOR_LINK_TEST=1 TLOU_BUFFER_LINK_TEST=1)
 target_include_directories(tlou_renderer_device_probe PRIVATE "${DEPS}/probe-shaders")
 target_compile_options(tlou_renderer_device_probe PRIVATE ${renderer_options} /Gy)
