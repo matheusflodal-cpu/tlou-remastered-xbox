@@ -195,7 +195,11 @@ static int test_buffers(Vulkan::Instance& instance,void (*log)(const char*)) {
     VideoCore::Buffer local{instance,0,4096,VideoCore::MemoryType::DeviceLocal,"Original buffer probe local"};
     VideoCore::Buffer readback{instance,0,4096,VideoCore::MemoryType::HostCached,"Original buffer probe readback"};
     if(upload.mapped_data.empty() || readback.mapped_data.empty()) return 17;
+    log("Original buffer allocations: PASS");
     for(u32 round=0;round<6;++round) {
+        char checkpoint[96];
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original stream buffer copy %u: START",round+1);
+        log(checkpoint);
         const auto [data,offset]=upload.Map(4096,4096);
         if(!data || offset%4096 || offset+4096>upload.SizeBytes()) return 18;
         std::array<u32,1024> expected{};
@@ -226,6 +230,8 @@ static int test_buffers(Vulkan::Instance& instance,void (*log)(const char*)) {
         }
         readback.Invalidate(0,4096);
         if(std::memcmp(readback.mapped_data.data(),expected.data(),4096)!=0) return 20;
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original stream buffer copy %u: PASS",round+1);
+        log(checkpoint);
     }
     if(upload.Wraps()==0) return 21;
     log("Original Buffer and StreamBuffer upload/readback: PASS (6 copies, ring wrap)");
