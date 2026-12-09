@@ -49,6 +49,9 @@ extern "C" void tlou_boot_missing_function(uint32_t);
 
 // Diagnostic execution is terminal: guest callbacks and thread records can retain image pointers.
 static BootLog boot_log;
+extern "C" void tlou_boot_checkpoint(const char* message) {
+    boot_log(message);
+}
 static const char (*import_names)[128];
 static size_t import_count;
 static uintptr_t data_guard;

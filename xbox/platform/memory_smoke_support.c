@@ -394,9 +394,12 @@ uint32_t runtime_thread_tcb_offset(void);
 uint64_t tlou_boot_patch_tcb(unsigned char *image, const Segment *segments, size_t count) {
     return tlou_patch_tcb_loads(image,segments,count,runtime_thread_tcb_offset());
 }
+extern void tlou_boot_checkpoint(const char *message);
 int tlou_boot_call_init(void *entry) {
     typedef int (ABI *Init)(uint64_t,void*,void*);
+    tlou_boot_checkpoint("Module init: attaching guest thread");
     runtime_thread_attach_main();
+    tlou_boot_checkpoint("Module init: calling guest initializer");
     return ((Init)entry)(0,NULL,NULL);
 }
 extern void tlou_boot_pending_import(uint32_t index);
@@ -407,8 +410,13 @@ ABI void tlou_boot_missing_function(uint32_t index) {
 
 #include "linked_tls.inc"
 #include "application_heap.inc"
+static ABI void traced_heap_registration(void **api) {
+    tlou_boot_checkpoint("Module init: entered application heap registration");
+    guest_set_heap_api(api);
+    tlou_boot_checkpoint("Module init: completed application heap registration");
+}
 uintptr_t tlou_boot_module_resolve(const char *name) {
-    if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)guest_set_heap_api;
+    if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)traced_heap_registration;
     if (!strcmp(name, "vNe1w4diLCs#libkernel")) return (uintptr_t)guest_tls_get_addr;
     if (!strcmp(name, "959qrazPIrg#libkernel")) return (uintptr_t)guest_procparam;
     return 0;
