@@ -117,6 +117,16 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
     });
 }
 
+// Keep shader-name formatting with the shared pipeline binding code so linking
+// a pipeline does not pull in the entire cache and its guest/runtime dependencies.
+std::string PipelineCache::GetShaderName(Shader::HwStage stage, u64 hash,
+                                         std::optional<size_t> perm) {
+    if (perm) {
+        return fmt::format("{}_{:#018x}_{}", stage, hash, *perm);
+    }
+    return fmt::format("{}_{:#018x}", stage, hash);
+}
+
 std::string Pipeline::GetDebugString() const {
     std::string stage_desc;
     for (const auto& stage : stages) {
