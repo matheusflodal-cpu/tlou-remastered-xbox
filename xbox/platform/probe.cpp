@@ -220,11 +220,20 @@ static bool test_loader_low_map() {
     return ok;
 }
 
+void inspect_game_image(const std::wstring&, void (*)(const std::string&));
+
 static void run_diagnostics() {
     checkpoint("Worker: START");
     try {
         init_apartment(apartment_type::multi_threaded);
         checkpoint("Worker: apartment initialized");
+        try {
+            const auto local = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+            inspect_game_image(std::wstring(local.Path().c_str()) + L"\\boot-linked.bin",
+                               [](const std::string& message) { checkpoint(message); });
+        } catch (const std::exception& e) {
+            checkpoint(std::string("Game image: FAILED: ") + e.what());
+        }
         checkpoint("Memory query: START");
         uint64_t memory_used = 0, memory_limit = 0;
         if (tlou_uwp_memory_snapshot(&memory_used, &memory_limit)) {
@@ -354,7 +363,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v51 (no game loaded)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v52 (prepared game image diagnostic)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
