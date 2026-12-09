@@ -80,6 +80,8 @@ target_include_directories(tlou_renderer_core PRIVATE
 target_compile_definitions(tlou_renderer_core PRIVATE
     TLOU_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP NOMINMAX WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS FMT_HEADER_ONLY BOOST_ASIO_STANDALONE
+    # Boost.Asio's own Windows App backend avoids desktop-only TerminateThread.
+    BOOST_ASIO_WINDOWS_APP=1
     ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD NDEBUG)
 target_compile_options(tlou_renderer_core PRIVATE
     /EHsc /bigobj /Zc:__cplusplus /clang:-fconstexpr-steps=10000000
