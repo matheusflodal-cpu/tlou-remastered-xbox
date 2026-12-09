@@ -120,6 +120,11 @@ public:
 static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAllocation allocation,
                             void* mapped,void (*log)(const char*)) {
     log("Original descriptor heap and Pipeline::BindResources: START");
+    const auto alignment=instance.StorageMinAlignment();
+    if(!alignment || 1024%alignment) {
+        log("Original descriptor probe: unsupported buffer offset alignment");
+        return 16;
+    }
     Vulkan::Scheduler scheduler{instance,false};
     scheduler.EnableHostReadBarrier();
     const std::array<vk::DescriptorPoolSize,1> sizes{{
@@ -127,17 +132,23 @@ static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAlloca
     Vulkan::DescriptorHeap heap{instance,scheduler.GetWorkSemaphore(),sizes,32};
     const Shader::Profile profile{};
     CopyProbePipeline pipeline{instance,scheduler,heap,profile};
+    log("Original descriptor compute pipeline: PASS");
     const auto allocator=instance.GetAllocator();
     auto* words=static_cast<uint32_t*>(mapped);
     const std::array<vk::DescriptorBufferInfo,3> infos{{
         {.buffer=vk::Buffer{buffer},.offset=0,.range=1024},
         {.buffer=vk::Buffer{buffer},.offset=1024,.range=1024},
         {.buffer=vk::Buffer{buffer},.offset=2048,.range=1024}}};
+    auto alternate_infos=infos;
+    alternate_infos[1].offset=3072;
     Shader::PushData push{};
     // Original host copy shader interprets the first push dword as range count.
     push.xoffset=std::bit_cast<float>(1u);
     for(u32 round=0;round<3;++round) {
-        for(u32 i=0;i<256;++i) {words[i]=0x12340000u+round*256+i;words[256+i]=0xdeadbeefu;}
+        char checkpoint[96];
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original descriptor heap round %u: START",round+1);
+        log(checkpoint);
+        for(u32 i=0;i<256;++i) {words[i]=0x12340000u+round*256+i;words[256+i]=0xdeadbeefu;words[768+i]=0x76543210u;}
         words[512]=3;words[513]=7;words[514]=147;words[515]=0;
         if(vmaFlushAllocation(allocator,allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return 13;
         const auto tick=scheduler.CurrentTick();
@@ -147,10 +158,11 @@ static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAlloca
         // Cross the original 32-set batch/pool boundary, with one actual
         // dispatch using the final bound descriptor set in each round.
         for(u32 i=0;i<33;++i) {
+            const auto& selected_infos=i==32 ? infos : alternate_infos;
             Vulkan::Pipeline::DescriptorWrites writes;
             for(u32 binding=0;binding<3;++binding) writes.push_back({
                 .dstBinding=binding,.descriptorCount=1,
-                .descriptorType=vk::DescriptorType::eStorageBuffer,.pBufferInfo=&infos[binding]});
+                .descriptorType=vk::DescriptorType::eStorageBuffer,.pBufferInfo=&selected_infos[binding]});
             pipeline.BindResources(writes,push);
         }
         scheduler.Record([](vk::CommandBuffer cmd){cmd.dispatch(1,1,1);});
@@ -161,10 +173,11 @@ static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAlloca
         }
         if(vmaInvalidateAllocation(allocator,allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return 14;
         for(u32 i=0;i<256;++i) {
-            const auto expected=i>=7 && i<154 ? words[3+i-7] : 0xdeadbeefu;
-            if(words[256+i]!=expected) return 15;
+            const auto expected=i>=7 && i<154 ? 0x12340000u+round*256+3+i-7 : 0xdeadbeefu;
+            if(words[256+i]!=expected || words[768+i]!=0x76543210u || words[i]!=0x12340000u+round*256+i) return 15;
         }
-        log("Original descriptor heap round: PASS");
+        std::snprintf(checkpoint,sizeof(checkpoint),"Original descriptor heap round %u: PASS",round+1);
+        log(checkpoint);
     }
     log("Original descriptor binding and GPU copy: PASS (99 binds, 3 dispatches)");
     return 0;
