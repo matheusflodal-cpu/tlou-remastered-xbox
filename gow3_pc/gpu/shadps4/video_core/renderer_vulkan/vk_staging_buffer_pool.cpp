@@ -33,7 +33,16 @@ constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 VRAM_RING_IDLE_FRAMES = 600; ///< gow3: a few seconds
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
 constexpr u64 LOW_VRAM_IDLE_FRAMES = 240; ///< gow3: VRAM staging in the low video memory mode
+#ifdef TLOU_UWP
+// Shared CPU/GPU process budget: avoid desktop-sized startup reservations.
+constexpr u64 PREWARM_BLOCKS = 1;
+constexpr u64 DEFAULT_KEEP_MB = 32;
+constexpr u64 DEFAULT_LARGE_MB = 0;
+#else
 constexpr u64 PREWARM_BLOCKS = 8;
+constexpr u64 DEFAULT_KEEP_MB = 512;
+constexpr u64 DEFAULT_LARGE_MB = 128;
+#endif
 constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
 
@@ -68,7 +77,7 @@ struct NewAllocationTimer {
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
     const char* env = std::getenv("GOW3_STAGING_KEEP_MB");
-    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / BLOCK_SIZE;
+    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : DEFAULT_KEEP_MB) * 1_MB / BLOCK_SIZE;
     // gow3 (SpartanPort 812190a): the VRAM ring (scratch for detiling and copies) keeps far
     // less: blocks kept for a burst of uploads at an area load stayed in VRAM for good.
     // gow3 14 Nov 2026: one block in the low video memory mode (vk_low_vram.h), and idle VRAM
@@ -93,7 +102,7 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
     // kept. GOW3_STAGING_LARGE_MB=0: none (the default in the low video memory mode, where 128
     // MiB is a sixteenth of the card).
     const char* large = std::getenv("GOW3_STAGING_LARGE_MB");
-    if (const u64 large_mb = large ? std::strtoull(large, nullptr, 10) : low_vram ? 0 : 128) {
+    if (const u64 large_mb = large ? std::strtoull(large, nullptr, 10) : low_vram ? 0 : DEFAULT_LARGE_MB) {
         const NewAllocationTimer timer{"large buffer", MemoryType::DeviceLocal, large_mb * 1_MB};
         large_caches[u32(MemoryType::DeviceLocal)].emplace_back(LargeBuffer{
             .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, large_mb * 1_MB,
@@ -111,6 +120,7 @@ StagingBufferPool::~StagingBufferPool() = default;
 
 StagingBufferRef StagingBufferPool::Request(u64 size, MemoryType type, u64 alignment,
                                             bool deferred) {
+    ASSERT_MSG(u32(type) < NUM_TYPES && size != 0, "Invalid staging allocation type or size");
     Ring& ring = rings[u32(type)];
     if (deferred || size > BLOCK_SIZE) {
         return RequestLarge(size, type, deferred);
