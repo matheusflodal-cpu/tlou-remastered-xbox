@@ -35,6 +35,14 @@ set(SOURCES
     renderer_vulkan/vk_gpu_profiler.cpp
     renderer_vulkan/vk_semaphore.cpp
     renderer_vulkan/vk_resource_pool.cpp
+    # Compile the original cache implementation before linking its guest/runtime
+    # dependencies; the validated diagnostic does not instantiate these caches.
+    buffer_cache/buffer.cpp
+    buffer_cache/buffer_cache.cpp
+    renderer_vulkan/vk_runtime.cpp
+    texture_cache/image.cpp
+    texture_cache/aliasing.cpp
+    texture_cache/texture_cache.cpp
     texture_cache/host_compatibility.cpp
     texture_cache/image_info.cpp
     texture_cache/image_view.cpp
