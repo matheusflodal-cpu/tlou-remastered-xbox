@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <windows.h>
+#include <bcrypt.h>
 #include <memoryapi.h>
 #include <cerrno>
 #include <cstdlib>
@@ -31,8 +32,11 @@ extern "C" uintptr_t tlou_boot_module_resolve(const char*);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
+extern "C" void tlou_boot_seed_canary(uint64_t);
+extern "C" uintptr_t tlou_boot_startup_import(const char*, int);
 static uintptr_t resolve_packaged_export(const char* name, int data) {
-    if (data) return 0;
+    const auto startup = tlou_boot_startup_import(name, data);
+    if (data || startup) return startup;
     const auto memory = runtime_memory_resolve(name);
     if (memory) return memory;
     const auto thread = runtime_thread_resolve(name);
@@ -211,6 +215,12 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
         t[5] = 0x48; t[6] = 0xb8; std::memcpy(t+7, &handler, 8);
         t[15] = 0xff; t[16] = 0xe0;
     }
+    uint64_t seed{};
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&seed), sizeof(seed),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        log("Module init: FAILED generating stack guard"); return;
+    }
+    tlou_boot_seed_canary(seed);
     if (!relocate_game_image(base, h, segments, relocs, names.get(), bindings.data(), kinds.data(),
             reinterpret_cast<uintptr_t>(thunks), reinterpret_cast<uintptr_t>(data.get()), log)) return;
     if (!rz) { log("Module init: SKIPPED (place matching red-zone.bin in LocalState)"); return; }

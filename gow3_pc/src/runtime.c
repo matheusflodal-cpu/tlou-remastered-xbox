@@ -19,7 +19,7 @@ static ExitHandler *handlers;
 static size_t handler_count, handler_capacity, calls_init, calls_atexit, calls_cxa;
 static uint64_t capabilities;
 static _Atomic size_t guards_acquired, guards_released;
-static uint64_t stack_canary;
+#include "startup_imports.inc"
 static _Atomic size_t memory_calls;
 #include "linked_tls.inc"
 #include "application_heap.inc"
@@ -128,10 +128,7 @@ static ABI void guard_release(uint64_t *guard) {
 static ABI void guard_abort(uint64_t *guard) {
     atomic_fetch_and_explicit((_Atomic uint64_t *)guard, UINT64_C(0xffffffff), memory_order_release);
 }
-static ABI __attribute__((noreturn)) void stack_fail(void) {
-    fputs("STOP: guest stack protector detected corruption\n", stderr);
-    exit(22);
-}
+
 static ABI void *guest_memset(void *dst, int value, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memset(dst, value, size);
 }
@@ -163,14 +160,8 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!(capabilities & 1)) return 0;
     char canonical[128];
     name=canonical_name(name,canonical);
-    if (is_data) {
-        static int32_t need_libc_internal = 1; /* SDK marker variable referenced by Fios2 */
-        if (!strcmp(name, "f7uOxY9mM1U#libkernel")) return (uintptr_t)&stack_canary;
-        if (!strcmp(name, "ZT4ODD2Ts9o#libSceLibcInternal")) return (uintptr_t)&need_libc_internal;
-        static const char *progname = "eboot.bin";
-        if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&progname;
-        return 0;
-    }
+    uintptr_t startup = startup_import(name, is_data);
+    if (is_data || startup) return startup;
     /* Exact imports; the suffix is the exporting library. */
     if (!strcmp(name, "bzQExy189ZI#libc")) return (uintptr_t)init_env;
     if (!strcmp(name, "8G2LB+A3rzg#libc")) return (uintptr_t)guest_atexit;
@@ -181,7 +172,6 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!strcmp(name, "3GPpjQdAMTw#libc")) return (uintptr_t)guard_acquire;
     if (!strcmp(name, "9rAeANT2tyE#libc")) return (uintptr_t)guard_release;
     if (!strcmp(name, "2emaaluWzUw#libc")) return (uintptr_t)guard_abort;
-    if (!strcmp(name, "Ou3iL1abvng#libkernel")) return (uintptr_t)stack_fail;
     if (!strcmp(name, "8zTFvBIAIN8#libc")) return (uintptr_t)guest_memset;
     if (!strcmp(name, "Q3VBxCXhUHs#libc")) return (uintptr_t)guest_memcpy;
     if (!strcmp(name, "+P6FRGH4LfA#libc")) return (uintptr_t)guest_memmove;

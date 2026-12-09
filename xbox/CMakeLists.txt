@@ -39,6 +39,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"
       "${TLOU_ROOT}/gow3_pc/src/linked_tls.inc"
       "${TLOU_ROOT}/gow3_pc/src/application_heap.inc"
+      "${TLOU_ROOT}/gow3_pc/src/startup_imports.inc"
       "${TLOU_ROOT}/gow3_pc/src/red_zone.h"
       "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory.inc"
@@ -59,7 +60,7 @@ target_compile_definitions(tlou_uwp_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(tlou_uwp_probe PRIVATE /EHsc /bigobj)
 # Scoped native SEH must retain asynchronous exception handling metadata.
 set_source_files_properties(platform/fault_smoke.cpp PROPERTIES COMPILE_OPTIONS "/EHa;/Od")
-target_link_libraries(tlou_uwp_probe PRIVATE "${runtime_lib}" WindowsApp d3d12 dxgi)
+target_link_libraries(tlou_uwp_probe PRIVATE "${runtime_lib}" WindowsApp d3d12 dxgi bcrypt)
 target_link_options(tlou_uwp_probe PRIVATE /APPCONTAINER)
 set_target_properties(tlou_uwp_probe PROPERTIES VS_GLOBAL_AppxPackage false VS_GLOBAL_AppxPackageSigningEnabled false)
 
