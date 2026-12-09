@@ -2435,14 +2435,6 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
     return new_module;
 }
 
-std::string PipelineCache::GetShaderName(Shader::HwStage stage, u64 hash,
-                                         std::optional<size_t> perm) {
-    if (perm) {
-        return fmt::format("{}_{:#018x}_{}", stage, hash, *perm);
-    }
-    return fmt::format("{}_{:#018x}", stage, hash);
-}
-
 void PipelineCache::DumpShader(std::span<const u32> code, u64 hash, Shader::HwStage stage,
                                size_t perm_idx, std::string_view ext) {
     if (!EmulatorSettings.IsDumpShaders()) {
