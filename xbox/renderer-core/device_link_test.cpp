@@ -40,11 +40,13 @@ void assert_fail_impl() { std::abort(); }
 [[noreturn]] void unreachable_impl() { std::abort(); }
 #endif
 
-// This test owns one buffer and no texture cache, reaper or guest memory.
-// These symbols are scoped to this executable, never the renderer archive.
+#ifndef TLOU_RUNTIME_LINK_TEST
+// Earlier diagnostic configurations do not link the image implementation.
+// The Runtime gate instead uses the original image recycler/reaper cleanup.
 namespace VideoCore {
 void FlushImageReaper() {}
 }
+#endif
 
 #ifdef TLOU_SCHEDULER_LINK_TEST
 // The hosted link test supplies its own toggle; the APPX uses runtime_memory.c.
