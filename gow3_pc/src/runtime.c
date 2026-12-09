@@ -22,12 +22,7 @@ static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
 #include "linked_tls.inc"
-static void **application_heap_api;
-static ABI void guest_set_heap_api(void **api) {
-    application_heap_api=api;
-    puts("Runtime: application heap API registered");
-}
-void **runtime_application_heap_api(void) { return application_heap_api; }
+#include "application_heap.inc"
 void runtime_start(uint64_t flags) {
     capabilities = flags;
     if (!(flags & 1)) return;

@@ -406,7 +406,9 @@ ABI void tlou_boot_missing_function(uint32_t index) {
 
 
 #include "linked_tls.inc"
-uintptr_t tlou_boot_tls_resolve(const char *name) {
+#include "application_heap.inc"
+uintptr_t tlou_boot_module_resolve(const char *name) {
+    if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)guest_set_heap_api;
     if (!strcmp(name, "vNe1w4diLCs#libkernel")) return (uintptr_t)guest_tls_get_addr;
     if (!strcmp(name, "959qrazPIrg#libkernel")) return (uintptr_t)guest_procparam;
     return 0;

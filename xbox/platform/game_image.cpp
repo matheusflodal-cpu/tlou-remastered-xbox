@@ -27,7 +27,7 @@ static void release_image(void* image) {
 extern "C" uintptr_t runtime_memory_resolve(const char*);
 extern "C" uintptr_t runtime_thread_resolve(const char*);
 
-extern "C" uintptr_t tlou_boot_tls_resolve(const char*);
+extern "C" uintptr_t tlou_boot_module_resolve(const char*);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
@@ -36,7 +36,7 @@ static uintptr_t resolve_packaged_export(const char* name, int data) {
     const auto memory = runtime_memory_resolve(name);
     if (memory) return memory;
     const auto thread = runtime_thread_resolve(name);
-    return thread ? thread : tlou_boot_tls_resolve(name);
+    return thread ? thread : tlou_boot_module_resolve(name);
 }
 
 using BootLog = void (*)(const std::string&);
