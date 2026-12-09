@@ -499,6 +499,13 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         const VkImageMemoryRequirementsInfo2 requirements_info{
             VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, nullptr, unsafe_image};
         dispatch.vkGetImageMemoryRequirements2(vk_device, &requirements_info, &requirements);
+#ifdef TLOU_UWP
+        const auto& req = requirements.memoryRequirements;
+        LOG_INFO(Render_Vulkan, "Image allocation format={} usage={:#x} flags={:#x} bytes={} alignment={} types={:#x} dedicated preferred={} required={}",
+                 vk::to_string(image_ci.format), image_ci_unsafe.usage, image_ci_unsafe.flags,
+                 req.size, req.alignment, req.memoryTypeBits, dedicated.prefersDedicatedAllocation,
+                 dedicated.requiresDedicatedAllocation);
+#endif
         // Device-local memory types without host access (the ones VMA's AUTO_PREFER_DEVICE picks
         // for optimally tiled images).
         static const u32 device_only_types = [this] {

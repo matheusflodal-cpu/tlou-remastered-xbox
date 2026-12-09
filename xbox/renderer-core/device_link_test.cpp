@@ -314,10 +314,14 @@ static int test_texture_transfer(Vulkan::Instance& instance, Vulkan::Runtime& ru
     info.type = AmdGpu::ImageType::Color2DArray;
     info.pixel_format = vk::Format::eBc1RgbaUnormBlock;
     info.props.is_block = 1;
-    info.size = {7, 5, 1};
+    // Keep the base extent block-aligned and exercise partial BC1 blocks at mip 2.
+    info.size = {28, 20, 1};
+    info.resources.levels = 3;
     info.resources.layers = 2;
-    info.pitch = 8;
-    info.guest_size = 64;
+    info.pitch = 28;
+    // Two packed layers at each level: 7x5, 4x3, and 2x2 blocks of 8 bytes.
+    info.guest_size = 2 * (35 + 12 + 4) * 8;
+    log("Creating BC1 image: 28x20 base, 3 mips, 2 layers; transferring mip 2 (7x5)");
     VideoCore::Image texture{instance, runtime, views, info};
     log("Original BC1 image allocation: PASS");
 
@@ -336,7 +340,7 @@ static int test_texture_transfer(Vulkan::Instance& instance, Vulkan::Runtime& ru
     upload.Flush(0, 64);
     runtime.FillBuffer(&output, 0, bytes, 0xcdcdcdcdu);
     const std::array<vk::BufferImageCopy, 1> packed{{
-        {.imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .layerCount = 2},
+        {.imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor, .mipLevel = 2, .layerCount = 2},
          .imageExtent = {7, 5, 1}}
     }};
     auto padded = packed;
