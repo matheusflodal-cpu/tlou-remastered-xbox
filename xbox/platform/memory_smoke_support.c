@@ -388,3 +388,26 @@ int tlou_runtime_thread_selftest(void) {
     *runtime_errno()=0;
     return 0;
 }
+
+/* System V boundary for the first linked-module initializer in the boot diagnostic. */
+uint32_t runtime_thread_tcb_offset(void);
+uint64_t tlou_boot_patch_tcb(unsigned char *image, const Segment *segments, size_t count) {
+    return tlou_patch_tcb_loads(image,segments,count,runtime_thread_tcb_offset());
+}
+int tlou_boot_call_init(void *entry) {
+    typedef int (ABI *Init)(uint64_t,void*,void*);
+    runtime_thread_attach_main();
+    return ((Init)entry)(0,NULL,NULL);
+}
+extern void tlou_boot_pending_import(uint32_t index);
+ABI void tlou_boot_missing_function(uint32_t index) {
+    tlou_boot_pending_import(index);
+}
+
+
+#include "linked_tls.inc"
+uintptr_t tlou_boot_tls_resolve(const char *name) {
+    if (!strcmp(name, "vNe1w4diLCs#libkernel")) return (uintptr_t)guest_tls_get_addr;
+    if (!strcmp(name, "959qrazPIrg#libkernel")) return (uintptr_t)guest_procparam;
+    return 0;
+}

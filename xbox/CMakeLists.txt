@@ -37,6 +37,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/boot_header.h"
       "${TLOU_ROOT}/gow3_pc/src/boot_tables.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"
+      "${TLOU_ROOT}/gow3_pc/src/linked_tls.inc"
       "${TLOU_ROOT}/gow3_pc/src/red_zone.h"
       "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
       "${CMAKE_CURRENT_LIST_DIR}/platform/guest_memory.inc"

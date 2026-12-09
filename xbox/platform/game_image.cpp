@@ -2,6 +2,12 @@
 #include <windows.h>
 #include <memoryapi.h>
 #include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+extern "C" {
+#include "../../gow3_pc/src/red_zone.h"
+}
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -21,28 +27,57 @@ static void release_image(void* image) {
 extern "C" uintptr_t runtime_memory_resolve(const char*);
 extern "C" uintptr_t runtime_thread_resolve(const char*);
 
+extern "C" uintptr_t tlou_boot_tls_resolve(const char*);
+extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
+extern "C" void runtime_set_procparam(void*);
+
 static uintptr_t resolve_packaged_export(const char* name, int data) {
     if (data) return 0;
     const auto memory = runtime_memory_resolve(name);
-    return memory ? memory : runtime_thread_resolve(name);
+    if (memory) return memory;
+    const auto thread = runtime_thread_resolve(name);
+    return thread ? thread : tlou_boot_tls_resolve(name);
 }
 
-static void relocate_game_image(unsigned char* image, const TlouBootHeader& h,
+using BootLog = void (*)(const std::string&);
+using Mapping = std::unique_ptr<void, decltype(&release_image)>;
+extern "C" uint64_t tlou_boot_patch_tcb(unsigned char*, const Segment*, size_t);
+extern "C" void runtime_set_main_tls(const void*, uint64_t, uint64_t, uint64_t);
+extern "C" int tlou_probe_cpu(char*, size_t);
+extern "C" int tlou_boot_guarded_init(void*);
+extern "C" void tlou_boot_missing_function(uint32_t);
+
+// Diagnostic execution is terminal: guest callbacks and thread records can retain image pointers.
+static BootLog boot_log;
+static const char (*import_names)[128];
+static size_t import_count;
+static uintptr_t data_guard;
+extern "C" void tlou_boot_pending_import(uint32_t index) {
+    if (index < import_count) boot_log(std::string("Module init: PENDING function ") + import_names[index]);
+    std::_Exit(21);
+}
+extern "C" void tlou_boot_terminal_fault(DWORD code, uintptr_t ip, uintptr_t address) {
+    boot_log("Module init: FAULT code=" + std::to_string(code) + " ip=" + std::to_string(ip) +
+             " address=" + std::to_string(address));
+    if (address >= data_guard && (address - data_guard) / 4096 < import_count)
+        boot_log(std::string("Module init: PENDING data ") + import_names[(address - data_guard) / 4096]);
+    std::_Exit(22);
+}
+static DWORD WINAPI first_initializer(void* entry) {
+    const int result = tlou_boot_guarded_init(entry);
+    boot_log("Game module 0 initializer returned " + std::to_string(result));
+    std::_Exit(result == 0 ? 0 : 25);
+}
+static bool protect_region(void* base, size_t size, DWORD protection) {
+    DWORD old{};
+    return !size || VirtualProtectFromApp(base, size, protection, &old);
+}
+
+static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
         const std::vector<Segment>& segments, const std::vector<Reloc>& relocs,
         const char (*names)[128], const uint64_t* bindings, const uint64_t* kinds,
-        void (*log)(const std::string&)) {
+        uintptr_t function_base, uintptr_t data_base, BootLog log) {
     constexpr size_t page = 4096;
-    // Each unresolved symbol receives a distinct inaccessible address for this inspection.
-    const size_t slots = static_cast<size_t>(h.imports) + 1;
-    std::unique_ptr<void, decltype(&release_image)> guards(
-        VirtualAllocFromApp(nullptr, slots * (32 + page), MEM_RESERVE, PAGE_NOACCESS), release_image);
-    if (!guards) {
-        log("Game relocations: FAILED reserving unresolved import addresses");
-        return;
-    }
-    const auto data_base = reinterpret_cast<uintptr_t>(guards.get());
-    const auto function_base = data_base + slots * page;
-    // Put data slots first for page alignment, followed by 32-byte function slots.
     enum { host = 1, native = 2, missing = 4 };
     std::vector<unsigned> status(h.imports);
     log("Game relocations: START");
@@ -55,7 +90,7 @@ static void relocate_game_image(unsigned char* image, const TlouBootHeader& h,
             (h.capabilities & 1) != 0, resolve_packaged_export, &value, &resolved);
         if (error) {
             log("Game relocations: FAILED at index " + std::to_string(i) + ": " + error);
-            return;
+            return false;
         }
         tlou_boot_reloc_write(image, &r, value);
         if (r.kind) {
@@ -81,6 +116,7 @@ static void relocate_game_image(unsigned char* image, const TlouBootHeader& h,
         " native=" + std::to_string(native_count) + " mixed=" + std::to_string(mixed_count) +
         " pending=" + std::to_string(missing_count) + " unreferenced=" + std::to_string(unused) +
         " (entry not called)");
+    return true;
 }
 
 void inspect_game_image(const std::wstring& path, void (*log)(const std::string&)) {
@@ -125,7 +161,27 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     }
     log("Game image tables: PASS, modules=" + std::to_string(module_count) +
         " imports=" + std::to_string(h.imports) + " relocations=" + std::to_string(h.relocs));
-    std::unique_ptr<void, decltype(&release_image)> image(tlou_uwp_low_map(h.size, 3), release_image);
+    const auto rz_path = std::filesystem::path(path).parent_path() / L"red-zone.bin";
+    FILE* rz_raw{};
+    const int rz_open = _wfopen_s(&rz_raw, rz_path.c_str(), L"rb");
+    std::unique_ptr<RedZoneTable, decltype(&red_zone_free)> rz(nullptr, red_zone_free);
+    if (!rz_open && rz_raw) {
+        std::unique_ptr<FILE, decltype(&std::fclose)> table(rz_raw, std::fclose);
+        if (std::fseek(rz_raw, 0, SEEK_END)) { log("Red zone: FAILED seek"); return; }
+        const long n = std::ftell(rz_raw);
+        if (n <= 0 || n > ((256L << 20) + 56) || std::fseek(rz_raw, 0, SEEK_SET)) {
+            log("Red zone: FAILED file size"); return;
+        }
+        std::vector<unsigned char> bytes(n);
+        if (read_bytes(rz_raw, bytes.data(), bytes.size()) == bytes.size())
+            rz.reset(red_zone_load_bytes(bytes.data(), bytes.size()));
+        if (!rz) { log("Red zone: FAILED parsing table"); return; }
+    } else if (rz_open != ENOENT) { log("Red zone: FAILED opening table"); return; }
+    const size_t rounded = (h.size + 4095) & ~size_t(4095);
+    if (rz && (rz->rz_code_offset != rounded || rz->image_size != h.size)) {
+        log("Red zone: FAILED image layout mismatch"); return;
+    }
+    Mapping image(tlou_uwp_low_map(rounded + (rz ? red_zone_code_size(rz.get()) : 0), 3), release_image);
     if (!image) {
         log("Game image: FAILED low-address allocation, bytes=" + std::to_string(h.size));
         return;
@@ -136,6 +192,75 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     }
     log("Game image mapped: PASS, bytes=" + std::to_string(h.size) +
         " entry offset=" + std::to_string(h.entry) + " (entry not called)");
-    relocate_game_image(static_cast<unsigned char*>(image.get()), h, segments, relocs, names.get(),
-                        bindings.data(), kinds.data(), log);
+    auto* base = static_cast<unsigned char*>(image.get());
+    if (rz && !red_zone_matches(rz.get(), base, h.size)) {
+        log("Red zone: FAILED image SHA-256 mismatch"); return;
+    }
+    Mapping data(VirtualAllocFromApp(nullptr, count * 4096, MEM_RESERVE, PAGE_NOACCESS), release_image);
+    Mapping functions(tlou_uwp_low_map(count * 32, 3), release_image);
+    if (!data || !functions) { log("Game relocations: FAILED import allocation"); return; }
+    auto* thunks = static_cast<unsigned char*>(functions.get());
+    const uintptr_t handler = reinterpret_cast<uintptr_t>(&tlou_boot_missing_function);
+    for (uint32_t i = 0; i < h.imports; ++i) {
+        // SysV tail call: first argument is the import index.
+        auto* t = thunks + i * 32;
+        t[0] = 0xbf; std::memcpy(t+1, &i, 4);
+        t[5] = 0x48; t[6] = 0xb8; std::memcpy(t+7, &handler, 8);
+        t[15] = 0xff; t[16] = 0xe0;
+    }
+    if (!relocate_game_image(base, h, segments, relocs, names.get(), bindings.data(), kinds.data(),
+            reinterpret_cast<uintptr_t>(thunks), reinterpret_cast<uintptr_t>(data.get()), log)) return;
+    if (!rz) { log("Module init: SKIPPED (place matching red-zone.bin in LocalState)"); return; }
+    char missing[256]{};
+    if (!(h.capabilities & 1) || tlou_probe_cpu(missing, sizeof(missing))) {
+        log(std::string("Module init: FAILED native capability or CPU check ") + missing); return;
+    }
+    const auto patched = tlou_boot_patch_tcb(base, segments.data(), segments.size());
+    const auto report = red_zone_apply(rz.get(), base, base + rounded);
+    log("Game red zone: applied=" + std::to_string(report.groups) + " skipped=" +
+        std::to_string(report.skipped) + " TCB rewrites=" + std::to_string(patched));
+    if (!rz->rz_applied || report.groups + report.skipped != rz->rz_groups) {
+        log("Module init: STOP (incomplete red-zone coverage)"); return;
+    }
+    if (!protect_region(base, rounded, PAGE_NOACCESS) ||
+        !protect_region(base + rounded, red_zone_code_size(rz.get()), PAGE_EXECUTE_READ) ||
+        !protect_region(thunks, count * 32, PAGE_EXECUTE_READ)) {
+        log("Module init: FAILED image/stub protections"); return;
+    }
+    bool init_executable = false;
+    for (const auto& seg : segments) {
+        const bool exec = (seg.flags & 1) != 0, write = (seg.flags & 2) != 0;
+        const DWORD flags = exec ? PAGE_EXECUTE_READ : write ? PAGE_READWRITE :
+                            (seg.flags & 4) ? PAGE_READONLY : PAGE_NOACCESS;
+        if ((exec && write) || !protect_region(base + seg.address, seg.size, flags)) {
+            log("Module init: FAILED segment permissions"); return;
+        }
+        if (exec && modules[0].init >= seg.address && modules[0].init - seg.address < seg.size)
+            init_executable = true;
+    }
+    if (!init_executable || !FlushInstructionCache(GetCurrentProcess(), nullptr, 0)) {
+        log("Module init: FAILED initializer address or instruction cache"); return;
+    }
+    if (tls[1] && !tlou_boot_mapped(segments.data(), segments.size(), tls[0], tls[1])) {
+        log("Module init: FAILED unmapped main TLS template"); return;
+    }
+    runtime_set_procparam(base + procparam);
+    for (size_t m = 0; m < module_count; ++m) {
+        const auto& mod = modules[m];
+        if (mod.tls_module) runtime_set_module_tls(mod.tls_module, base + mod.tls_address,
+                                                   mod.tls_filesz, mod.tls_memsz);
+    }
+    runtime_set_main_tls(base + tls[0], tls[1], tls[2], tls[3]);
+    boot_log = log; import_names = names.get(); import_count = h.imports;
+    data_guard = reinterpret_cast<uintptr_t>(data.get());
+    log("Game module 0 initializer: START offset=" + std::to_string(modules[0].init));
+    HANDLE worker = CreateThread(nullptr, 4u << 20, first_initializer, base + modules[0].init, 0, nullptr);
+    if (!worker) { log("Module init: FAILED creating thread"); std::_Exit(23); }
+    const DWORD wait = WaitForSingleObject(worker, 10000);
+    if (wait != WAIT_OBJECT_0) {
+        log("Module init: STOP wait result=" + std::to_string(wait)); std::_Exit(24);
+    }
+    CloseHandle(worker);
+    log("Module init: STOP (thread exited without returning through initializer)");
+    std::_Exit(25);
 }

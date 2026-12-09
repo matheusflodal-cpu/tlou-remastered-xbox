@@ -57,3 +57,17 @@ extern "C" __declspec(noinline) int smoke_fault_guest(void* base, uint32_t value
     }
     return faults == 1 && result == value + 91u;
 }
+
+extern "C" int tlou_boot_call_init(void*);
+extern "C" void tlou_boot_terminal_fault(DWORD, uintptr_t, uintptr_t);
+static LONG boot_fault(EXCEPTION_POINTERS* info) {
+    const auto* r = info->ExceptionRecord;
+    const uintptr_t address = r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        r->NumberParameters >= 2 ? r->ExceptionInformation[1] : 0;
+    tlou_boot_terminal_fault(r->ExceptionCode, reinterpret_cast<uintptr_t>(r->ExceptionAddress), address);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+extern "C" int tlou_boot_guarded_init(void* entry) {
+    __try { return tlou_boot_call_init(entry); }
+    __except(boot_fault(GetExceptionInformation())) { return -1; }
+}
