@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <windows.h>
+#include <memoryapi.h>
 #include <cerrno>
 #include <cstdio>
 #include <memory>
@@ -15,6 +16,71 @@ static size_t read_bytes(void* file, void* dst, size_t size) {
 
 static void release_image(void* image) {
     VirtualFree(image, 0, MEM_RELEASE);
+}
+
+extern "C" uintptr_t runtime_memory_resolve(const char*);
+extern "C" uintptr_t runtime_thread_resolve(const char*);
+
+static uintptr_t resolve_packaged_export(const char* name, int data) {
+    if (data) return 0;
+    const auto memory = runtime_memory_resolve(name);
+    return memory ? memory : runtime_thread_resolve(name);
+}
+
+static void relocate_game_image(unsigned char* image, const TlouBootHeader& h,
+        const std::vector<Segment>& segments, const std::vector<Reloc>& relocs,
+        const char (*names)[128], const uint64_t* bindings, const uint64_t* kinds,
+        void (*log)(const std::string&)) {
+    constexpr size_t page = 4096;
+    // Each unresolved symbol receives a distinct inaccessible address for this inspection.
+    const size_t slots = static_cast<size_t>(h.imports) + 1;
+    std::unique_ptr<void, decltype(&release_image)> guards(
+        VirtualAllocFromApp(nullptr, slots * (32 + page), MEM_RESERVE, PAGE_NOACCESS), release_image);
+    if (!guards) {
+        log("Game relocations: FAILED reserving unresolved import addresses");
+        return;
+    }
+    const auto data_base = reinterpret_cast<uintptr_t>(guards.get());
+    const auto function_base = data_base + slots * page;
+    // Put data slots first for page alignment, followed by 32-byte function slots.
+    enum { host = 1, native = 2, missing = 4 };
+    std::vector<unsigned> status(h.imports);
+    log("Game relocations: START");
+    for (size_t i = 0; i < relocs.size(); ++i) {
+        const auto& r = relocs[i];
+        uintptr_t value{};
+        int resolved{};
+        const char* error = tlou_boot_reloc_resolve(&r, reinterpret_cast<uintptr_t>(image),
+            function_base, data_base, page, segments.data(), segments.size(), names, bindings, kinds,
+            (h.capabilities & 1) != 0, resolve_packaged_export, &value, &resolved);
+        if (error) {
+            log("Game relocations: FAILED at index " + std::to_string(i) + ": " + error);
+            return;
+        }
+        tlou_boot_reloc_write(image, &r, value);
+        if (r.kind) {
+            status[r.value] |= !resolved ? missing :
+                resolve_packaged_export(names[r.value], r.kind == 2) ? host : native;
+        }
+    }
+    log("Game relocations applied: PASS, count=" + std::to_string(relocs.size()));
+    size_t missing_count{}, host_count{}, native_count{}, mixed_count{}, unused{};
+    std::string pending;
+    for (size_t i = 0; i < status.size(); ++i) {
+        if (status[i] & missing) {
+            ++missing_count;
+            pending += "Pending import [" + std::to_string(i) + "]: " + names[i] + "\r\n";
+            if (pending.size() >= 4096) { log(pending); pending.clear(); }
+        } else if (status[i] == host) ++host_count;
+        else if (status[i] == native) ++native_count;
+        else if (status[i]) ++mixed_count;
+        else ++unused;
+    }
+    if (!pending.empty()) log(pending);
+    log("Game import inventory: host=" + std::to_string(host_count) +
+        " native=" + std::to_string(native_count) + " mixed=" + std::to_string(mixed_count) +
+        " pending=" + std::to_string(missing_count) + " unreferenced=" + std::to_string(unused) +
+        " (entry not called)");
 }
 
 void inspect_game_image(const std::wstring& path, void (*log)(const std::string&)) {
@@ -70,4 +136,6 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     }
     log("Game image mapped: PASS, bytes=" + std::to_string(h.size) +
         " entry offset=" + std::to_string(h.entry) + " (entry not called)");
+    relocate_game_image(static_cast<unsigned char*>(image.get()), h, segments, relocs, names.get(),
+                        bindings.data(), kinds.data(), log);
 }
