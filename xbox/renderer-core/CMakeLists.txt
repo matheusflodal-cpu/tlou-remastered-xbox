@@ -39,10 +39,13 @@ set(SOURCES
     # dependencies; the validated diagnostic does not instantiate these caches.
     buffer_cache/buffer.cpp
     buffer_cache/buffer_cache.cpp
+    buffer_cache/fault_manager.cpp
     renderer_vulkan/vk_runtime.cpp
     texture_cache/image.cpp
     texture_cache/aliasing.cpp
     texture_cache/texture_cache.cpp
+    texture_cache/tile_manager.cpp
+    texture_cache/blit_helper.cpp
     texture_cache/host_compatibility.cpp
     texture_cache/image_info.cpp
     texture_cache/image_view.cpp
@@ -66,6 +69,7 @@ add_library(tlou_renderer_core STATIC ${SOURCES})
 target_link_libraries(tlou_renderer_core PRIVATE miniz)
 target_include_directories(tlou_renderer_core PRIVATE
     "${GPU}/shim" "${GPU}/shadps4"
+    "${DEPS}/probe-shaders"
     "${GPU}/third_party/gcn/include" "${GPU}/third_party/half/include"
     "${GPU}/third_party/xess"
     "${GPU}/third_party/imgui" "${GPU}/third_party/imgui/backends"
