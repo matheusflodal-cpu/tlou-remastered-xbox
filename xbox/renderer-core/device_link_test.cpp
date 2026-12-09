@@ -14,6 +14,10 @@
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #endif
+#ifdef TLOU_DESCRIPTOR_LINK_TEST
+#include "video_core/renderer_vulkan/vk_pipeline_common.h"
+#include "probe_shaders.h"
+#endif
 
 #ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
@@ -84,6 +88,88 @@ static int test_scheduler(Vulkan::Instance& instance,VkBuffer buffer,VmaAllocati
     return 0;
 }
 #endif
+#ifdef TLOU_DESCRIPTOR_LINK_TEST
+// Only layout and host-shader construction are diagnostic-specific. Resource
+// binding, descriptor pool allocation/retirement and recording are original.
+class CopyProbePipeline final : public Vulkan::Pipeline {
+public:
+    CopyProbePipeline(const Vulkan::Instance& instance,Vulkan::Scheduler& scheduler,
+                      Vulkan::DescriptorHeap& heap,const Shader::Profile& profile)
+        : Pipeline(instance,scheduler,heap,profile,{},true) {
+        const auto device=instance.GetDevice();
+        std::array<vk::DescriptorSetLayoutBinding,3> bindings{};
+        for(u32 i=0;i<bindings.size();++i) {
+            bindings[i]={.binding=i,.descriptorType=vk::DescriptorType::eStorageBuffer,
+                .descriptorCount=1,.stageFlags=vk::ShaderStageFlagBits::eCompute};
+        }
+        desc_layout=Vulkan::Check(device.createDescriptorSetLayoutUnique(
+            vk::DescriptorSetLayoutCreateInfo{.bindingCount=3,.pBindings=bindings.data()}));
+        const auto set_layout=*desc_layout;
+        const vk::PushConstantRange push{.stageFlags=vk::ShaderStageFlagBits::eCompute,
+            .offset=0,.size=sizeof(Shader::PushData)};
+        pipeline_layout=Vulkan::Check(device.createPipelineLayoutUnique(
+            vk::PipelineLayoutCreateInfo{.setLayoutCount=1,.pSetLayouts=&set_layout,
+                .pushConstantRangeCount=1,.pPushConstantRanges=&push}));
+        auto module=Vulkan::Check(device.createShaderModuleUnique(
+            vk::ShaderModuleCreateInfo{.codeSize=sizeof(probe_copy_spv),.pCode=probe_copy_spv}));
+        pipeline=Vulkan::Check(device.createComputePipelineUnique({},
+            vk::ComputePipelineCreateInfo{.stage={.stage=vk::ShaderStageFlagBits::eCompute,
+                .module=*module,.pName="main"},.layout=*pipeline_layout}));
+    }
+};
+static int test_descriptors(Vulkan::Instance& instance,VkBuffer buffer,VmaAllocation allocation,
+                            void* mapped,void (*log)(const char*)) {
+    log("Original descriptor heap and Pipeline::BindResources: START");
+    Vulkan::Scheduler scheduler{instance,false};
+    scheduler.EnableHostReadBarrier();
+    const std::array<vk::DescriptorPoolSize,1> sizes{{
+        {.type=vk::DescriptorType::eStorageBuffer,.descriptorCount=96}}};
+    Vulkan::DescriptorHeap heap{instance,scheduler.GetWorkSemaphore(),sizes,32};
+    const Shader::Profile profile{};
+    CopyProbePipeline pipeline{instance,scheduler,heap,profile};
+    const auto allocator=instance.GetAllocator();
+    auto* words=static_cast<uint32_t*>(mapped);
+    const std::array<vk::DescriptorBufferInfo,3> infos{{
+        {.buffer=vk::Buffer{buffer},.offset=0,.range=1024},
+        {.buffer=vk::Buffer{buffer},.offset=1024,.range=1024},
+        {.buffer=vk::Buffer{buffer},.offset=2048,.range=1024}}};
+    Shader::PushData push{};
+    // Original host copy shader interprets the first push dword as range count.
+    push.xoffset=std::bit_cast<float>(1u);
+    for(u32 round=0;round<3;++round) {
+        for(u32 i=0;i<256;++i) {words[i]=0x12340000u+round*256+i;words[256+i]=0xdeadbeefu;}
+        words[512]=3;words[513]=7;words[514]=147;words[515]=0;
+        if(vmaFlushAllocation(allocator,allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return 13;
+        const auto tick=scheduler.CurrentTick();
+        scheduler.Record([handle=pipeline.Handle()](vk::CommandBuffer cmd){
+            cmd.bindPipeline(vk::PipelineBindPoint::eCompute,handle);
+        });
+        // Cross the original 32-set batch/pool boundary, with one actual
+        // dispatch using the final bound descriptor set in each round.
+        for(u32 i=0;i<33;++i) {
+            Vulkan::Pipeline::DescriptorWrites writes;
+            for(u32 binding=0;binding<3;++binding) writes.push_back({
+                .dstBinding=binding,.descriptorCount=1,
+                .descriptorType=vk::DescriptorType::eStorageBuffer,.pBufferInfo=&infos[binding]});
+            pipeline.BindResources(writes,push);
+        }
+        scheduler.Record([](vk::CommandBuffer cmd){cmd.dispatch(1,1,1);});
+        scheduler.Flush();
+        if(!scheduler.GetWorkSemaphore()->WaitFor(tick,10000000000ull)) {
+            log("Original descriptor compute timeline: FAILED (timeout)");
+            std::abort();
+        }
+        if(vmaInvalidateAllocation(allocator,allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS) return 14;
+        for(u32 i=0;i<256;++i) {
+            const auto expected=i>=7 && i<154 ? words[3+i-7] : 0xdeadbeefu;
+            if(words[256+i]!=expected) return 15;
+        }
+        log("Original descriptor heap round: PASS");
+    }
+    log("Original descriptor binding and GPU copy: PASS (99 binds, 3 dispatches)");
+    return 0;
+}
+#endif
 static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
@@ -92,7 +178,11 @@ static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: PASS");
     VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer_info.size=4096;
-    buffer_info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    buffer_info.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+#ifdef TLOU_DESCRIPTOR_LINK_TEST
+        | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+#endif
+        ;
     buffer_info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VmaAllocationCreateInfo allocation_info{};
     allocation_info.usage=VMA_MEMORY_USAGE_AUTO;
@@ -114,6 +204,9 @@ static int test_device(void (*log)(const char*)) {
     if(!result) log("Original VMA host-visible buffer allocation and flush: PASS");
 #ifdef TLOU_SCHEDULER_LINK_TEST
     if(!result) result=test_scheduler(instance,buffer,allocation,mapped.pMappedData,log);
+#endif
+ #ifdef TLOU_DESCRIPTOR_LINK_TEST
+    if(!result) result=test_descriptors(instance,buffer,allocation,mapped.pMappedData,log);
 #endif
     vmaDestroyBuffer(allocator,buffer,allocation);
     return result;
