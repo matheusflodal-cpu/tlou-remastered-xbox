@@ -21,6 +21,9 @@
 #ifdef TLOU_BUFFER_LINK_TEST
 #include "video_core/buffer_cache/buffer.h"
 #endif
+#ifdef TLOU_STAGING_LINK_TEST
+#include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#endif
 
 #ifndef TLOU_PACKAGED_DEVICE_TEST
 namespace Common::Log {
@@ -238,6 +241,62 @@ static int test_buffers(Vulkan::Instance& instance,void (*log)(const char*)) {
     return 0;
 }
 #endif
+#ifdef TLOU_STAGING_LINK_TEST
+static int test_staging(Vulkan::Instance& instance,void (*log)(const char*)) {
+    log("Original StagingBufferPool: START");
+    Vulkan::Scheduler scheduler{instance,false};
+    scheduler.EnableHostReadBarrier();
+    Vulkan::StagingBufferPool pool{instance,scheduler};
+    using VideoCore::MemoryType;
+    const auto upload=pool.Request(8192,MemoryType::HostUncached,4096);
+    const auto a=pool.Request(4096,MemoryType::HostCached,4096,true);
+    const auto b=pool.Request(4096,MemoryType::HostCached,4096,true);
+    if(!upload.mapped || !a.mapped || !b.mapped || a.buffer==b.buffer) return 22;
+    std::array<u32,2048> expected{};
+    for(u32 i=0;i<expected.size();++i) expected[i]=0x45670000u+i;
+    std::memcpy(upload.mapped,expected.data(),8192);
+    upload.Flush();
+    const auto tick=scheduler.CurrentTick();
+    scheduler.Record([upload,a,b](vk::CommandBuffer cmd){
+        const vk::BufferCopy first{.srcOffset=upload.offset,.dstOffset=a.offset,.size=4096};
+        const vk::BufferCopy second{.srcOffset=upload.offset+4096,.dstOffset=b.offset,.size=4096};
+        cmd.copyBuffer(upload.buffer->Handle(),a.buffer->Handle(),1,&first);
+        cmd.copyBuffer(upload.buffer->Handle(),b.buffer->Handle(),1,&second);
+    });
+    scheduler.Flush();
+    if(!scheduler.GetWorkSemaphore()->WaitFor(tick,10000000000ull)) {
+        log("Original staging timeline: FAILED (timeout)");
+        std::abort();
+    }
+    a.Invalidate(); b.Invalidate();
+    if(std::memcmp(a.mapped,expected.data(),4096) ||
+       std::memcmp(b.mapped,expected.data()+1024,4096)) return 23;
+    log("Original staging upload and deferred readbacks: PASS");
+    // FreeDeferred associates the release with the current (unsubmitted) tick.
+    pool.FreeDeferred(a);
+    const auto c=pool.Request(4096,MemoryType::HostCached,4096,true);
+    if(!c.mapped || c.buffer==a.buffer || c.buffer==b.buffer) return 24;
+    log("Original staging prevents premature reuse: PASS");
+    pool.FreeDeferred(b);
+    pool.FreeDeferred(c);
+    const auto retire=scheduler.CurrentTick();
+    scheduler.Flush();
+    if(!scheduler.GetWorkSemaphore()->WaitFor(retire,10000000000ull)) {
+        log("Original staging retirement timeline: FAILED (timeout)");
+        std::abort();
+    }
+    const auto reused=pool.Request(4096,MemoryType::HostCached,4096,true);
+    if(!reused.mapped || (reused.buffer!=a.buffer && reused.buffer!=b.buffer &&
+                          reused.buffer!=c.buffer)) return 25;
+    pool.FreeDeferred(reused);
+    const auto final_tick=scheduler.CurrentTick();
+    scheduler.Flush();
+    if(!scheduler.GetWorkSemaphore()->WaitFor(final_tick,10000000000ull)) std::abort();
+    pool.TickFrame();
+    log("Original StagingBufferPool deferred retirement and reuse: PASS");
+    return 0;
+}
+#endif
 static int test_device(void (*log)(const char*)) {
     log("Original headless Vulkan device and VMA: START");
     Vulkan::Instance instance{static_cast<s32>(-1),false};
@@ -279,6 +338,9 @@ static int test_device(void (*log)(const char*)) {
     vmaDestroyBuffer(allocator,buffer,allocation);
 #ifdef TLOU_BUFFER_LINK_TEST
     if(!result) result=test_buffers(instance,log);
+#endif
+#ifdef TLOU_STAGING_LINK_TEST
+    if(!result) result=test_staging(instance,log);
 #endif
     return result;
 }
