@@ -207,10 +207,15 @@ static int test_buffers(Vulkan::Instance& instance,void (*log)(const char*)) {
         scheduler.Record([src=upload.Handle(),dst=local.Handle(),out=readback.Handle(),offset](vk::CommandBuffer cmd){
             const vk::BufferCopy to_local{.srcOffset=offset,.dstOffset=0,.size=4096};
             cmd.copyBuffer(src,dst,1,&to_local);
-            const vk::MemoryBarrier barrier{.srcAccessMask=vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask=vk::AccessFlagBits::eTransferRead};
+            // Use a resource-specific barrier, avoiding the Windows MemoryBarrier macro.
+            const vk::BufferMemoryBarrier barrier{
+                .srcAccessMask=vk::AccessFlagBits::eTransferWrite,
+                .dstAccessMask=vk::AccessFlagBits::eTransferRead,
+                .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+                .buffer=dst,.offset=0,.size=4096};
             cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                vk::PipelineStageFlagBits::eTransfer,{},1,&barrier,0,nullptr,0,nullptr);
+                vk::PipelineStageFlagBits::eTransfer,{},0,nullptr,1,&barrier,0,nullptr);
             const vk::BufferCopy to_host{.srcOffset=0,.dstOffset=0,.size=4096};
             cmd.copyBuffer(dst,out,1,&to_host);
         });
