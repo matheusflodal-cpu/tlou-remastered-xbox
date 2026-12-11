@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifdef TLOU_UWP
+/* The PC build registers this via runtime_services.c and import_names.inc. */
+#include "heap_trace.inc"
+#endif
 static uint64_t stack_canary;
 static ABI __attribute__((noreturn)) void stack_fail(void) {
 #ifdef TLOU_UWP
@@ -17,6 +21,9 @@ static uintptr_t startup_import(const char *name, int is_data) {
         if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&progname;
         return 0;
     }
+#ifdef TLOU_UWP
+    if (!strcmp(name, "NWtTN10cJzE#libSceLibcInternalExt")) return (uintptr_t)heap_trace_info;
+#endif
     if (!strcmp(name, "Ou3iL1abvng#libkernel")) return (uintptr_t)stack_fail;
     return 0;
 }

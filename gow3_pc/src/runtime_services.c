@@ -1113,15 +1113,7 @@ static ABI int32_t picture_unsupported(void) {
     note("picture decoder/encoder requested: not provided");
     return (int32_t)0x80650001;
 }
-/* SDK heap tracing (Razor): no trace data. HeapInfoInfo: size, flag, getSegmentInfo,
- * mspace_atomic_id_mask*, mstate_table*. */
-static uint64_t heap_trace_mask, heap_trace_table[64];
-static ABI void heap_trace_info(unsigned char *info) {
-    if (!info) return;
-    uint32_t zero=0; void *mask=&heap_trace_mask, *table=heap_trace_table;
-    memcpy(info+8,&zero,4); memcpy(info+12,&zero,4);
-    memcpy(info+16,&mask,8); memcpy(info+24,&table,8);
-}
+#include "heap_trace.inc"
 DIALOG(invitation,6) DIALOG(facebook,7)
 
 

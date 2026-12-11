@@ -39,6 +39,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"
       "${TLOU_ROOT}/gow3_pc/src/linked_tls.inc"
       "${TLOU_ROOT}/gow3_pc/src/application_heap.inc"
+      "${TLOU_ROOT}/gow3_pc/src/heap_trace.inc"
       "${TLOU_ROOT}/gow3_pc/src/startup_imports.inc"
       "${TLOU_ROOT}/gow3_pc/src/red_zone.h"
       "${TLOU_ROOT}/gow3_pc/src/compat_win.h"
