@@ -253,6 +253,7 @@ static void key_test(void) {
 #include "sync-monitor.inc"
 #include "sema-rwlock.inc"
 #include "rtc-live-test.inc"
+#include "rtc-text-test.inc"
 #include "clock-test.inc"
 #include "timezone-test.inc"
 #include "calendar-test.inc"
@@ -287,7 +288,7 @@ static void check_log(const char *path) {
             assert(!tlou_boot_packaged_export(name,1));
             ++mask_hits;
         }
-        if (index==86 || index==87 || index==197 || index==211 || index==212 ||
+        if (index==86 || index==87 || index==194 || index==196 || index==197 || index==211 || index==212 ||
             index==313 || index==314 || index==448 || index==453 || index==454 ||
             index==583 || index==633 || index==639 || index==652 ||
             index==658 || index==659 || index==661 ||
@@ -335,7 +336,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=121 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==21 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=123 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -343,6 +344,9 @@ int main(int argc,char **argv) {
     assert(!tlou_boot_packaged_export("ZPD1YOKI+Kw#libkernel",0));
     assert(!tlou_boot_packaged_export("18B2NS1y9UU#libc",0));
     rtc_live_test(require_function);
+    assert(!tlou_boot_packaged_export("eiuobaF-hK4#libkernel",0));
+    assert(!tlou_boot_packaged_export("NxEI1KByvCI#libc",0));
+    rtc_text_test(require_function);
     assert(!tlou_boot_packaged_export("-o5uEDpN+oY#libScePosix",0));
     assert(!tlou_boot_packaged_export("0NTHN1NKONI#libc",0));
     *runtime_errno()=7;

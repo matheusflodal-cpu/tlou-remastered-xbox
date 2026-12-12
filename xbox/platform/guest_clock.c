@@ -22,6 +22,7 @@
 #include "guest_timezone.inc"
 #include "guest_calendar.inc"
 #include "guest_rtc_now.inc"
+#include "guest_rtc_text.inc"
 
 static uint64_t epoch_ns, cycles_per_second;
 #ifdef TLOU_UWP
@@ -170,6 +171,8 @@ uintptr_t tlou_boot_clock_import(const char *name) {
     /* Exact scopes only. Both imported spellings of clock_gettime occur. */
     if (!strcmp(name,"ZPD1YOKI+Kw#libSceRtc")) return (uintptr_t)rtc_current_local;
     if (!strcmp(name,"18B2NS1y9UU#libSceRtc")) return (uintptr_t)rtc_current_tick;
+    if (!strcmp(name,"eiuobaF-hK4#libSceRtc")) return (uintptr_t)rtc_rfc2822;
+    if (!strcmp(name,"NxEI1KByvCI#libSceRtc")) return (uintptr_t)rtc_parse_date_time;
     if (!strcmp(name,"BtqmpTRXHgk#libSceRtc")) return (uintptr_t)rtc_get_time_t;
     if (!strcmp(name,"ueega6v3GUw#libSceRtc")) return (uintptr_t)rtc_set_tick;
     if (!strcmp(name,"07O525HgICs#libSceRtc")) return (uintptr_t)rtc_add_seconds;
