@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "guest_file.h"
+#include "guest_utimes.h"
 #include "guest_directory.h"
 #include "rwlock_rp.h"
 #include <errno.h>
@@ -12,7 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
-enum { PATH_BYTES=1024, FILE_LIMIT=1024 };
+enum { PATH_BYTES=1024, FILE_LIMIT=1024, HOST_SET_TIMES=1<<27 };
 
 #ifdef TLOU_UWP
 #include <wchar.h>
@@ -65,6 +66,7 @@ static int open_component(const wchar_t *path,int directory,int temp,int flags,H
     p.dwFileFlags=FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS;
     DWORD access=GENERIC_READ;
     if (temp && (flags&3)) access|=GENERIC_WRITE;
+    if (temp && (flags&HOST_SET_TIMES)) access|=FILE_WRITE_ATTRIBUTES;
     DWORD creation=OPEN_EXISTING;
     if (temp && (flags&0x200)) creation=(flags&0x800) ? CREATE_NEW : OPEN_ALWAYS;
     DWORD share=FILE_SHARE_READ;
@@ -386,8 +388,37 @@ static int64_t do_getdents(int fd,char *buffer,uint64_t n,int64_t *base) {
     return result;
 }
 #include "file_read_abi.inc"
+static int64_t do_utimes(const char *p,const GuestTimeval *times) {
+    if (!p) return -EFAULT;
+    if (!temp_path(p)) return game_path(p) ? -EROFS : -ENOENT;
+    GuestFileTimes update;
+    int e=guest_file_times(times,&update);
+    if (e) return -e;
+    rp_wait_lock(&guard);
+    TempTarget target={0};
+    e=temp_name(p,&target);
+    if (!e) {
+        GuestStat s;
+        HostFile h;
+        e=host_open(target.relative,1,HOST_SET_TIMES,&h,&s);
+        if (!e) {
+            if (target.directory_only && !is_dir(&s)) e=ENOTDIR;
+            else if (!guest_set_times(h,&update)) {
+#ifdef TLOU_UWP
+                e=windows_error();
+#else
+                e=errno;
+#endif
+            }
+            release_file(h);
+        }
+    }
+    rp_wait_unlock(&guard);
+    return -e;
+}
 #include "file_write_abi.inc"
 uintptr_t tlou_app0_import(const char *name) {
+    if (!strcmp(name,"0Cq8ipKr9n0#libkernel")) return (uintptr_t)sce_utimes;
     if (!strcmp(name,"52NcYU9+lEo#libkernel")) return (uintptr_t)sce_rename;
     if (!strcmp(name,"AUXVxWeJU-A#libkernel")) return (uintptr_t)sce_unlink;
     if (!strcmp(name,"1-LFLmRFxxM#libkernel")) return (uintptr_t)sce_mkdir;

@@ -39,6 +39,7 @@ typedef struct stat HostStat;
 #define MAX_MOUNTS 16
 
 #include "guest_file.h"
+#include "guest_utimes.h"
 
 #include "guest_directory.h"
 typedef struct { int used, host, traced; Listing *dir; size_t position; char path[512]; } File;
@@ -163,7 +164,7 @@ int runtime_file_add_overlay(const char *root) {
 }
 /* Resolve a guest path to a host path (through the /app0 overlays unless base_only);
  * returns 0 or a host errno. */
-static int resolve(const char *guest,char *out,size_t size,int base_only) {
+static int resolve_path(const char *guest,char *out,size_t size,int base_only,size_t *root) {
     if (!guest || !*guest) return ENOENT;
     char buffer[1024];
     if (guest[0]!='/') snprintf(buffer,sizeof(buffer),"/app0/%s",guest);
@@ -181,12 +182,16 @@ static int resolve(const char *guest,char *out,size_t size,int base_only) {
     const Overlay *layer=NULL; const OverlayEntry *hit=NULL;
     if (m && overlay_count && !base_only && overlay_mount(m->guest) && overlay_key(buffer+best,key,sizeof(key))>0)
         for (size_t i=0;i<overlay_count && !hit;++i) if ((hit=overlay_find(&overlays[i],key))) layer=&overlays[i];
+    if (root && m) *root=strlen(m->host);
     if (!m) result=ENOENT;
     else if (hit) { if ((size_t)snprintf(out,size,"%s/%s",layer->root,hit->rel)>=size) result=ENAMETOOLONG; }
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
     pthread_mutex_unlock(&lock);
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
     return result;
+}
+static int resolve(const char *guest,char *out,size_t size,int base_only) {
+    return resolve_path(guest,out,size,base_only,NULL);
 }
 static int translate(const char *guest,char *out,size_t size) { return resolve(guest,out,size,0); }
 int32_t runtime_file_available_space_kb(const char *guest,uint64_t *kb) {
@@ -644,17 +649,89 @@ static int64_t do_access(const char *guest,int mode) {
 }
 
 #include "file_read_abi.inc"
+/* Walk below the writable mount without following aliases. A separate
+ * stat followed by a path-based timestamp update can target a different file. */
+static int64_t do_utimes(const char *guest,const GuestTimeval *times) {
+    if (!guest) return -EFAULT;
+    if (game_path(guest)) return -EROFS;
+    GuestFileTimes update;
+    int e=guest_file_times(times,&update);
+    if (e) return -e;
+    char path[1024];
+    size_t root=0;
+    if (strlen(guest)>=sizeof path) return -ENAMETOOLONG;
+    e=resolve_path(guest,path,sizeof path,0,&root);
+    if (e) return -e;
+    if (!root || !path[root]) return -EBUSY;
+    char *relative=path+root+1;
+    if (strpbrk(relative,"\\:")) return -EACCES;
+    size_t length=strlen(relative);
+    int directory=length && relative[length-1]=='/';
+    while (length && relative[length-1]=='/') relative[--length]=0;
+    if (!length) return -EBUSY;
+#ifdef _WIN32
+    HANDLE parents[512];
+    size_t count=0;
+#else
+    path[root]=0;
+    int parent=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (parent<0) return -errno;
+#endif
+    for (;;) {
+        while (*relative=='/') ++relative;
+        char *slash=strchr(relative,'/');
+        if (slash) *slash=0;
+        size_t n=strlen(relative);
+        if (slash && !strcmp(relative,".")) { relative=slash+1; continue; }
+        if (!n || relative[n-1]=='.' || relative[n-1]==' ') { e=EACCES; break; }
+#ifdef _WIN32
+        DWORD access=FILE_READ_ATTRIBUTES|(slash ? 0 : FILE_WRITE_ATTRIBUTES);
+        HANDLE h=CreateFileA(path,access,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
+        if (h==INVALID_HANDLE_VALUE) { e=compat_errno_from_win32(GetLastError()); break; }
+        BY_HANDLE_FILE_INFORMATION meta;
+        if (!GetFileInformationByHandle(h,&meta)) e=compat_errno_from_win32(GetLastError());
+        else if (meta.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) e=EACCES;
+        else if (!(meta.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) {
+            if (slash || directory) e=ENOTDIR;
+            else if (meta.nNumberOfLinks!=1) e=EACCES;
+        }
+        if (e || !slash) {
+            if (!e && !guest_set_times(h,&update)) e=compat_errno_from_win32(GetLastError());
+            CloseHandle(h);
+            break;
+        }
+        parents[count++]=h;
+        *slash='/';
+#else
+        int h=openat(parent,relative,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|
+                     ((slash || directory) ? O_DIRECTORY : 0));
+        if (h<0) { e=errno; break; }
+        close(parent);
+        parent=h;
+        if (!slash) {
+            struct stat st;
+            if (fstat(h,&st)) e=errno;
+            else if (!S_ISDIR(st.st_mode) && (!S_ISREG(st.st_mode) || st.st_nlink!=1)) e=EACCES;
+            else if (!guest_set_times(h,&update)) e=errno;
+            break;
+        }
+#endif
+        relative=slash+1;
+    }
+#ifdef _WIN32
+    while (count) CloseHandle(parents[--count]);
+#else
+    close(parent);
+#endif
+    return -e;
+}
 #include "file_write_abi.inc"
 static ABI int64_t posix_access(const char *p,int m) { return posix(do_access(p,m)); }
 static ABI int64_t posix_mkdir(const char *p,int m) { return posix(path_op(p,0,m)); }
 static ABI int64_t posix_rmdir(const char *p) { return posix(path_op(p,1,0)); }
 static ABI int64_t posix_unlink(const char *p) { return posix(path_op(p,2,0)); }
 static ABI int32_t sce_check_reachability(const char *p) {
-    GuestStat s; return (int32_t)sce(do_stat(p,&s));
-}
-/* Access/modification times: the file must exist; its host times are left as they are. */
-static ABI int32_t sce_utimes(const char *p,const void *times) {
-    (void)times;
     GuestStat s; return (int32_t)sce(do_stat(p,&s));
 }
 

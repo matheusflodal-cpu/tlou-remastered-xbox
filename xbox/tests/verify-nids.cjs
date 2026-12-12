@@ -50,7 +50,7 @@ if (process.argv[2]) {
   }
   assert.equal(pending.size,553);
   for (const [index,symbol,lib='libkernel'] of [
-    [86,'sceRtcGetCurrentClockLocalTime','libSceRtc'],
+    [74,'sceKernelUtimes'],[86,'sceRtcGetCurrentClockLocalTime','libSceRtc'],
     [194,'sceRtcFormatRFC2822','libSceRtc'],[196,'sceRtcParseDateTime','libSceRtc'],
     [211,'sceRtcGetCurrentTick','libSceRtc'],[195,'sceRtcGetCurrentNetworkTick','libSceRtc'],
     [87,'sceRtcGetTime_t','libSceRtc'],[197,'sceRtcSetTick','libSceRtc'],

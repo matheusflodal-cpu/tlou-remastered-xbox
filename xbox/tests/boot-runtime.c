@@ -271,6 +271,8 @@ static void key_test(void) {
 #include "directory-test.inc"
 #include "temp0-test.inc"
 #include "temp-paths-test.inc"
+#include "utimes-test.inc"
+static void unmount_times(void) { assert(!tlou_temp0_mount(NULL)); }
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -304,7 +306,7 @@ static void check_log(const char *path) {
             assert(!tlou_boot_packaged_export(name,1));
             ++clock_hits;
         }
-        if ((index>=19 && index<=22) || index==73 || (index>=189 && index<=191) ||
+        if ((index>=19 && index<=22) || index==73 || index==74 || (index>=189 && index<=191) ||
             index==421 || (index>=455 && index<=463) || index==582 || index==584 ||
             index==586 || index==587 || index==604 || index==674 || index==675) {
             assert(address && address==tlou_app0_import(name) && !tlou_boot_packaged_export(name,1));
@@ -349,7 +351,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=134 && inet_hits==10 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=135 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -389,6 +391,9 @@ int main(int argc,char **argv) {
     directory_test();
     temp0_test();
     temp_paths_test();
+    assert(!tlou_boot_packaged_export("0Cq8ipKr9n0#libScePosix",0));
+    utimes_test((ChangeTimes)require_function("0Cq8ipKr9n0#libkernel"),tlou_temp0_mount,
+                unmount_times,(FileStat)require_function("eV9wAD2riIA#libkernel"));
     memory_test();
     thread_test();
     linked_tls_test();
