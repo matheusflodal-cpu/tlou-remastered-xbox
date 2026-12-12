@@ -62,6 +62,25 @@ if (process.argv[2]) {
     assert.equal(pending.get(index),nid(symbol)+'#'+lib,'v57 index '+index);
     assert.equal(symbols.get(pending.get(index)),symbol);
   }
-  const verified = [...pending.values()].filter(key=>symbols.has(key)).length;
+  // Mirror import_symbols.inc only for symbol identification. A digest
+  // match never grants the packaged resolver a new function or a data slot.
+  let aliases=0;
+  const unknown=[];
+  for (const [index,key] of pending) {
+    if (symbols.has(key)) continue;
+    const posix=key.match(/^([A-Za-z0-9+-]{11})#libScePosix$/);
+    const symbol=posix && symbols.get(posix[1]+'#libkernel');
+    if (symbol) {
+      assert.equal(nid(symbol)+'#libScePosix',key,'POSIX name at '+index);
+      ++aliases;
+    } else {
+      assert(labels.has(key),'Unidentified v57 symbol at '+index);
+      unknown.push(index);
+    }
+  }
+  assert.equal(aliases,39);
+  assert.deepEqual(unknown.sort((a,b)=>a-b),[450,704]);
+  const verified=pending.size-unknown.length;
+  console.log('v57 POSIX aliases verified: '+aliases+'; numeric labels only: '+unknown.join(', '));
   console.log('v57 pending imports with verified symbol names: '+verified+'/'+pending.size+' (name identification only)');
 }

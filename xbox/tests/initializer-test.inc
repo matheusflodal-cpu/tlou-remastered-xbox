@@ -7,6 +7,7 @@ static uintptr_t registration_slot,trace_slot;
 static void *init_thread;
 static void **init_heap;
 static unsigned init_step;
+#include "heap-threads.inc"
 
 static int ABI first_test_init(uint64_t argc,void *argv,void *param) {
     assert(!argc && !argv && !param && !init_step);
@@ -25,6 +26,7 @@ static int ABI second_test_init(uint64_t argc,void *argv,void *param) {
     uint64_t info[4]={32,UINT64_MAX,0,0};
     ((Trace)trace_slot)((unsigned char *)info);
     assert(info[0]==32 && info[1]==UINT32_MAX && info[2] && info[3]);
+    heap_threads((uint64_t *)info[2],(uint64_t *)info[3]);
     assert(heap_stage==4 && init_events==10);
     ++init_step;
     return 0;
