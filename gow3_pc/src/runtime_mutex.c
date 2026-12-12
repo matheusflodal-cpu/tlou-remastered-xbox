@@ -1,17 +1,20 @@
-/* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet. */
+/* Guest synchronization. Desktop pthreads and packaged monitor share the ABI. */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef TLOU_UWP
 #include <pthread.h>
+#endif
 #include <errno.h>
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
-typedef struct { int type; } GuestAttr;
-typedef struct { pthread_mutex_t native; } GuestMutex;
+typedef struct GuestAttr { int type; } GuestAttr;
+typedef struct { int64_t sec, nsec; } GuestTimespec;
+static size_t conds, waits, wakeups;
 static size_t created, locks, unlocks;
 static int32_t orbis_error(int e) {
     if (!e) return 0;
@@ -37,15 +40,22 @@ static ABI int32_t attr_type(GuestAttr **attr, int type) {
     if (!attr || !*attr || type < 1 || type > 4) return orbis_error(EINVAL);
     (*attr)->type = type; return 0;
 }
-/* Priority protocols need a PS4 scheduler; the value is validated and recorded only. */
+/* The packaged monitor only implements the default scheduling protocol. */
 static ABI int32_t attr_protocol(GuestAttr **attr, int protocol) {
     if (!attr || !*attr || protocol < 0 || protocol > 2) return orbis_error(EINVAL);
+#if defined(TLOU_UWP) || defined(TLOU_TEST_MONITOR)
+    if (protocol) return (int32_t)UINT32_C(0x8002002d); /* EOPNOTSUPP */
+#endif
     return 0;
 }
 static ABI int32_t attr_destroy(GuestAttr **attr) {
     if (!attr || !*attr) return orbis_error(EINVAL);
     free(*attr); *attr = NULL; return 0;
 }
+#if defined(TLOU_UWP) || defined(TLOU_TEST_MONITOR)
+#include "sync_monitor.inc"
+#else
+typedef struct GuestMutex { pthread_mutex_t native; } GuestMutex;
 static ABI int32_t mutex_init(GuestMutex **out, GuestAttr **attr, const char *name) {
     (void)name;
     if (!out || (attr && !*attr)) return orbis_error(EINVAL);
@@ -61,7 +71,7 @@ static ABI int32_t mutex_init(GuestMutex **out, GuestAttr **attr, const char *na
     if (!e) e = pthread_mutex_init(&mutex->native, &native_attr);
     pthread_mutexattr_destroy(&native_attr);
     if (e) { free(mutex); return orbis_error(e); }
-    *out = mutex; ++created; return 0;
+    *out = mutex; __atomic_add_fetch(&created,1,__ATOMIC_RELAXED); return 0;
 }
 static pthread_mutex_t static_init = PTHREAD_MUTEX_INITIALIZER;
 /* Statically initialized handles (0/1) are created once, even under contention. */
@@ -84,21 +94,21 @@ static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
     e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
-    if (!e) ++locks;
+    if (!e) __atomic_add_fetch(&locks,1,__ATOMIC_RELAXED);
     return e;
 }
 static ABI int32_t mutex_trylock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
     e = orbis_error(pthread_mutex_trylock(&(*mutex)->native));
-    if (!e) ++locks;
+    if (!e) __atomic_add_fetch(&locks,1,__ATOMIC_RELAXED);
     return e;
 }
 static ABI int32_t mutex_unlock(GuestMutex **mutex) {
     if (!mutex || (uintptr_t)*mutex == 2) return orbis_error(EINVAL);
     if ((uintptr_t)*mutex < 2) return orbis_error(EPERM);
     int32_t e = orbis_error(pthread_mutex_unlock(&(*mutex)->native));
-    if (!e) ++unlocks;
+    if (!e) __atomic_add_fetch(&unlocks,1,__ATOMIC_RELAXED);
     return e;
 }
 static ABI int32_t mutex_destroy(GuestMutex **mutex) {
@@ -122,13 +132,12 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
     e = timed_error(pthread_mutex_timedlock(&(*mutex)->native, &end));
-    if (!e) ++locks;
+    if (!e) __atomic_add_fetch(&locks,1,__ATOMIC_RELAXED);
     return e;
 }
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
  * like FreeBSD's default), sharing the host mutex behind GuestMutex. */
-typedef struct { pthread_cond_t native; volatile int seq; } GuestCond;
-static size_t conds, waits, wakeups;
+typedef struct GuestCond { pthread_cond_t native; volatile int seq; } GuestCond;
 static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     (void)attr; (void)name;
     if (!out) return orbis_error(EINVAL);
@@ -137,7 +146,7 @@ static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     c->seq = 0;
     int e = pthread_cond_init(&c->native, NULL);
     if (e) { free(c); return orbis_error(e); }
-    *out = c; ++conds; return 0;
+    *out = c; __atomic_add_fetch(&conds,1,__ATOMIC_RELAXED); return 0;
 }
 static int32_t ensure_cond(GuestCond **cond) {
     if (!cond) return orbis_error(EINVAL);
@@ -207,7 +216,7 @@ static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
-    ++waits;
+    __atomic_add_fetch(&waits,1,__ATOMIC_RELAXED);
     return orbis_error(futex_cond_enabled() ? futex_cond_wait(*cond, *mutex, NULL)
                                             : pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
 }
@@ -215,7 +224,7 @@ static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struc
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
-    ++waits;
+    __atomic_add_fetch(&waits,1,__ATOMIC_RELAXED);
     return timed_error(futex_cond_enabled() ? futex_cond_wait(*cond, *mutex, end)
                                             : pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
 }
@@ -227,19 +236,19 @@ static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups;
+    __atomic_add_fetch(&wakeups,1,__ATOMIC_RELAXED);
     if (futex_cond_enabled()) { futex_cond_wake(*cond, 0); return 0; }
     return orbis_error(pthread_cond_signal(&(*cond)->native));
 }
 static ABI int32_t cond_broadcast(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups;
+    __atomic_add_fetch(&wakeups,1,__ATOMIC_RELAXED);
     if (futex_cond_enabled()) { futex_cond_wake(*cond, 1); return 0; }
     return orbis_error(pthread_cond_broadcast(&(*cond)->native));
 }
-/* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */
-typedef struct { int64_t sec, nsec; } GuestTimespec;
+
+#endif
 static ABI int32_t cond_abs_timedwait(GuestCond **cond, GuestMutex **mutex, const GuestTimespec *abs) {
     if (!abs || abs->nsec < 0 || abs->nsec >= 1000000000) return orbis_error(EINVAL);
     struct timespec end = {.tv_sec = (time_t)abs->sec, .tv_nsec = (long)abs->nsec};
@@ -266,13 +275,14 @@ static ABI int32_t condattr_init(void **attr) {
     *attr=calloc(1,16);
     return *attr ? 0 : (int32_t)0x8002000C; /* ENOMEM */
 }
+static ABI int32_t posix_condattr_init(void **attr) { return posix_result(condattr_init(attr)); }
 static ABI int32_t condattr_destroy(void **attr) {
     if (!attr || !*attr) return (int32_t)0x80020016;
     free(*attr); *attr=NULL; return 0;
 }
 uintptr_t runtime_mutex_resolve(const char *name) {
     if (!strcmp(name,"m5-2bsNfv7s#libkernel")) return (uintptr_t)condattr_init;
-    if (!strcmp(name,"mKoTx03HRWA#libkernel")) return (uintptr_t)condattr_init; /* pthread_condattr_init */
+    if (!strcmp(name,"mKoTx03HRWA#libkernel")) return (uintptr_t)posix_condattr_init;
     if (!strcmp(name,"waPcxYiR3WA#libkernel")) return (uintptr_t)condattr_destroy;
     if (!strcmp(name,"0TyVk4MSLt0#libkernel")) return (uintptr_t)posix_cond_init;
     if (!strcmp(name,"RXXqi4CtF8w#libkernel")) return (uintptr_t)posix_cond_destroy;
@@ -307,7 +317,10 @@ uintptr_t runtime_mutex_resolve(const char *name) {
     return 0;
 }
 void runtime_mutex_report(void) {
-    printf("Runtime: mutexes created=%zu, locks=%zu, unlocks=%zu\n", created, locks, unlocks);
-    printf("Runtime: condition variables created=%zu, waits=%zu, wakeups=%zu\n", conds, waits, wakeups);
+    printf("Runtime: mutexes created=%zu, locks=%zu, unlocks=%zu\n",
+           __atomic_load_n(&created,__ATOMIC_RELAXED), __atomic_load_n(&locks,__ATOMIC_RELAXED),
+           __atomic_load_n(&unlocks,__ATOMIC_RELAXED));
+    printf("Runtime: condition variables created=%zu, waits=%zu, wakeups=%zu\n",
+           __atomic_load_n(&conds,__ATOMIC_RELAXED), __atomic_load_n(&waits,__ATOMIC_RELAXED),
+           __atomic_load_n(&wakeups,__ATOMIC_RELAXED));
 }
-

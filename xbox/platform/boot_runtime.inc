@@ -27,7 +27,8 @@ uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
          * arbitrary sceKernel functions under the POSIX library suffix. */
         const char *symbol=runtime_symbol(key);
         if (!symbol || strncmp(symbol,"pthread_",8)) return 0;
-        return runtime_thread_resolve(key);
+        uintptr_t sync=runtime_mutex_resolve(key);
+        return sync ? sync : runtime_thread_resolve(key);
     }
     /* Exact libkernel imports only. The POSIX wrappers have different errors. */
     if (!strcmp(name,"14bOACANTBo#libkernel")) return (uintptr_t)thread_once;
@@ -35,6 +36,8 @@ uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (!strcmp(name,"geDaqgH9lTg#libkernel")) return (uintptr_t)key_create;
     if (!strcmp(name,"PrdHuuDekhY#libkernel")) return (uintptr_t)key_delete;
     if (!strcmp(name,"+BzXYkqYeLE#libkernel")) return (uintptr_t)key_set;
+    uintptr_t sync=runtime_mutex_resolve(name);
+    if (sync) return sync;
     uintptr_t memory=runtime_memory_resolve(name);
     return memory ? memory : runtime_thread_resolve(name);
 }

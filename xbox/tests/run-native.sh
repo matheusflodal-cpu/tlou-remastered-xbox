@@ -13,11 +13,21 @@ compile_test() {
         ${CFLAGS:-} "$@" -pthread -Wl,--gc-sections
 }
 compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
-compile_test xbox/tests/boot-runtime.c gow3_pc/src/runtime_memory.c \
-    gow3_pc/src/runtime_thread.c -o "$build/boot"
 # Also check the separate PC build of the shared thread-key implementation.
 compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"
 "$build/heap"
-timeout 30s "$build/boot" "$@"
+# Run both synchronization backends against the same Linux ABI tests.
+for backend in desktop monitor; do
+    echo "Testing $backend synchronization"
+    define=
+    if [ "$backend" = monitor ]; then define=-DTLOU_TEST_MONITOR; fi
+    compile_test $define xbox/tests/boot-runtime.c gow3_pc/src/runtime_memory.c \
+        gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_mutex.c -o "$build/boot"
+    if [ "$backend" = monitor ]; then
+        timeout 30s "$build/boot" "$@"
+    else
+        timeout 30s "$build/boot"
+    fi
+done
 node xbox/tests/probe-regression.cjs
 if [ "$#" -gt 0 ]; then node xbox/tests/probe-regression.cjs "$1"; fi

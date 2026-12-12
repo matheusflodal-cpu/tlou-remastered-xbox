@@ -168,25 +168,35 @@ static void key_test(void) {
     puts("PASS: concurrent once, key reuse, exhaustion and reentrant destructors");
 }
 
+#include "sync-monitor.inc"
+
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
 static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned index, scanned=0, hits=0;
+    unsigned index, scanned=0, hits=0, sync_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
-        if (tlou_boot_runtime_import(name,0)) {
+        uintptr_t address=tlou_boot_runtime_import(name,0);
+        if (index==101 || (index>=370 && index<=386) || (index>=590 && index<=594) ||
+            (index>=597 && index<=602) || index==689 || index==690) {
+            char buffer[128];
+            assert(address && address==runtime_mutex_resolve(canonical_name(name,buffer)));
+            assert(!tlou_boot_runtime_import(name,1));
+            ++sync_hits;
+        }
+        if (address) {
             printf("Function candidate [%u] %s\n",index,name);
             ++hits;
         }
     }
     assert(!ferror(f));
     fclose(f);
-    printf("v57 memory/thread function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=15);
+    printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
+    assert(scanned==553 && hits>=46 && sync_hits==31);
 }
 int main(int argc,char **argv) {
     memory_test();
@@ -194,6 +204,7 @@ int main(int argc,char **argv) {
     assert(!tlou_runtime_thread_selftest());
     puts("PASS: guest return and explicit thread exit both run key cleanup");
     key_test();
+    sync_test();
     if (argc>1) check_log(argv[1]);
     return 0;
 }
