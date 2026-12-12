@@ -17,9 +17,11 @@ static unsigned heap_stage;
 static void tlou_boot_checkpoint(const char *message) {
     static const char *expected[]={
         "Module init: entered application heap registration",
-        "Module init: completed application heap registration"
+        "Module init: completed application heap registration",
+        "Module init: entered sceLibcHeapGetTraceInfo",
+        "Module init: returned from sceLibcHeapGetTraceInfo"
     };
-    assert(heap_stage<2 && !strcmp(message,expected[heap_stage]));
+    assert(heap_stage<sizeof expected/sizeof *expected && !strcmp(message,expected[heap_stage]));
     ++heap_stage;
 }
 /* Select the exact startup import table without using Windows host APIs. */
@@ -61,8 +63,11 @@ static void heap_sequence_test(uintptr_t registration,uintptr_t tracing) {
     reg(api);
     assert(heap_stage==2 && runtime_application_heap_api()==api);
     Trace trace=(Trace)tracing;
+    trace(NULL);
+    assert(heap_stage==2); /* No completed trace for a null destination. */
     uint64_t info[4]={32,UINT64_MAX,0,0};
     trace((unsigned char *)info);
+    assert(heap_stage==4);
     assert(info[0]==32 && !info[1] && info[2] && info[3] && info[2]!=info[3]);
     assert(runtime_application_heap_api()==api);
     assert(!tlou_boot_packaged_export("NWtTN10cJzE#libkernel",0));
@@ -212,6 +217,7 @@ static void key_test(void) {
 #include "app0-test.inc"
 #include "directory-test.inc"
 #include "temp0-test.inc"
+#include "temp-paths-test.inc"
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -238,10 +244,9 @@ static void check_log(const char *path) {
             assert(!tlou_boot_packaged_export(name,1));
             ++clock_hits;
         }
-        if ((index>=19 && index<=22) || index==189 || index==191 || index==421 ||
-            (index>=455 && index<=457) || index==461 || index==463 || index==582 ||
-            index==584 || index==675 ||
-            index==458 || index==460 || index==586 || index==587 || index==604 || index==674) {
+        if ((index>=19 && index<=22) || index==73 || (index>=189 && index<=191) ||
+            index==421 || (index>=455 && index<=463) || index==582 || index==584 ||
+            index==586 || index==587 || index==604 || index==674 || index==675) {
             assert(address && address==tlou_app0_import(name) && !tlou_boot_packaged_export(name,1));
             ++file_hits;
         }
@@ -257,7 +262,8 @@ static void check_log(const char *path) {
         }
         if (index==673) {
             assert(!strcmp(name,"NWtTN10cJzE#libSceLibcInternalExt"));
-            assert(address==(uintptr_t)heap_trace_info && !tlou_boot_packaged_export(name,1));
+            assert(startup_import(name,0)==(uintptr_t)heap_trace_info);
+            assert(address==(uintptr_t)traced_heap_info && !tlou_boot_packaged_export(name,1));
         }
         if (index>=415 && index<=419) {
             assert(address && address==runtime_sema_resolve(name));
@@ -277,7 +283,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=106 && file_hits==21 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=110 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -286,6 +292,7 @@ int main(int argc,char **argv) {
     app0_test();
     directory_test();
     temp0_test();
+    temp_paths_test();
     memory_test();
     thread_test();
     assert(!tlou_runtime_thread_selftest());

@@ -52,6 +52,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/file_read_abi.inc"
       "${TLOU_ROOT}/gow3_pc/src/file_write_abi.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/temp0.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/temp_paths.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_errno.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_sleep.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"

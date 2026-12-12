@@ -13,8 +13,19 @@ static ABI void traced_heap_registration(void **api) {
     guest_set_heap_api(api);
     tlou_boot_checkpoint("Module init: completed application heap registration");
 }
+/* An inventory hit alone cannot establish that the guest called the
+ * function. Trace the first non-null call only, without logging pointers
+ * or heap contents. A fault during the write leaves only the first marker. */
+static ABI void traced_heap_info(unsigned char *info) {
+    static unsigned seen;
+    int first=info && !__atomic_exchange_n(&seen,1,__ATOMIC_RELAXED);
+    if (first) tlou_boot_checkpoint("Module init: entered sceLibcHeapGetTraceInfo");
+    heap_trace_info(info);
+    if (first) tlou_boot_checkpoint("Module init: returned from sceLibcHeapGetTraceInfo");
+}
 uintptr_t tlou_boot_packaged_export(const char *name,int is_data) {
     uintptr_t startup=startup_import(name,is_data);
+    if (!is_data && startup==(uintptr_t)heap_trace_info) return (uintptr_t)traced_heap_info;
     if (is_data || startup) return startup;
     if (!strcmp(name,"kUpgrXIrz7Q#libkernel")) return (uintptr_t)module_info;
     if (!strcmp(name,"IuxnUuXk6Bg#libkernel")) return (uintptr_t)module_list;

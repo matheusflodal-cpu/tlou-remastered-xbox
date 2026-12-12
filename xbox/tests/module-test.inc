@@ -105,11 +105,11 @@ static void module_test(void) {
     /* Both function pointers are read back from the relocated image. */
     heap_sequence_test(slots[4],slots[2]);
     void **registered=runtime_application_heap_api();
-    assert(registered && heap_stage==2);
+    assert(registered && heap_stage==4);
     uint64_t trace_info[4]={32,UINT64_MAX,0,0};
     trace((unsigned char *)trace_info);
     assert(trace_info[0]==32 && !trace_info[1] && trace_info[2] && trace_info[3]);
-    assert(runtime_application_heap_api()==registered && heap_stage==2);
+    assert(runtime_application_heap_api()==registered && heap_stage==4);
     tls[0]=8192;
     assert(!tlou_boot_register_main(image,BYTES,segments,NSEG,tls));
     assert((uint32_t)at(base,0,&out.ex)==0x80020003u);

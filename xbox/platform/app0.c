@@ -27,6 +27,8 @@ static int windows_error(void) {
     case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return EACCES;
     case ERROR_ALREADY_EXISTS: case ERROR_FILE_EXISTS: return EEXIST;
     case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: return ENOSPC;
+    case ERROR_DIR_NOT_EMPTY: return ENOTEMPTY;
+    case ERROR_NOT_SAME_DEVICE: return EXDEV;
     case ERROR_DIRECTORY: return ENOTDIR;
     case ERROR_INVALID_NAME: return EINVAL;
     case ERROR_FILENAME_EXCED_RANGE: return ENAMETOOLONG;
@@ -46,7 +48,7 @@ static int host_info(HostFile h,int temp,GuestStat *s) {
     else if (!GetFileInformationByHandleEx(h,FileBasicInfo,&b,sizeof(b)) ||
              !GetFileInformationByHandleEx(h,FileStandardInfo,&f,sizeof(f))) error=windows_error();
     else if (b.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) error=EACCES;
-    else if (temp && !f.Directory && f.NumberOfLinks!=1) error=EACCES;
+    else if (temp && !f.Directory && f.NumberOfLinks>1) error=EACCES;
     if (error) return error;
     *s=(GuestStat){.mode=f.Directory ? 0040555 : 0100444,.nlink=(uint16_t)f.NumberOfLinks,
         .size=f.EndOfFile.QuadPart,.blocks=f.AllocationSize.QuadPart/512,.blksize=4096,
@@ -65,7 +67,12 @@ static int open_component(const wchar_t *path,int directory,int temp,int flags,H
     if (temp && (flags&3)) access|=GENERIC_WRITE;
     DWORD creation=OPEN_EXISTING;
     if (temp && (flags&0x200)) creation=(flags&0x800) ? CREATE_NEW : OPEN_ALWAYS;
-    HANDLE h=CreateFile2(path,access,FILE_SHARE_READ|(temp ? FILE_SHARE_WRITE : 0),creation,&p);
+    DWORD share=FILE_SHARE_READ;
+    if (temp) share|=FILE_SHARE_WRITE;
+    /* Keep directory ancestors pinned. Open temporary leaves may be
+     * renamed or unlinked without invalidating outstanding guest reads. */
+    if (temp && !directory) share|=FILE_SHARE_DELETE;
+    HANDLE h=CreateFile2(path,access,share,creation,&p);
     if (h==INVALID_HANDLE_VALUE) return windows_error();
     int error=host_info(h,temp,s);
     if (!error && directory && !(s->mode&0040000)) error=ENOTDIR;
@@ -73,32 +80,43 @@ static int open_component(const wchar_t *path,int directory,int temp,int flags,H
     *out=h;
     return 0;
 }
-static int host_open(char *relative,int temp,int flags,HostFile *out,GuestStat *s) {
-    const wchar_t *root=temp ? temp_root : app_root;
+typedef struct {
     wchar_t path[PATH_BYTES*2+1];
-    size_t n=wcslen(root);
-    memcpy(path,root,(n+1)*sizeof(*path));
     HostFile parents[PATH_BYTES/2];
-    unsigned count=0;
-    int error=0;
-    for (;;) {
+    unsigned count;
+} PinnedPath;
+static void unpin_path(PinnedPath *p) {
+    while (p->count) release_file(p->parents[--p->count]);
+}
+/* Input is the validated, slash-normalized path relative to a mounted
+ * root. Hold all checked ancestors until the final operation completes. */
+static int pin_path(PinnedPath *p,char *relative,int temp) {
+    const wchar_t *root=temp ? temp_root : app_root;
+    size_t n=wcslen(root);
+    memcpy(p->path,root,(n+1)*sizeof(*root));
+    p->count=0;
+    while (*relative) {
         char *slash=strchr(relative,'/');
         if (slash) *slash=0;
-        if (*relative) {
-            path[n++]=L'\\';
-            int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,relative,-1,path+n,
-                                         (int)(sizeof(path)/sizeof(*path)-n));
-            if (!len) { error=EINVAL; break; }
-            n+=(size_t)len-1;
-        }
-        HostFile h;
-        error=open_component(path,slash!=NULL,temp,slash ? 0 : flags,&h,s);
-        if (error) break;
-        if (!slash) { *out=h; break; }
-        parents[count++]=h;
+        p->path[n++]=L'\\';
+        int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,relative,-1,p->path+n,
+                                    (int)(sizeof(p->path)/sizeof(*p->path)-n));
+        if (!len) return EINVAL;
+        n+=(size_t)len-1;
+        if (!slash) break;
+        GuestStat stat;
+        int e=open_component(p->path,1,temp,0,&p->parents[p->count],&stat);
+        if (e) return e;
+        ++p->count;
         relative=slash+1;
     }
-    while (count) release_file(parents[--count]);
+    return 0;
+}
+static int host_open(char *relative,int temp,int flags,HostFile *out,GuestStat *s) {
+    PinnedPath p;
+    int error=pin_path(&p,relative,temp);
+    if (!error) error=open_component(p.path,0,temp,flags,out,s);
+    unpin_path(&p);
     return error;
 }
 static int64_t host_at(HostFile h,void *buf,uint32_t size,int64_t off) {
@@ -120,7 +138,7 @@ static int host_info(HostFile h,int temp,GuestStat *s) {
     struct stat st;
     if (fstat(h,&st)) return errno;
     if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return EACCES;
-    if (temp && S_ISREG(st.st_mode) && st.st_nlink!=1) return EACCES;
+    if (temp && S_ISREG(st.st_mode) && st.st_nlink>1) return EACCES;
     *s=(GuestStat){.dev=(uint32_t)st.st_dev,.ino=(uint32_t)st.st_ino,
         .mode=(uint16_t)(temp ? st.st_mode : st.st_mode & ~0222),.nlink=(uint16_t)st.st_nlink,
         .size=st.st_size,.blocks=st.st_blocks,.blksize=(uint32_t)st.st_blksize,
@@ -212,17 +230,7 @@ static int device_component(const char *part,size_t len) {
     return n==5 && (unsigned char)stem[3]==0xc2 && ((unsigned char)stem[4]==0xb9 ||
            (unsigned char)stem[4]==0xb2 || (unsigned char)stem[4]==0xb3);
 }
-static int lookup(const char *p,int flags,HostFile *h,GuestStat *s) {
-    if (!p) return EFAULT;
-    int temp=temp_path(p);
-    if (temp) {
-        if (temporary==INVALID_HOST) return ENOENT;
-        p+=6;
-    } else {
-        if (!game_path(p) || mounted==INVALID_HOST) return ENOENT;
-        if (*p=='/') p+=p[1]=='a' ? 5 : 8;
-    }
-    char rel[PATH_BYTES];
+static int relative_path(const char *p,char rel[PATH_BYTES],int *directory_only) {
     size_t n=0;
     while (*p) {
         if (*p=='/') { ++p; continue; }
@@ -235,17 +243,32 @@ static int lookup(const char *p,int flags,HostFile *h,GuestStat *s) {
         size_t len=(size_t)(p-start);
         if (len==1 && *start=='.') continue;
         if (p[-1]=='.' || p[-1]==' ' || device_component(start,len)) return EACCES;
-        if (n+len+(n!=0)>=sizeof(rel)) return ENAMETOOLONG;
+        if (n+len+(n!=0)>=PATH_BYTES) return ENAMETOOLONG;
         if (n) rel[n++]='/';
         memcpy(rel+n,start,len);
         n+=len;
     }
     rel[n]=0;
-    /* A directory-only request must never create or truncate a leaf. */
-    if (temp && (flags&(3|0x200|0x400)) && (!n || p[-1]=='/' ||
-        (p[-1]=='.' && p[-2]=='/') || (flags&0x20000))) return EISDIR;
+    *directory_only=!n || p[-1]=='/' || (p[-1]=='.' && p[-2]=='/');
+    return 0;
+}
+static int lookup(const char *p,int flags,HostFile *h,GuestStat *s) {
+    if (!p) return EFAULT;
+    int temp=temp_path(p);
+    if (temp) {
+        if (temporary==INVALID_HOST) return ENOENT;
+        p+=6;
+    } else {
+        if (!game_path(p) || mounted==INVALID_HOST) return ENOENT;
+        if (*p=='/') p+=p[1]=='a' ? 5 : 8;
+    }
+    char rel[PATH_BYTES];
+    int directory_only;
+    int e=relative_path(p,rel,&directory_only);
+    if (e) return e;
+    if (temp && (flags&(3|0x200|0x400)) && (directory_only || (flags&0x20000))) return EISDIR;
     int error=host_open(rel,temp,flags,h,s);
-    if (!error && n && p[-1]=='/' && (s->mode&0170000)!=0040000) {
+    if (!error && directory_only && (s->mode&0170000)!=0040000) {
         release_file(*h);
         return ENOTDIR;
     }
@@ -262,6 +285,7 @@ static void app_file_release(AppFile *f) {
     *f=(AppFile){0};
 }
 #include "temp0.inc"
+#include "temp_paths.inc"
 static int64_t do_open(const char *p,int flags,int mode) {
     (void)mode;
     int temp=temp_path(p);
@@ -364,6 +388,10 @@ static int64_t do_getdents(int fd,char *buffer,uint64_t n,int64_t *base) {
 #include "file_read_abi.inc"
 #include "file_write_abi.inc"
 uintptr_t tlou_app0_import(const char *name) {
+    if (!strcmp(name,"52NcYU9+lEo#libkernel")) return (uintptr_t)sce_rename;
+    if (!strcmp(name,"AUXVxWeJU-A#libkernel")) return (uintptr_t)sce_unlink;
+    if (!strcmp(name,"1-LFLmRFxxM#libkernel")) return (uintptr_t)sce_mkdir;
+    if (!strcmp(name,"naInUjYt3so#libkernel")) return (uintptr_t)sce_rmdir;
     if (!strcmp(name,"4wSze92BhLI#libkernel")) return (uintptr_t)sce_write;
     if (!strcmp(name,"nKWi-N2HBV4#libkernel")) return (uintptr_t)sce_pwrite;
     if (!strcmp(name,"VW3TVZiM4-E#libkernel")) return (uintptr_t)sce_ftruncate;

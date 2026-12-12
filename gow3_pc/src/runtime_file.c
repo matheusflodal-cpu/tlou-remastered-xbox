@@ -645,13 +645,9 @@ static int64_t do_access(const char *guest,int mode) {
 
 #include "file_read_abi.inc"
 #include "file_write_abi.inc"
-PAIR(rename,(const char *a,const char *b),(a,b))
 static ABI int64_t posix_access(const char *p,int m) { return posix(do_access(p,m)); }
-static ABI int64_t sce_mkdir(const char *p,int m) { return sce(path_op(p,0,m)); }
 static ABI int64_t posix_mkdir(const char *p,int m) { return posix(path_op(p,0,m)); }
-static ABI int64_t sce_rmdir(const char *p) { return sce(path_op(p,1,0)); }
 static ABI int64_t posix_rmdir(const char *p) { return posix(path_op(p,1,0)); }
-static ABI int64_t sce_unlink(const char *p) { return sce(path_op(p,2,0)); }
 static ABI int64_t posix_unlink(const char *p) { return posix(path_op(p,2,0)); }
 static ABI int32_t sce_check_reachability(const char *p) {
     GuestStat s; return (int32_t)sce(do_stat(p,&s));
