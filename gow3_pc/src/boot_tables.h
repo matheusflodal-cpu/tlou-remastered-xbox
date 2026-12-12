@@ -15,6 +15,23 @@ static inline int tlou_boot_mapped(const Segment *segments,uint64_t count,uint64
            address-segments[i].address<=segments[i].size-bytes) return 1;
     return 0;
 }
+/* Called on bounded segment records. The packaged loader maps X as RX
+ * and W as RW. A zero-permission segment protects whole pages, including
+ * its last partial page. Reject conflicting descriptions before copying
+ * TLS templates or publishing the process parameter address. */
+static inline int tlou_boot_readable(const Segment *segments,uint64_t count,
+                                     uint64_t address,uint64_t bytes,size_t page_size) {
+    if (!bytes) return 1;
+    if (!page_size || bytes>UINT64_MAX-address ||
+        !tlou_boot_mapped(segments,count,address,bytes)) return 0;
+    uint64_t first=address/page_size, last=(address+bytes-1)/page_size;
+    for (uint64_t i=0;i<count;++i) {
+        const Segment *s=&segments[i];
+        if (s->flags || !s->size) continue;
+        if (s->address/page_size<=last && (s->address+s->size-1)/page_size>=first) return 0;
+    }
+    return 1;
+}
 /* Reject conflicting mappings at a call target. Later protection changes
  * must not silently turn code into a data page. */
 static inline int tlou_boot_executable(const Segment *segments,uint64_t count,uint64_t address) {
@@ -107,13 +124,18 @@ static inline const char *tlou_boot_tables_read(TlouBootRead read,void *context,
             (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) return "bad relocation";
     }
     if (truncated) return "truncated boot tables";
+    if (boot.version>=4 && !tlou_boot_readable(segments,ns,main_tls[0],main_tls[1],page_size))
+        return "unreadable main TLS template";
     for (uint64_t m=0;m<module_count;++m) {
         const LinkedModule *x=&modules[m];
         if (!tlou_boot_executable(segments,ns,x->init)) return "module init is not executable";
         if (x->tls_module && !tlou_boot_mapped(segments,ns,x->tls_address,x->tls_memsz))
             return "unmapped module metadata";
+        if (x->tls_module && !tlou_boot_readable(segments,ns,x->tls_address,x->tls_filesz,page_size))
+            return "unreadable linked TLS template";
     }
-    if (module_count && !tlou_boot_mapped(segments,ns,procparam,64)) return "unmapped procparam";
+    if (module_count && !tlou_boot_readable(segments,ns,procparam,64,page_size))
+        return "unreadable procparam";
     for (uint64_t i=0;i<import_count;++i) {
         if (!bindings[i]) continue;
         if (!tlou_boot_mapped(segments,ns,bindings[i],1)) return "unmapped native export";

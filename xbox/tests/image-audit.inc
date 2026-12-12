@@ -2,7 +2,7 @@
 // Linux-only static audit. Optional paired mode uses a private non-executable
 // copy for a full patch rehearsal. Never invoke any code from the input.
 #include "../platform/image_coverage.h"
-extern "C" uint64_t audit_patch_tcb(unsigned char*,const Segment*,size_t);
+#include "../../gow3_pc/src/guest_tls.h"
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -144,7 +144,7 @@ extern "C" int audit_v57(const char* log_path,const char* image_path,const char*
         if (!relocate_game_image(base,h,ranges,records,names.get(),bindings.data(),kinds.data(),
                                  0x10000000,0x20000000,diagnostic))
             return audit_failure("relocation rehearsal failed");
-        const auto patched=audit_patch_tcb(base,ranges.data(),ranges.size());
+        const auto patched=tlou_patch_tcb_loads(base,ranges.data(),ranges.size(),0x1480);
         const auto report=red_zone_apply(zone.get(),base,base+rounded);
         if (!complete_red_zone(zone.get(),report) || report.groups!=groups || patched!=rewrites)
             return audit_failure("red-zone coverage or TCB count differs");

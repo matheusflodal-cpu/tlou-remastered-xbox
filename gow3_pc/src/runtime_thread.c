@@ -63,6 +63,7 @@ typedef struct GuestThread {
     jmp_buf exit_jump;
 #endif
     struct GuestThread *next;
+    uint64_t dtv[3]; /* Owned by this thread, like its TCB and fiber slot. */
 } GuestThread;
 
 #ifdef TLOU_UWP
@@ -122,8 +123,7 @@ static void attach(GuestThread *t) {
     }
     unsigned char *block=tls_block_alloc(allocation,alignment);
     if(!block) { fputs("Cannot allocate guest TLS\n",stderr); exit(1); }
-    static uint64_t dtv[3];
-    uint64_t *tcb=tlou_tls_init(block,offset,tls_template,(size_t)tls_filesz,dtv,t);
+    uint64_t *tcb=tlou_tls_init(block,offset,tls_template,(size_t)tls_filesz,t->dtv,t);
     t->tls_block=block; t->tcb=tcb;
     set_gs(tcb);
     current=t;
