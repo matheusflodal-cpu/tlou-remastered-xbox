@@ -6,6 +6,34 @@ const assert = require('node:assert/strict');
 const target = 'NWtTN10cJzE#libSceLibcInternalExt';
 const traceIn='Module init: entered sceLibcHeapGetTraceInfo';
 const traceOut='Module init: returned from sceLibcHeapGetTraceInfo';
+const complete='Module init: all linked initializers returned 0 (entry not called)';
+function linkedProgress(lines,moduleCount,stop) {
+  assert(moduleCount>=1 && moduleCount<=16,'Missing or invalid module count');
+  const events=lines.filter(l=>/^(Game module |Module init: )/.test(l));
+  const registration=events[0]?.match(/^Module init: registered prepared image as handle 0, segment records=(\d+)$/);
+  assert(registration && +registration[1]>=1 && +registration[1]<=64,'Missing main image registration');
+  let pos=1;
+  const expect=line=>assert.equal(events[pos++],line,'Unexpected initializer sequence at '+line);
+  for (let m=0;m<moduleCount;m++) {
+    const start=events[pos++]?.match(/^Game module (\d+) initializer: START offset=(\d+)$/);
+    assert(start && +start[1]===m && Number.isSafeInteger(+start[2]),'Missing or out-of-order initializer '+m);
+    if (!m) expect('Module init: attaching guest thread');
+    expect('Module init: calling guest initializer');
+    if (!m) {
+      expect('Module init: entered application heap registration');
+      expect('Module init: completed application heap registration');
+      expect(traceIn);
+      expect(traceOut);
+    }
+    if (stop && pos===events.length-1 && events[pos]===lines.at(-1)) {
+      return {completed:m,stoppedIn:m};
+    }
+    expect('Game module '+m+' initializer returned 0');
+  }
+  expect(complete);
+  assert(pos===events.length && lines.at(-1)===complete,'Unexpected end of initializer sequence');
+  return {completed:moduleCount};
+}
 function parse(raw) {
   const s = raw.replace(/\r/g,'').trim();
   assert.equal(s.match(/TLOU Xbox diagnostic:/g)?.length,1,'Expected one diagnostic run');
@@ -45,7 +73,16 @@ function parse(raw) {
   const returned=lines.indexOf(traceOut);
   const traced=entered>heap &&
     returned>entered && lines.lastIndexOf(traceIn)===entered && lines.lastIndexOf(traceOut)===returned;
-  return {entries,stop,version,traced,hostTraceRelocations,last:lines.at(-1),counts:inventory.slice(1).map(Number)};
+  const counts=inventory.slice(1).map(Number);
+  const tables=s.match(/^Game image tables: PASS, modules=(\d+) imports=(\d+) relocations=(\d+)$/m);
+  const layout=tables?.slice(1).map(Number);
+  let progress;
+  if (version>=79) {
+    assert(layout && layout[1]===counts.reduce((a,b)=>a+b,0),'Inconsistent import count');
+    assert(lines.includes('Game relocations applied: PASS, count='+layout[2]),'Inconsistent relocation count');
+    progress=linkedProgress(lines,layout[0],stop);
+  }
+  return {entries,stop,version,traced,hostTraceRelocations,last:lines.at(-1),counts,layout,progress};
 }
 function baseline(raw) {
   const p=parse(raw);
@@ -62,11 +99,13 @@ function compare(a,b) {
     const total=p=>p.counts.reduce((sum,n)=>sum+n,0);
     assert.equal(total(a),total(b),'Import inventory size changed');
   }
-  console.log({added,removed:diff(a,b),last:b.last,heapTraceReturned:b.traced,
-    hostTraceRelocations:b.hostTraceRelocations});
+  if (b.version>=79 && a.layout) assert.deepEqual(b.layout,a.layout,'Different prepared table counts');
+  if (file && next) console.log({added,removed:diff(a,b),last:b.last,heapTraceReturned:b.traced,
+    hostTraceRelocations:b.hostTraceRelocations,linkedModules:b.progress});
   assert.equal(added.length,0,'New pending symbols');
   assert(![...b.entries.values()].includes(target),'v57 blocker remains pending');
-  assert(b.stop || /^Game module 0 initializer returned 0$/.test(b.last),'Unconfirmed end of trace');
+  assert(b.stop || (b.version>=79 ? b.last===complete : b.last==='Game module 0 initializer returned 0'),
+    'Unconfirmed end of trace');
 }
 const [, ,file,next]=process.argv;
 if(file) {
@@ -113,5 +152,29 @@ if(file) {
       current.replace(traceOut,'')]) {
     assert.throws(()=>compare(p,parse(bad)));
   }
-  console.log('Self-tests passed');
+  const tables='Game image tables: PASS, modules=2 imports=718 relocations=75960';
+  const inFirst=current.replace('v77','v79').replace('Game relocations applied:',tables+'\nGame relocations applied:')
+    .replace('Game module 0 initializer: START',
+      'Module init: registered prepared image as handle 0, segment records=6\nGame module 0 initializer: START offset=28672\nModule init: attaching guest thread\nModule init: calling guest initializer');
+  const end0='Game module 0 initializer returned 0';
+  const start1='Game module 1 initializer: START offset=24592';
+  const end1='Game module 1 initializer returned 0';
+  const blocked='Module init: PENDING function mock0';
+  const inSecond=inFirst.replace(blocked,[end0,start1,'Module init: calling guest initializer',blocked].join('\n'));
+  const finished=inSecond.replace(blocked,end1+'\n'+complete);
+  assert.deepEqual(parse(inFirst).progress,{completed:0,stoppedIn:0});
+  assert.deepEqual(parse(inSecond).progress,{completed:1,stoppedIn:1});
+  assert.deepEqual(parse(finished).progress,{completed:2});
+  compare(p,parse(finished));
+  for (const bad of [inFirst.replace(blocked,end0),finished.replace(end0,''),
+      finished.replace(start1,'Game module 0 initializer: START offset=24592'),
+      finished.replace(end1,''),finished.replace(end1,end1+'\n'+end1),
+      finished.replace(end0,end0.replace('returned 0','returned -37')),
+      finished.replace(complete,''),finished.replace('modules=2','modules=1'),
+      finished.replace('imports=718','imports=717'),finished.replace('relocations=75960','relocations=1'),
+      finished.replace(tables,''),finished.replace('segment records=6','segment records=0'),finished.replace(start1,start1+'\nModule init: attaching guest thread'),
+      finished.replace(traceOut,'').replace(end0,end0+'\n'+traceOut)]) {
+    assert.throws(()=>parse(bad));
+  }
+  console.log('Self-tests passed (synthetic log fixtures only)');
 }

@@ -76,3 +76,25 @@ extern "C" void test_image_relocations(unsigned char* image, const TlouBootHeade
     assert(has("Pending import [673]: NWtTN10cJzE#libSceLibcInternalExt\r\n"));
     assert(has("Pending import [669]: -YTW+qXc3CQ#libkernel\r\n"));
 }
+
+#include "../platform/boot_initializers.h"
+extern "C" void test_init_plan(TlouInitPlan* plan,unsigned char* image,const TlouBootHeader* h,
+        const Segment* ranges,const LinkedModule* modules,uint64_t count) {
+    assert(count==2);
+    auto prepare=[&](const LinkedModule* records,uint64_t n) {
+        return tlou_boot_plan(plan,image,h->size,ranges,h->segments,records,n);
+    };
+    assert(!prepare(modules,0) && !plan->count);
+    assert(!prepare(modules,17) && !plan->count);
+    LinkedModule invalid[]={modules[0],modules[1]};
+    for (uint64_t offset : {uint64_t(0),uint64_t(8192),h->size,UINT64_MAX}) {
+        invalid[1].init=offset;
+        assert(!prepare(invalid,count) && !plan->count);
+    }
+    assert(prepare(modules,count) && plan->count==2);
+    for (unsigned i=0;i<count;++i) {
+        assert(plan->targets[i].offset==modules[i].init);
+        assert(plan->targets[i].entry==image+modules[i].init);
+        assert(plan->targets[i].entry!=image+h->entry);
+    }
+}

@@ -16,12 +16,13 @@ static void module_test(void) {
     static unsigned char image[BYTES];
     static const struct {
         char magic[8];
-        uint64_t header[6],meta[14],ranges[NSEG][3];
+        uint64_t header[6],meta[21],ranges[NSEG][3];
         char names[COUNT][128];
         uint64_t rel[NREL][4];
     } file={
         "G3PROBE5",{BYTES,24576,NSEG,NREL,COUNT,1},
-        {64,128,8,33,32,1, 28672,4096,28672,0,0,0,0, 0},
+        /* Deliberately reverse address order to verify link order. */
+        {64,128,8,33,32,2, 28672,4096,28672,0,0,0,0, 24592,4080,24592,0,0,0,0, 0},
         /* Executable ranges come last. A data-first truncation loses both. */
         {{0,4096,6},{4096,4096,4},{12288,4096,6},{16384,4096,4},
          {24576,4096,5},{28672,4096,1}},
@@ -44,7 +45,7 @@ static void module_test(void) {
     assert(tlou_boot_header_read(module_read,&input,&h)==TLOU_BOOT_OK);
     assert(!tlou_boot_tables_read(module_read,&input,&h,4096,segments,rel,names,
         linked,&modules,tls,&proc,bindings,kinds));
-    assert(!input.left && modules==1 && proc==64);
+    assert(!input.left && modules==2 && proc==64);
     test_image_relocations(image,&h,segments,rel,(const char (*)[128])names,bindings,kinds);
     assert(!heap_stage && !runtime_application_heap_api());
     puts("PASS: C++ relocation inventory, host/native precedence and missing data at 673");
@@ -135,7 +136,7 @@ static void module_test(void) {
     assert(!match(&custom,UINT64_MAX-7));
     assert(out.guard==UINT64_MAX);
     /* Both function pointers are read back from the relocated image. */
-    heap_sequence_test(slots[4],slots[2]);
+    initializer_test(image,&h,segments,linked,modules,slots[4],slots[2]);
     void **registered=runtime_application_heap_api();
     assert(registered && heap_stage==4);
     uint64_t trace_info[4]={32,UINT64_C(0xffffffff00000000),0,0};

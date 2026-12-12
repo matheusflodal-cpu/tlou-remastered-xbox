@@ -72,6 +72,8 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/import_names.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/boot_runtime.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/user_events.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/boot_initializers.h"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/boot_initializers.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/packaged_imports.inc"
       "${TLOU_ROOT}/gow3_pc/src/heap_trace.inc"
       "${TLOU_ROOT}/gow3_pc/src/startup_imports.inc"

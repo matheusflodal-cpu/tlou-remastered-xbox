@@ -18,8 +18,12 @@
 #endif
 
 #include "guest_tls.h"
-static unsigned heap_stage;
+static unsigned heap_stage,init_events;
+static char init_log[20][128];
 static void tlou_boot_checkpoint(const char *message) {
+    assert(init_events<20 && strlen(message)<sizeof init_log[0]);
+    strcpy(init_log[init_events++],message);
+    if (!strstr(message,"heap registration") && !strstr(message,"sceLibcHeapGetTraceInfo")) return;
     static const char *expected[]={
         "Module init: entered application heap registration",
         "Module init: completed application heap registration",
@@ -258,6 +262,7 @@ static void key_test(void) {
 #include "timezone-test.inc"
 #include "calendar-test.inc"
 #include "process-test.inc"
+#include "initializer-test.inc"
 #include "module-test.inc"
 #include "linked-tls-test.inc"
 #include "user-events-test.inc"

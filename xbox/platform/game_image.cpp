@@ -14,6 +14,7 @@ extern "C" {
 #include <string>
 #include <vector>
 #include "image_relocations.h"
+#include "boot_initializers.h"
 
 extern "C" void* tlou_uwp_low_map(size_t, int);
 
@@ -59,9 +60,8 @@ extern "C" void tlou_boot_terminal_fault(DWORD code, uintptr_t ip, uintptr_t add
         boot_log(std::string("Module init: PENDING data ") + import_names[(address - data_guard) / 4096]);
     std::_Exit(22);
 }
-static DWORD WINAPI first_initializer(void* entry) {
-    const int result = tlou_boot_guarded_init(entry);
-    boot_log("Game module 0 initializer returned " + std::to_string(result));
+static DWORD WINAPI linked_initializers(void* plan) {
+    const int result = tlou_boot_guarded_init(plan);
     std::_Exit(result == 0 ? 0 : 25);
 }
 static bool protect_region(void* base, size_t size, DWORD protection) {
@@ -186,7 +186,6 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
         !protect_region(thunks, count * 32, PAGE_EXECUTE_READ)) {
         log("Module init: FAILED image/stub protections"); return;
     }
-    bool init_executable = false;
     for (const auto& seg : segments) {
         const bool exec = (seg.flags & 1) != 0, write = (seg.flags & 2) != 0;
         const DWORD flags = exec ? PAGE_EXECUTE_READ : write ? PAGE_READWRITE :
@@ -194,10 +193,10 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
         if ((exec && write) || !protect_region(base + seg.address, seg.size, flags)) {
             log("Module init: FAILED segment permissions"); return;
         }
-        if (exec && modules[0].init >= seg.address && modules[0].init - seg.address < seg.size)
-            init_executable = true;
     }
-    if (!init_executable || !FlushInstructionCache(GetCurrentProcess(), nullptr, 0)) {
+    TlouInitPlan plan{};
+    if (!tlou_boot_plan(&plan,base,h.size,segments.data(),segments.size(),modules,module_count) ||
+        !FlushInstructionCache(GetCurrentProcess(), nullptr, 0)) {
         log("Module init: FAILED initializer address or instruction cache"); return;
     }
     if (tls[1] && !tlou_boot_mapped(segments.data(), segments.size(), tls[0], tls[1])) {
@@ -217,8 +216,7 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     runtime_set_main_tls(base + tls[0], tls[1], tls[2], tls[3]);
     boot_log = log; import_names = names.get(); import_count = h.imports;
     data_guard = reinterpret_cast<uintptr_t>(data.get());
-    log("Game module 0 initializer: START offset=" + std::to_string(modules[0].init));
-    HANDLE worker = CreateThread(nullptr, 4u << 20, first_initializer, base + modules[0].init, 0, nullptr);
+    HANDLE worker = CreateThread(nullptr, 4u << 20, linked_initializers, &plan, 0, nullptr);
     if (!worker) { log("Module init: FAILED creating thread"); std::_Exit(23); }
     const DWORD wait = WaitForSingleObject(worker, 10000);
     if (wait != WAIT_OBJECT_0) {

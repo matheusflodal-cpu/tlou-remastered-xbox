@@ -350,19 +350,13 @@ done:
 
 #include "thread_selftest.inc"
 
-/* System V boundary for the first linked-module initializer in the boot diagnostic. */
+/* TCB rewrite and System V boundary for the linked-module diagnostic. */
 uint32_t runtime_thread_tcb_offset(void);
 uint64_t tlou_boot_patch_tcb(unsigned char *image, const Segment *segments, size_t count) {
     return tlou_patch_tcb_loads(image,segments,count,runtime_thread_tcb_offset());
 }
 extern void tlou_boot_checkpoint(const char *message);
-int tlou_boot_call_init(void *entry) {
-    typedef int (ABI *Init)(uint64_t,void*,void*);
-    tlou_boot_checkpoint("Module init: attaching guest thread");
-    runtime_thread_attach_main();
-    tlou_boot_checkpoint("Module init: calling guest initializer");
-    return ((Init)entry)(0,NULL,NULL);
-}
+#include "boot_initializers.inc"
 extern void tlou_boot_pending_import(uint32_t index);
 ABI void tlou_boot_missing_function(uint32_t index) {
     tlou_boot_pending_import(index);
