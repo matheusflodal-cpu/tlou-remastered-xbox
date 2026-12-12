@@ -1,0 +1,305 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Read-only regular-file adapter for the packaged probe. Share guest stat,
+ * mount aliases and both ABI error conventions with runtime_file.c. Only
+ * the loader supplies a root. Never resolve a guest path from the host cwd. */
+#define _GNU_SOURCE
+#include "runtime.h"
+#include "guest_file.h"
+#include "rwlock_rp.h"
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
+#define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
+enum { PATH_BYTES=1024, FILE_LIMIT=1024 };
+
+#ifdef TLOU_UWP
+#include <wchar.h>
+typedef HANDLE HostFile;
+#define INVALID_HOST INVALID_HANDLE_VALUE
+static wchar_t root[PATH_BYTES];
+static HostFile mounted=INVALID_HOST;
+static void release_file(HostFile h) { CloseHandle(h); }
+static int windows_error(void) {
+    switch (GetLastError()) {
+    case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: return ENOENT;
+    case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return EACCES;
+    case ERROR_DIRECTORY: return ENOTDIR;
+    case ERROR_INVALID_NAME: return EINVAL;
+    case ERROR_FILENAME_EXCED_RANGE: return ENAMETOOLONG;
+    case ERROR_TOO_MANY_OPEN_FILES: return EMFILE;
+    default: return EIO;
+    }
+}
+static GuestTimespec guest_time(LARGE_INTEGER t) {
+    return (GuestTimespec){t.QuadPart/10000000-INT64_C(11644473600),
+                           (t.QuadPart%10000000)*100};
+}
+/* Open each component itself, rejecting junctions and symlinks. Keep
+ * parent handles open without delete sharing until the leaf is open. */
+static int open_component(const wchar_t *path,int directory,HostFile *out,GuestStat *s) {
+    CREATEFILE2_EXTENDED_PARAMETERS p={0};
+    p.dwSize=sizeof(p);
+    p.dwFileFlags=FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS;
+    HANDLE h=CreateFile2(path,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,&p);
+    if (h==INVALID_HANDLE_VALUE) return windows_error();
+    FILE_BASIC_INFO b;
+    FILE_STANDARD_INFO f;
+    int error=0;
+    if (GetFileType(h)!=FILE_TYPE_DISK) error=EACCES;
+    else if (!GetFileInformationByHandleEx(h,FileBasicInfo,&b,sizeof(b)) ||
+             !GetFileInformationByHandleEx(h,FileStandardInfo,&f,sizeof(f))) error=windows_error();
+    else if (b.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) error=EACCES;
+    else if (directory && !f.Directory) error=ENOTDIR;
+    if (error) { CloseHandle(h); return error; }
+    *s=(GuestStat){.mode=f.Directory ? 0040555 : 0100444,.nlink=(uint16_t)f.NumberOfLinks,
+        .size=f.EndOfFile.QuadPart,.blocks=f.AllocationSize.QuadPart/512,.blksize=4096,
+        .atime=guest_time(b.LastAccessTime),.mtime=guest_time(b.LastWriteTime),
+        .ctime=guest_time(b.ChangeTime),.birthtime=guest_time(b.CreationTime)};
+    *out=h;
+    return 0;
+}
+static int host_open(char *relative,HostFile *out,GuestStat *s) {
+    wchar_t path[PATH_BYTES*2+1];
+    size_t n=wcslen(root);
+    memcpy(path,root,(n+1)*sizeof(*path));
+    HostFile parents[PATH_BYTES/2];
+    unsigned count=0;
+    int error=0;
+    for (;;) {
+        char *slash=strchr(relative,'/');
+        if (slash) *slash=0;
+        if (*relative) {
+            path[n++]=L'\\';
+            int len=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,relative,-1,path+n,
+                                         (int)(sizeof(path)/sizeof(*path)-n));
+            if (!len) { error=EINVAL; break; }
+            n+=(size_t)len-1;
+        }
+        HostFile h;
+        error=open_component(path,slash!=NULL,&h,s);
+        if (error) break;
+        if (!slash) { *out=h; break; }
+        parents[count++]=h;
+        relative=slash+1;
+    }
+    while (count) release_file(parents[--count]);
+    return error;
+}
+static int64_t host_at(HostFile h,void *buf,uint32_t size,int64_t off) {
+    LARGE_INTEGER pos;
+    pos.QuadPart=off;
+    DWORD n=0;
+    if (!SetFilePointerEx(h,pos,NULL,FILE_BEGIN) || !ReadFile(h,buf,size,&n,NULL))
+        return -windows_error();
+    return n;
+}
+#else
+#include <fcntl.h>
+#include <unistd.h>
+typedef int HostFile;
+#define INVALID_HOST (-1)
+static HostFile mounted=INVALID_HOST;
+static void release_file(HostFile h) { close(h); }
+static int host_open(char *relative,HostFile *out,GuestStat *s) {
+    int dir=mounted;
+    for (;;) {
+        char *slash=strchr(relative,'/');
+        if (slash) *slash=0;
+        int h=openat(dir,*relative ? relative : ".",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|
+                     O_NONBLOCK|(slash ? O_DIRECTORY : 0));
+        int e=errno;
+        if (dir!=mounted) close(dir);
+        if (h<0) return e;
+        if (!slash) {
+            struct stat st;
+            if (fstat(h,&st)) { e=errno; close(h); return e; }
+            if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) { close(h); return EACCES; }
+            *s=(GuestStat){.dev=(uint32_t)st.st_dev,.ino=(uint32_t)st.st_ino,
+                .mode=(uint16_t)(st.st_mode & ~0222),.nlink=(uint16_t)st.st_nlink,
+                .size=st.st_size,.blocks=st.st_blocks,.blksize=(uint32_t)st.st_blksize,
+                .atime={st.st_atim.tv_sec,st.st_atim.tv_nsec},
+                .mtime={st.st_mtim.tv_sec,st.st_mtim.tv_nsec},
+                .ctime={st.st_ctim.tv_sec,st.st_ctim.tv_nsec}};
+            s->birthtime=s->ctime;
+            *out=h;
+            return 0;
+        }
+        dir=h;
+        relative=slash+1;
+    }
+}
+static int64_t host_at(HostFile h,void *buf,uint32_t size,int64_t off) {
+    ssize_t n=pread(h,buf,size,off);
+    return n<0 ? -errno : n;
+}
+#endif
+
+typedef struct { int used; HostFile h; GuestStat stat; int64_t pos; } AppFile;
+static AppFile files[FILE_LIMIT];
+static RpWaitMutex guard=RP_MUTEX_INIT;
+/* Configuration precedes worker creation. A failed mount must not retain
+ * the previous title's root. A null root explicitly detaches the mount. */
+#ifdef TLOU_UWP
+int tlou_app0_mount(const wchar_t *path) {
+#else
+int tlou_app0_mount(const char *path) {
+#endif
+    for (int i=3;i<FILE_LIMIT;i++) if (files[i].used) return EBUSY;
+    if (mounted!=INVALID_HOST) release_file(mounted);
+    mounted=INVALID_HOST;
+    if (!path) return 0;
+#ifdef TLOU_UWP
+    size_t n=wcslen(path);
+    if (n>=PATH_BYTES) return ENAMETOOLONG;
+    memcpy(root,path,(n+1)*sizeof(*root));
+    GuestStat s;
+    return open_component(root,1,&mounted,&s);
+#else
+    mounted=open(path,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    return mounted<0 ? errno : 0;
+#endif
+}
+/* A DOS device name can bypass ordinary path interpretation on Windows.
+ * Apply the same filtering on both hosts before opening any component. */
+static int device_component(const char *part,size_t len) {
+    char stem[8]={0};
+    size_t n=0;
+    while (n<len && part[n]!='.' && part[n]!=' ') {
+        if (n>=sizeof(stem)-1) return 0;
+        unsigned char c=(unsigned char)part[n];
+        stem[n++]=(char)(c>='a' && c<='z' ? c-'a'+'A' : c);
+    }
+    if (!strcmp(stem,"CON") || !strcmp(stem,"PRN") || !strcmp(stem,"AUX") ||
+        !strcmp(stem,"NUL") || !strcmp(stem,"CONIN$") || !strcmp(stem,"CONOUT$")) return 1;
+    if (strncmp(stem,"COM",3) && strncmp(stem,"LPT",3)) return 0;
+    if (n==4 && stem[3]>='0' && stem[3]<='9') return 1;
+    return n==5 && (unsigned char)stem[3]==0xc2 && ((unsigned char)stem[4]==0xb9 ||
+           (unsigned char)stem[4]==0xb2 || (unsigned char)stem[4]==0xb3);
+}
+static int lookup(const char *p,HostFile *h,GuestStat *s) {
+    if (!p) return EFAULT;
+    if (!game_path(p) || mounted==INVALID_HOST) return ENOENT;
+    if (*p=='/') p+=p[1]=='a' ? 5 : 8;
+    char rel[PATH_BYTES];
+    size_t n=0;
+    while (*p) {
+        if (*p=='/') { ++p; continue; }
+        const char *start=p;
+        while (*p && *p!='/') {
+            if ((unsigned char)*p<32 || strchr("\\:*?\"<>|",*p)) return EACCES;
+            if (p-start>=PATH_BYTES-1) return ENAMETOOLONG;
+            ++p;
+        }
+        size_t len=(size_t)(p-start);
+        if (len==1 && *start=='.') continue;
+        if (p[-1]=='.' || p[-1]==' ' || device_component(start,len)) return EACCES;
+        if (n+len+(n!=0)>=sizeof(rel)) return ENAMETOOLONG;
+        if (n) rel[n++]='/';
+        memcpy(rel+n,start,len);
+        n+=len;
+    }
+    rel[n]=0;
+    int error=host_open(rel,h,s);
+    if (!error && n && p[-1]=='/' && (s->mode&0170000)!=0040000) {
+        release_file(*h);
+        return ENOTDIR;
+    }
+    return error;
+}
+static AppFile *descriptor(int fd) {
+    return fd>=3 && fd<FILE_LIMIT && files[fd].used ? &files[fd] : NULL;
+}
+static int is_dir(const GuestStat *s) { return (s->mode&0170000)==0040000; }
+static int64_t do_open(const char *p,int flags,int mode) {
+    (void)mode;
+    if (flags&(3|8|0x200|0x400|0x800)) return -EROFS;
+    if (flags&~(4|0x80|0x20000)) return -EINVAL;
+    AppFile f={.used=1};
+    int e=lookup(p,&f.h,&f.stat);
+    if (e) return -e;
+    if (is_dir(&f.stat) || (flags&0x20000)) {
+        release_file(f.h);
+        return is_dir(&f.stat) ? -EISDIR : -ENOTDIR;
+    }
+    rp_wait_lock(&guard);
+    int fd=3;
+    while (fd<FILE_LIMIT && files[fd].used) ++fd;
+    if (fd<FILE_LIMIT) files[fd]=f;
+    rp_wait_unlock(&guard);
+    if (fd==FILE_LIMIT) { release_file(f.h); return -EMFILE; }
+    return fd;
+}
+static int64_t do_close(int fd) {
+    rp_wait_lock(&guard);
+    AppFile *f=descriptor(fd);
+    if (f) { release_file(f->h); f->used=0; }
+    rp_wait_unlock(&guard);
+    return f ? 0 : -EBADF;
+}
+static int64_t do_fstat(int fd,GuestStat *s) {
+    if (!s) return -EFAULT;
+    rp_wait_lock(&guard);
+    AppFile *f=descriptor(fd);
+    if (f) *s=f->stat;
+    rp_wait_unlock(&guard);
+    return f ? 0 : -EBADF;
+}
+static int64_t do_stat(const char *p,GuestStat *s) {
+    if (!s) return -EFAULT;
+    HostFile h;
+    int e=lookup(p,&h,s);
+    if (!e) release_file(h);
+    return -e;
+}
+static int64_t do_lseek(int fd,int64_t offset,int whence) {
+    rp_wait_lock(&guard);
+    AppFile *f=descriptor(fd);
+    int64_t r=-EBADF;
+    if (f) {
+        int64_t base=whence==2 ? f->stat.size : whence==1 ? f->pos : 0;
+        if (whence<0 || whence>2 || offset < -base) r=-EINVAL;
+        else if (offset>INT64_MAX-base) r=-EOVERFLOW;
+        else r=f->pos=base+offset;
+    }
+    rp_wait_unlock(&guard);
+    return r;
+}
+/* Each read uses an explicit host offset. The lock serializes close and
+ * cursor changes, including the Win32 seek/read pair. */
+static int64_t transfer(int fd,void *buf,uint64_t size,int64_t off,int advance) {
+    rp_wait_lock(&guard);
+    AppFile *f=descriptor(fd);
+    int64_t r=-EBADF;
+    if (f) {
+        if (advance) off=f->pos;
+        if (off<0 || size>INT64_MAX) r=-EINVAL;
+        else if (size && !buf) r=-EFAULT;
+        else if (!size || off>=f->stat.size) r=0;
+        else {
+            uint32_t count=(uint32_t)(size>0x7ffff000 ? 0x7ffff000 : size);
+            if (count>f->stat.size-off) count=(uint32_t)(f->stat.size-off);
+            r=host_at(f->h,buf,count,off);
+            if (advance && r>0) f->pos+=r;
+        }
+    }
+    rp_wait_unlock(&guard);
+    return r;
+}
+static int64_t do_read(int fd,void *buf,uint64_t n) { return transfer(fd,buf,n,0,1); }
+static int64_t do_pread(int fd,void *buf,uint64_t n,int64_t off) { return transfer(fd,buf,n,off,0); }
+#include "file_read_abi.inc"
+uintptr_t tlou_app0_import(const char *name) {
+    if (!strcmp(name,"1G3lF1Gg1k8#libkernel")) return (uintptr_t)sce_open;
+    if (!strcmp(name,"UK2Tl2DWUns#libkernel")) return (uintptr_t)sce_close;
+    if (!strcmp(name,"Cg4srZ6TKbU#libkernel")) return (uintptr_t)sce_read;
+    if (!strcmp(name,"eV9wAD2riIA#libkernel")) return (uintptr_t)sce_stat;
+    if (!strcmp(name,"kBwCPsYX-m4#libkernel")) return (uintptr_t)sce_fstat;
+    if (!strcmp(name,"+r3rMFwItV4#libkernel")) return (uintptr_t)sce_pread;
+    if (!strcmp(name,"oib76F-12fk#libkernel")) return (uintptr_t)sce_lseek;
+    if (!strcmp(name,"wuCroIGjt2g#libScePosix")) return (uintptr_t)posix_open;
+    if (!strcmp(name,"bY-PO6JhzhQ#libScePosix")) return (uintptr_t)posix_close;
+    if (!strcmp(name,"Oy6IpwgtYOk#libScePosix")) return (uintptr_t)posix_lseek;
+    if (!strcmp(name,"AqBioC2vF3I#libScePosix") ||
+        !strcmp(name,"DRuBt2pvICk#libkernel")) return (uintptr_t)posix_read;
+    return 0;
+}

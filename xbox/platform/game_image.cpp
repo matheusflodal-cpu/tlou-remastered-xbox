@@ -30,6 +30,7 @@ extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t
 extern "C" void runtime_set_procparam(void*);
 
 extern "C" int tlou_boot_register_main(unsigned char*,uint64_t,const Segment*,uint64_t,const uint64_t*);
+extern "C" int tlou_app0_mount(const wchar_t*);
 extern "C" uint64_t tlou_boot_clock_start(void);
 extern "C" void tlou_boot_seed_canary(uint64_t);
 
@@ -210,6 +211,10 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
         log("Module init: FAILED generating stack guard"); return;
     }
+    const auto app0 = std::filesystem::path(path).parent_path() / L"app0";
+    const int mount_error = tlou_app0_mount(app0.c_str());
+    if (mount_error) log("Guest /app0 unavailable, host errno " + std::to_string(mount_error));
+    else log("Guest /app0 and /hostapp mounted read-only from LocalState/app0");
     tlou_boot_seed_canary(seed);
     const uint64_t hz = tlou_boot_clock_start();
     if (hz) log("Guest clock: measured TSC Hz=" + std::to_string(hz));

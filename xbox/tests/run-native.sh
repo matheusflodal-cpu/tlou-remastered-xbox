@@ -22,6 +22,7 @@ for backend in desktop monitor; do
     define=
     if [ "$backend" = monitor ]; then define=-DTLOU_TEST_MONITOR; fi
     compile_test $define xbox/tests/boot-runtime.c xbox/platform/guest_clock.c \
+        xbox/platform/app0.c gow3_pc/src/runtime_file.c \
         gow3_pc/src/runtime_memory.c \
         gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_mutex.c \
         gow3_pc/src/runtime_rwlock.c gow3_pc/src/runtime_sema.c -o "$build/boot"

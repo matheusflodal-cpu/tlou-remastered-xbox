@@ -6,6 +6,7 @@
 #include "user_events.inc"
 
 uint64_t tlou_boot_clock_start(void);
+uintptr_t tlou_app0_import(const char *name);
 uintptr_t tlou_boot_clock_import(const char *name);
 
 uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid) {
@@ -24,6 +25,8 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 
 uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
+    uintptr_t file=tlou_app0_import(name);
+    if (file) return file;
     uintptr_t timer=tlou_boot_clock_import(name);
     if (timer) return timer;
     uintptr_t event=eq_import(name);

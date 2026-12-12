@@ -38,18 +38,7 @@ typedef struct stat HostStat;
 #define MAX_FILES 1024
 #define MAX_MOUNTS 16
 
-typedef struct { int64_t sec, nsec; } GuestTimespec;
-typedef struct {
-    uint32_t dev, ino;
-    uint16_t mode, nlink;
-    uint32_t uid, gid, rdev;
-    GuestTimespec atime, mtime, ctime;
-    int64_t size, blocks;
-    uint32_t blksize, flags, gen;
-    int32_t lspare;
-    GuestTimespec birthtime;
-} GuestStat;
-_Static_assert(sizeof(GuestStat)==120,"FreeBSD stat layout");
+#include "guest_file.h"
 
 typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Listing;
 typedef struct { int used, host, traced; Listing *dir; size_t position; char path[512]; } File;
@@ -357,13 +346,6 @@ static int file_trace_line(void) {
     return 1;
 }
 static int file_traced(int fd) { File *f=(fd>=3 && fd<MAX_FILES) ? &files[fd] : NULL; return f && f->used && f->traced; }
-/* Game mounts (including linked mod overlays) are read-only. Saves use other mounts. */
-static int game_path(const char *p) {
-    if (!p || !*p) return 0;
-    if (*p!='/') return 1;
-    return (!strncmp(p,"/app0",5) && (!p[5] || p[5]=='/')) ||
-           (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/'));
-}
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
 static int64_t do_open(const char *guest,int flags,int mode) {
     if (game_path(guest) && (flags & (3|0x8|0x200|0x400|0x800))) return -EROFS;
@@ -684,21 +666,9 @@ static int64_t do_access(const char *guest,int mode) {
     return r;
 }
 
-/* Convention adapters: sceKernel* -> Orbis error codes, POSIX -> -1 + errno. */
-static int64_t sce(int64_t r) { return r<0 ? ERR(runtime_guest_errno((int)-r)) : r; }
-static int64_t posix(int64_t r) { if (r<0) { *runtime_errno()=runtime_guest_errno((int)-r); return -1; } return r; }
-#define PAIR(name,params,args) \
-    static ABI int64_t sce_##name params { return sce(do_##name args); } \
-    static ABI int64_t posix_##name params { return posix(do_##name args); }
-PAIR(open,(const char *p,int f,int m),(p,f,m))
-PAIR(close,(int fd),(fd))
-PAIR(read,(int fd,void *b,uint64_t n),(fd,b,n))
-PAIR(pread,(int fd,void *b,uint64_t n,int64_t o),(fd,b,n,o))
+#include "file_read_abi.inc"
 PAIR(write,(int fd,const void *b,uint64_t n),(fd,b,n))
 PAIR(pwrite,(int fd,const void *b,uint64_t n,int64_t o),(fd,b,n,o))
-PAIR(lseek,(int fd,int64_t o,int w),(fd,o,w))
-PAIR(fstat,(int fd,GuestStat *s),(fd,s))
-PAIR(stat,(const char *p,GuestStat *s),(p,s))
 PAIR(getdents,(int fd,char *b,uint64_t n,int64_t *base),(fd,b,n,base))
 PAIR(rename,(const char *a,const char *b),(a,b))
 PAIR(ftruncate,(int fd,int64_t l),(fd,l))
