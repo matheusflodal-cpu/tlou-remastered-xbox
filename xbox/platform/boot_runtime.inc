@@ -3,6 +3,7 @@
  * The desktop runtime supplies its own runtime_lookup when runtime.c is linked. */
 #include "import_symbols.inc"
 #include "thread_keys.inc"
+#include "user_events.inc"
 
 uint64_t tlou_boot_clock_start(void);
 uintptr_t tlou_boot_clock_import(const char *name);
@@ -25,6 +26,8 @@ uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
     uintptr_t timer=tlou_boot_clock_import(name);
     if (timer) return timer;
+    uintptr_t event=eq_import(name);
+    if (event) return event;
     char buffer[128];
     const char *key=canonical_name(name,buffer);
     if (key!=name) {
