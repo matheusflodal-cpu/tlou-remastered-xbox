@@ -50,6 +50,8 @@ foreach(source IN ITEMS
       "${CMAKE_CURRENT_LIST_DIR}/platform/app0_directory.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/directory_batch.h"
       "${TLOU_ROOT}/gow3_pc/src/file_read_abi.inc"
+      "${TLOU_ROOT}/gow3_pc/src/file_write_abi.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/temp0.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_errno.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_sleep.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"

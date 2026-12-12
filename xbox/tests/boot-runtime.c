@@ -211,6 +211,7 @@ static void key_test(void) {
 #include "user-events-test.inc"
 #include "app0-test.inc"
 #include "directory-test.inc"
+#include "temp0-test.inc"
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -237,7 +238,9 @@ static void check_log(const char *path) {
             assert(!tlou_boot_packaged_export(name,1));
             ++clock_hits;
         }
-        if ((index>=19 && index<=22) || index==189 || index==421 || index==455 ||
+        if ((index>=19 && index<=22) || index==189 || index==191 || index==421 ||
+            (index>=455 && index<=457) || index==461 || index==463 || index==582 ||
+            index==584 || index==675 ||
             index==458 || index==460 || index==586 || index==587 || index==604 || index==674) {
             assert(address && address==tlou_app0_import(name) && !tlou_boot_packaged_export(name,1));
             ++file_hits;
@@ -274,7 +277,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=98 && file_hits==13 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=106 && file_hits==21 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -282,6 +285,7 @@ int main(int argc,char **argv) {
     user_events_test();
     app0_test();
     directory_test();
+    temp0_test();
     memory_test();
     thread_test();
     assert(!tlou_runtime_thread_selftest());

@@ -644,12 +644,8 @@ static int64_t do_access(const char *guest,int mode) {
 }
 
 #include "file_read_abi.inc"
-PAIR(write,(int fd,const void *b,uint64_t n),(fd,b,n))
-PAIR(pwrite,(int fd,const void *b,uint64_t n,int64_t o),(fd,b,n,o))
+#include "file_write_abi.inc"
 PAIR(rename,(const char *a,const char *b),(a,b))
-PAIR(ftruncate,(int fd,int64_t l),(fd,l))
-PAIR(truncate,(const char *p,int64_t l),(p,l))
-PAIR(fsync,(int fd),(fd))
 static ABI int64_t posix_access(const char *p,int m) { return posix(do_access(p,m)); }
 static ABI int64_t sce_mkdir(const char *p,int m) { return sce(path_op(p,0,m)); }
 static ABI int64_t posix_mkdir(const char *p,int m) { return posix(path_op(p,0,m)); }

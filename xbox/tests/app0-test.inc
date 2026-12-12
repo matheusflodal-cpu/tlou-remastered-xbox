@@ -38,7 +38,7 @@ static void app0_test(void) {
     FileRead internal=FFN(FileRead,"DRuBt2pvICk#libkernel");
     FileSeek pseek=FFN(FileSeek,"Oy6IpwgtYOk#libScePosix");
     assert(!tlou_boot_packaged_export("1G3lF1Gg1k8#libScePosix",0));
-    assert(!tlou_boot_packaged_export("4wSze92BhLI#libkernel",0));
+    assert(!tlou_boot_packaged_export("4wSze92BhLI#libScePosix",0));
     char root[]="/tmp/tlou-files-XXXXXX",path[128],sub[128],link[128],alias[128];
     assert(mkdtemp(root));
     snprintf(sub,sizeof sub,"%s/test",root);

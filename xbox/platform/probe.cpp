@@ -220,6 +220,7 @@ static bool test_loader_low_map() {
     return ok;
 }
 
+extern "C" int tlou_temp0_mount(const wchar_t*);
 void inspect_game_image(const std::wstring&, void (*)(const std::string&));
 
 static void run_diagnostics() {
@@ -229,6 +230,16 @@ static void run_diagnostics() {
         checkpoint("Worker: apartment initialized");
         try {
             const auto local = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+            try {
+                const auto scratch = winrt::Windows::Storage::ApplicationData::Current().TemporaryFolder();
+                const auto temp = scratch.CreateFolderAsync(L"tlou-temp0",
+                    winrt::Windows::Storage::CreationCollisionOption::OpenIfExists).get();
+                const int err = tlou_temp0_mount(temp.Path().c_str());
+                if (err) checkpoint("Guest /temp0 unavailable, host errno " + std::to_string(err));
+                else checkpoint("Guest /temp0 mounted separately in TemporaryFolder/tlou-temp0");
+            } catch (const winrt::hresult_error&) {
+                checkpoint("Guest /temp0 unavailable, temporary folder creation failed");
+            }
             inspect_game_image(std::wstring(local.Path().c_str()) + L"\\boot-linked.bin",
                                [](const std::string& message) { checkpoint(message); });
         } catch (const std::exception& e) {
@@ -363,7 +374,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v67 (prepared game image diagnostic)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v68 (prepared game image diagnostic)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }
