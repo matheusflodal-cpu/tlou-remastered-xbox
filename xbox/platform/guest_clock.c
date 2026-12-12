@@ -21,6 +21,7 @@
 #include "guest_usage.inc"
 #include "guest_timezone.inc"
 #include "guest_calendar.inc"
+#include "guest_rtc_now.inc"
 
 static uint64_t epoch_ns, cycles_per_second;
 #ifdef TLOU_UWP
@@ -167,6 +168,8 @@ static ABI int32_t guest_pagesize(void) { return 16384; }
 
 uintptr_t tlou_boot_clock_import(const char *name) {
     /* Exact scopes only. Both imported spellings of clock_gettime occur. */
+    if (!strcmp(name,"ZPD1YOKI+Kw#libSceRtc")) return (uintptr_t)rtc_current_local;
+    if (!strcmp(name,"18B2NS1y9UU#libSceRtc")) return (uintptr_t)rtc_current_tick;
     if (!strcmp(name,"BtqmpTRXHgk#libSceRtc")) return (uintptr_t)rtc_get_time_t;
     if (!strcmp(name,"ueega6v3GUw#libSceRtc")) return (uintptr_t)rtc_set_tick;
     if (!strcmp(name,"07O525HgICs#libSceRtc")) return (uintptr_t)rtc_add_seconds;

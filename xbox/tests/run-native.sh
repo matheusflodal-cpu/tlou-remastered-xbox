@@ -17,7 +17,8 @@ compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
 compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"
 # The desktop service table includes the same heap trace implementation.
 compile_test -c gow3_pc/src/runtime_services.c -o "$build/services.o"
-compile_test -c gow3_pc/src/runtime_rtc.c -o "$build/rtc.o"
+compile_test xbox/tests/pc-rtc.c gow3_pc/src/runtime_rtc.c gow3_pc/src/runtime.c -o "$build/pc-rtc"
+timeout 10s "$build/pc-rtc"
 "$build/heap"
 # Exercise both PC wall-time paths before the packaged resolver.
 compile_test xbox/tests/pc-timezone.c gow3_pc/src/runtime_time.c \

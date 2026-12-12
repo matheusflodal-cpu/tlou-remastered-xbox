@@ -48,6 +48,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_usage.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_timezone.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_calendar.inc"
+      "${TLOU_ROOT}/gow3_pc/src/guest_rtc_now.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_signal_mask.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_file.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_directory.h"

@@ -70,11 +70,20 @@ static void clock_test(void) {
     TimeOfDay tod=(TimeOfDay)require_function("n88vx3C5nW8#libkernel");
     KernelTimeOfDay ktod=(KernelTimeOfDay)require_function("ejekcaNQNq0#libkernel");
     assert((uint32_t)ktod(NULL)==0x80020016u);
-    time_t before=time(NULL);
-    assert(!tod(&tv,&zone) && tv.sec>=before && tv.sec<=time(NULL));
+    /* time(NULL) can still report the previous second at a rollover.
+     * Bracket the calls at the actual precision of the guest timeval. */
+    int64_t before=realtime_us();
+    assert(!tod(&tv,&zone));
+    int64_t observed=tv.sec*1000000+tv.usec;
+    assert(before<=observed && observed<=realtime_us());
     assert(tv.usec>=0 && tv.usec<1000000 && zone.minuteswest>=-840 && zone.minuteswest<=840);
-    assert(!ktod(&tv) && tv.sec>=before && tv.sec<=time(NULL));
-    assert(clock_ns(kernel,9)/1000000000>=(uint64_t)before);
+    before=realtime_us();
+    assert(!ktod(&tv));
+    observed=tv.sec*1000000+tv.usec;
+    assert(before<=observed && observed<=realtime_us());
+    before=realtime_us();
+    observed=(int64_t)(clock_ns(kernel,9)/1000);
+    assert(before<=observed && observed<=realtime_us());
     uint64_t elapsed0=clock_ns(kernel,15), us0=process();
     uint64_t outer0=tsc(), t0=clock_ns(kernel,4), ticks0=tsc();
     GuestTimespec request={0,1500001}, rem={-1,-1};

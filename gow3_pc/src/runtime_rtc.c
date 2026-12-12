@@ -10,10 +10,8 @@
 #include "guest_clock.h"
 #include "guest_calendar.inc"
 
-static uint64_t now_utc(void) {
-    struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts);
-    return UNIX_EPOCH_TICKS+(uint64_t)ts.tv_sec*1000000u+(uint64_t)ts.tv_nsec/1000u;
-}
+#include "guest_rtc_now.inc"
+
 /* Offset of local time from UTC at the given UTC tick, in microseconds. */
 static int64_t local_offset(uint64_t utc) {
     time_t seconds=(time_t)((int64_t)(utc-UNIX_EPOCH_TICKS)/1000000);
@@ -26,18 +24,16 @@ static int64_t local_offset(uint64_t utc) {
 #endif
 }
 
-static ABI int32_t rtc_current_local(DateTime *t) {
-    if (!t) return ERR_INVALID_POINTER;
-    uint64_t utc=now_utc();
-    from_tick((uint64_t)((int64_t)utc+local_offset(utc)),t);
-    return 0;
-}
 static ABI int32_t rtc_current_clock(DateTime *t, int32_t minutes) {
     if (!t) return ERR_INVALID_POINTER;
-    from_tick((uint64_t)((int64_t)now_utc()+(int64_t)minutes*60000000),t);
+    uint64_t utc;
+    int32_t e=rtc_current_tick(&utc);
+    if (e) return e;
+    int64_t local=(int64_t)utc+(int64_t)minutes*60000000;
+    if ((uint64_t)local>=RTC_LIMIT) return RTC_INVALID_VALUE;
+    from_tick((uint64_t)local,t);
     return 0;
 }
-static ABI int32_t rtc_current_tick(uint64_t *tick) { if (!tick) return ERR_INVALID_POINTER; *tick=now_utc(); return 0; }
 static ABI int32_t rtc_utc_to_local(const uint64_t *utc, uint64_t *local) {
     if (!utc || !local) return ERR_INVALID_POINTER;
     *local=(uint64_t)((int64_t)*utc+local_offset(*utc)); return 0;
@@ -80,12 +76,23 @@ static int32_t rfc2822(char *out, uint64_t utc, int64_t offset) {
 /* The given UTC tick (NULL = now) in local time, or at a time zone given in minutes east. */
 static ABI int32_t rtc_rfc2822_local(char *out, const uint64_t *utc_tick) {
     if (!out) return ERR_INVALID_POINTER;
-    uint64_t utc=utc_tick ? *utc_tick : now_utc();
+    uint64_t utc;
+    if (utc_tick) utc=*utc_tick;
+    else {
+        int32_t e=rtc_current_tick(&utc);
+        if (e) return e;
+    }
     return rfc2822(out,utc,local_offset(utc));
 }
 static ABI int32_t rtc_rfc2822(char *out, const uint64_t *utc_tick, int32_t minutes) {
     if (!out) return ERR_INVALID_POINTER;
-    return rfc2822(out,utc_tick ? *utc_tick : now_utc(),(int64_t)minutes*60000000);
+    uint64_t utc;
+    if (utc_tick) utc=*utc_tick;
+    else {
+        int32_t e=rtc_current_tick(&utc);
+        if (e) return e;
+    }
+    return rfc2822(out,utc,(int64_t)minutes*60000000);
 }
 /* RFC 3339 ("2026-09-25T12:00:00.5+03:00", "...Z") or RFC 2822 ("Wed, 25 Sep 2026 12:00:00
  * +0300", the day name optional) into a UTC tick. */
@@ -125,7 +132,7 @@ static ABI int32_t rtc_parse_date_time(uint64_t *utc, const char *text) {
 
 static const RuntimeExport exports[]={
     {"sceRtcGetCurrentClockLocalTime",rtc_current_local}, {"sceRtcGetCurrentClock",rtc_current_clock},
-    {"sceRtcGetCurrentTick",rtc_current_tick}, {"sceRtcGetCurrentNetworkTick",rtc_current_tick},
+    {"sceRtcGetCurrentTick",rtc_current_tick},
     {"sceRtcConvertUtcToLocalTime",rtc_utc_to_local}, {"sceRtcConvertLocalTimeToUtc",rtc_local_to_utc},
     {"sceRtcGetDayOfWeek",rtc_day_of_week}, {"sceRtcGetTick",rtc_get_tick}, {"sceRtcSetTick",rtc_set_tick},
     {"sceRtcGetTickResolution",rtc_tick_resolution}, {"sceRtcSetTime_t",rtc_set_time_t},
