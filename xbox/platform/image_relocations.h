@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -7,6 +8,28 @@
 
 extern "C" uintptr_t tlou_boot_packaged_export(const char*, int);
 using BootLog = void (*)(const std::string&);
+
+// The inventory describes a usable heap binding only if its eight bytes
+// survive all writes, including local relocations omitted from the inventory.
+// Run after boot_tables.h has bounded every target and name index.
+static bool separate_heap_slots(const std::vector<Reloc>& records,const char (*names)[128]) {
+    auto heap=[&](const Reloc& r) {
+        return r.kind && (!std::strcmp(names[r.value],"NWtTN10cJzE#libSceLibcInternalExt") ||
+                          !std::strcmp(names[r.value],"p5EcQeEeJAE#libkernel"));
+    };
+    std::vector<uint64_t> slots;
+    for (const auto& r:records) if (heap(r)) slots.push_back(r.target);
+    if (slots.empty()) return true;
+    std::sort(slots.begin(),slots.end());
+    for (size_t i=1;i<slots.size();++i)
+        if (slots[i]-slots[i-1]<8) return false;
+    for (const auto& r:records) {
+        if (heap(r)) continue;
+        auto it=std::lower_bound(slots.begin(),slots.end(),r.target>7?r.target-7:0);
+        if (it!=slots.end() && *it<r.target+8) return false;
+    }
+    return true;
+}
 
 // Inputs must already have passed tlou_boot_tables_read. A relocation
 // record describes a binding, never a call to the resolved function.
@@ -20,6 +43,10 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
     std::vector<TraceCounts> trace(h.imports);
     std::vector<unsigned> status(h.imports);
     log("Game relocations: START");
+    if (!separate_heap_slots(relocs,names)) {
+        log("Game relocations: FAILED overlapping heap relocation");
+        return false;
+    }
     for (size_t i = 0; i < relocs.size(); ++i) {
         const auto& r = relocs[i];
         uintptr_t value{};

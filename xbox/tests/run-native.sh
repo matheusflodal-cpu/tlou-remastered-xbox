@@ -1,9 +1,14 @@
 #!/bin/sh
-# Linux x86-64. Optional argument: path to the original v57 probe log.
+# Linux x86-64. Optional arguments: original v57 log, then a local
+# boot-linked.bin for a read-only table audit. The guest is never executed.
 set -eu
-if [ "$#" -gt 0 ]; then
-    case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
-fi
+if [ "$#" -gt 2 ]; then echo "usage: $0 [probe.log [boot-linked.bin]]" >&2; exit 2; fi
+absolute_input() {
+    case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac
+}
+image=
+if [ "$#" -eq 2 ]; then image=$(absolute_input "$2"); fi
+if [ "$#" -gt 0 ]; then set -- "$(absolute_input "$1")"; fi
 cd "$(dirname "$0")/../.."
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
@@ -59,4 +64,8 @@ for backend in desktop monitor; do
 done
 node xbox/tests/verify-nids.cjs "$@"
 node xbox/tests/probe-regression.cjs
-if [ "$#" -gt 0 ]; then node xbox/tests/probe-regression.cjs "$1"; fi
+if [ "$#" -gt 0 ]; then
+    node xbox/tests/probe-regression.cjs "$1"
+    node xbox/tests/audit-fixture.cjs "$build/boot" "$1"
+    if [ -n "$image" ]; then timeout 30s "$build/boot" --audit-v57 "$1" "$image"; fi
+fi

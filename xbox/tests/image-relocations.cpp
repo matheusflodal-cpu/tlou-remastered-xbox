@@ -35,6 +35,19 @@ extern "C" void test_image_relocations(unsigned char* image, const TlouBootHeade
                                    0x1000,0x2000,capture);
     };
     auto has=[](const char* s) { return output.find(s)!=std::string::npos; };
+    // Neither an earlier write nor a later write may straddle a heap slot.
+    // Validation must fail before any image bytes are changed.
+    std::vector<unsigned char> before(image,image+h.size);
+    for (const auto slot:{528u,544u}) {
+        for (int delta=-7;delta<=7;++delta) {
+            Reloc collision{static_cast<uint64_t>(int(slot)+delta),0,64,0};
+            if (delta<0) rel.insert(rel.begin(),collision);
+            else rel.push_back(collision);
+            assert(!apply() && has("overlapping heap relocation"));
+            assert(!has("inventory:") && !std::memcmp(image,before.data(),h.size));
+            rel.assign(records,records+header->relocs);
+        }
+    }
     // The host function must win even if there is a native function too.
     targets[673]=28672;
     types[673]=1;
@@ -98,3 +111,5 @@ extern "C" void test_init_plan(TlouInitPlan* plan,unsigned char* image,const Tlo
         assert(plan->targets[i].entry!=image+h->entry);
     }
 }
+
+#include "image-audit.inc"

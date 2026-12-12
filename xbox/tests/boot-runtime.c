@@ -361,7 +361,10 @@ static void check_log(const char *path) {
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
     assert(scanned==553 && hits>=135 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
+int audit_v57(const char *,const char *);
 int main(int argc,char **argv) {
+    if (argc==4 && !strcmp(argv[1],"--audit-v57")) return audit_v57(argv[2],argv[3]);
+    if (argc>2) return 2;
     clock_test();
     calendar_test();
     assert(!tlou_boot_packaged_export("ZPD1YOKI+Kw#libkernel",0));

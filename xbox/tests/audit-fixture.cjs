@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Use only names from the baseline log. The offsets, kinds, native bindings
+// and sparse zero payload are synthetic. No fixture inventory is published.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {spawnSync}=require('node:child_process');
+const [binary,baseline]=process.argv.slice(2);
+const log=fs.readFileSync(baseline,'utf8');
+const names=Array.from({length:718},(_,i)=>'fixture'+i+'#test');
+for(const [,index,name] of log.matchAll(/^Pending import \[(\d+)\]: (\S+)/gm)) names[+index]=name;
+names[0]='p5EcQeEeJAE#libkernel';
+const count=75960, bytes=1048576;
+const header=[bytes,0,4,count,names.length,1];
+const meta=[4096,0,0,0,0,2,
+  8192,4096,8192,0,0,0,0,12288,4096,12288,0,0,0,0,
+  2,1,8192,1,673,12288,1];
+const ranges=[0,4096,5,4096,4096,6,8192,8192,5,16384,bytes-16384,6];
+const words=[...header,...meta,...ranges];
+const strings=8+words.length*8,records=strings+128*names.length;
+const file=Buffer.alloc(records+count*32);
+const set=(at,n)=>file.writeBigUInt64LE(BigInt(n),at);
+file.write('G3PROBE5');
+words.forEach((n,i)=>set(8+i*8,n));
+names.forEach((s,i)=>file.write(s,strings+i*128,127));
+const slot=i=>16384+i*8;
+const put=(i,target,kind,value)=>[target,kind,value,0].forEach((x,k)=>set(records+i*32+k*8,x));
+for(let i=0;i<count;i++) put(i,slot(i),i<names.length?1:0,i<names.length?i:0);
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tlou-audit-'));
+try {
+  const image=path.join(dir,'synthetic.bin'),fixture=path.join(dir,'synthetic.log');
+  fs.writeFileSync(fixture,log.replace(/bytes=\d+ entry offset=\d+/,'bytes='+bytes+' entry offset=0')
+    .replace(/initializer: START offset=\d+/,'initializer: START offset=8192'));
+  function run(error,extra=0) {
+    fs.writeFileSync(image,file);
+    fs.truncateSync(image,file.length+bytes+extra);
+    const r=spawnSync(binary,['--audit-v57',fixture,image],{encoding:'utf8',timeout:10000});
+    if(r.error) throw r.error;
+    assert.equal(r.status,error?2:0,r.stderr);
+    if(error) {
+      assert(r.stderr.includes(error),r.stderr);
+      assert(!r.stdout.includes('previously-pending-bound='));
+    } else {
+      assert(r.stdout.includes('Static [673] functions=1 data=0 source=host'));
+      assert(r.stdout.includes('Static [669] functions=1 data=0 source=pending'));
+      assert(r.stdout.includes('native=1 '));
+    }
+  }
+  run();
+  run('payload length',-1);
+  run('payload length',1);
+  file[strings+450*128]^=1;
+  run('scoped NID mismatch');
+  file[strings+450*128]^=1;
+  put(673,slot(673),2,673);
+  run('native export kind/range mismatch');
+  put(673,slot(673),0,0);
+  run('heap imports');
+  put(673,slot(673),1,673);
+  put(0,slot(0),2,0);
+  run('heap imports');
+  put(0,slot(0),1,0);
+  for(const delta of [-7,0,7]) {
+    put(count-1,slot(673)+delta,0,0);
+    run('overlapping heap relocation');
+  }
+  put(count-1,slot(count-1),0,0);
+  put(2,slot(2),0,0);
+  run('unreferenced');
+  console.log('PASS: static audit of synthetic G3PROBE5 metadata and ten rejection cases (no guest execution)');
+} finally {
+  fs.rmSync(dir,{recursive:true,force:true});
+}
