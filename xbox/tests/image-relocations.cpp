@@ -49,6 +49,22 @@ extern "C" void test_image_relocations(unsigned char* image, const TlouBootHeade
             rel.assign(records,records+header->relocs);
         }
     }
+    // A one-byte no-access segment changes the entire second page.
+    // Keep the pointer mapped in the first segment, even across the boundary.
+    segments[0].size=8192;
+    segments[1]={4096,1,0};
+    for (const auto index:{2u,4u}) {
+        for (unsigned offset=4089;offset<=4096;++offset) {
+            rel[index].target=offset;
+            assert(!apply() && has("unreadable heap relocation"));
+            assert(!has("inventory:") && !std::memcmp(image,before.data(),h.size));
+        }
+        rel[index].target=4088;
+        assert(!heap_slot_error(segments,rel,names));
+        rel[index]=records[index];
+    }
+    segments.assign(ranges,ranges+h.segments);
+    std::puts("PASS: 16 inaccessible heap slots rejected before writes and two readable boundaries");
     // A bad record after both heap slots must leave the whole image untouched.
     targets[673]=28672;
     types[673]=1;

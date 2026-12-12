@@ -38,19 +38,26 @@ static bool intact_heap_functions(const unsigned char* image,const std::vector<R
     return true;
 }
 
-static bool separate_heap_slots(const std::vector<Reloc>& records,const char (*names)[128]) {
+// The pre-patch mapping is writable even for slots that will become
+// inaccessible. Check both pages of a straddling pointer before any write.
+static const char* heap_slot_error(const std::vector<Segment>& segments,
+        const std::vector<Reloc>& records,const char (*names)[128]) {
     std::vector<uint64_t> slots;
-    for (const auto& r:records) if (heap_import(r,names)) slots.push_back(r.target);
-    if (slots.empty()) return true;
+    for (const auto& r:records) if (heap_import(r,names)) {
+        if (!tlou_boot_readable(segments.data(),segments.size(),r.target,8,4096))
+            return "unreadable heap relocation";
+        slots.push_back(r.target);
+    }
+    if (slots.empty()) return nullptr;
     std::sort(slots.begin(),slots.end());
     for (size_t i=1;i<slots.size();++i)
-        if (slots[i]-slots[i-1]<8) return false;
+        if (slots[i]-slots[i-1]<8) return "overlapping heap relocation";
     for (const auto& r:records) {
         if (heap_import(r,names)) continue;
         auto it=std::lower_bound(slots.begin(),slots.end(),r.target>7?r.target-7:0);
-        if (it!=slots.end() && *it<r.target+8) return false;
+        if (it!=slots.end() && *it<r.target+8) return "overlapping heap relocation";
     }
-    return true;
+    return nullptr;
 }
 
 // Inputs must already have passed tlou_boot_tables_read. A relocation
@@ -65,8 +72,8 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
     std::vector<TraceCounts> trace(h.imports);
     std::vector<unsigned> status(h.imports);
     log("Game relocations: START");
-    if (!separate_heap_slots(relocs,names)) {
-        log("Game relocations: FAILED overlapping heap relocation");
+    if (const char* error=heap_slot_error(segments,relocs,names)) {
+        log(std::string("Game relocations: FAILED ")+error);
         return false;
     }
     // Resolve once and defer all writes until even the last record is valid.

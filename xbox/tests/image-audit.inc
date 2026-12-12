@@ -92,7 +92,7 @@ extern "C" int audit_v57(const char* log_path,const char* image_path,const char*
         reg=i;
     }
     if (reg==h.imports) return audit_failure("missing heap registration");
-    if (!separate_heap_slots(records,names.get())) return audit_failure("overlapping heap relocation");
+    if (const char* error=heap_slot_error(ranges,records,names.get())) return audit_failure(error);
     const bool calibrated=tlou_boot_clock_start()!=0;
     std::vector<AuditCounts> usage(h.imports);
     for (const auto& r:records) {

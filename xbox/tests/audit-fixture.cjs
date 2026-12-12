@@ -87,6 +87,9 @@ try {
   put(2,slot(2),0,0);
   run('unreferenced');
   put(2,slot(2),1,2);
+  set(strings-8,0); // mapped targets become inaccessible after protection
+  run('unreadable heap relocation');
+  set(strings-8,6);
   const payload=Buffer.alloc(bytes);
   payload.set([0x65,0x48,0x8b,0x04,0x25,0,0,0,0],64);
   const table=Buffer.alloc(56+80+16+32);
@@ -126,7 +129,7 @@ try {
   fs.writeFileSync(zone,table);
   run('red-zone layout',0,true);
   console.log('PASS: synthetic paired audit, immutable files, SHA-256, TCB and patch coverage');
-  console.log('PASS: static audit of synthetic G3PROBE5 metadata and ten rejection cases (no guest execution)');
+  console.log('PASS: static audit of synthetic G3PROBE5 metadata and eleven rejection cases (no guest execution)');
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }
