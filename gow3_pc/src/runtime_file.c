@@ -40,7 +40,7 @@ typedef struct stat HostStat;
 
 #include "guest_file.h"
 
-typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Listing;
+#include "guest_directory.h"
 typedef struct { int used, host, traced; Listing *dir; size_t position; char path[512]; } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
@@ -220,7 +220,6 @@ static int host_flags(int flags) {
 #endif
     return r|O_CLOEXEC;
 }
-static void free_listing(Listing *l) { if (l) { free(l->names); free(l->offsets); free(l->types); free(l); } }
 static Listing *list_directory(const char *path) {
     DIR *d=opendir(path);
     if (!d) return NULL;
@@ -580,29 +579,7 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
 static int64_t do_getdents(int fd,char *buffer,uint64_t size,int64_t *basep) {
     pthread_mutex_lock(&lock);
     File *f=get(fd);
-    int64_t result=0;
-    if (!f) result=-EBADF;
-    else if (!f->dir) result=-EINVAL;
-    else if (!buffer) result=-EFAULT;
-    else if (size<512) result=-EINVAL;
-    else {
-        if (basep) *basep=(int64_t)f->position;
-        uint64_t written=0;
-        while (f->position<f->dir->count) {
-            const char *name=f->dir->names+f->dir->offsets[f->position];
-            size_t n=strlen(name); if (n>255) n=255;
-            uint16_t reclen=(uint16_t)((8+n+1+7)&~(size_t)7);
-            if (written+reclen>size) break;
-            char *p=buffer+written;
-            memset(p,0,reclen);
-            uint32_t ino=(uint32_t)f->position+1;
-            memcpy(p,&ino,4); memcpy(p+4,&reclen,2);
-            p[6]=(char)f->dir->types[f->position]; p[7]=(char)n;
-            memcpy(p+8,name,n);
-            written+=reclen; ++f->position;
-        }
-        result=(int64_t)written;
-    }
+    int64_t result=f ? listing_read(f->dir,&f->position,buffer,size,basep) : -EBADF;
     pthread_mutex_unlock(&lock);
     return result;
 }
@@ -669,7 +646,6 @@ static int64_t do_access(const char *guest,int mode) {
 #include "file_read_abi.inc"
 PAIR(write,(int fd,const void *b,uint64_t n),(fd,b,n))
 PAIR(pwrite,(int fd,const void *b,uint64_t n,int64_t o),(fd,b,n,o))
-PAIR(getdents,(int fd,char *b,uint64_t n,int64_t *base),(fd,b,n,base))
 PAIR(rename,(const char *a,const char *b),(a,b))
 PAIR(ftruncate,(int fd,int64_t l),(fd,l))
 PAIR(truncate,(const char *p,int64_t l),(p,l))

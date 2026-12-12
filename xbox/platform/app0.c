@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Read-only regular-file adapter for the packaged probe. Share guest stat,
+/* Read-only file and directory adapter for the packaged probe. Share guest stat,
  * mount aliases and both ABI error conventions with runtime_file.c. Only
  * the loader supplies a root. Never resolve a guest path from the host cwd. */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "guest_file.h"
+#include "guest_directory.h"
 #include "rwlock_rp.h"
 #include <errno.h>
 #include <string.h>
@@ -134,7 +135,7 @@ static int64_t host_at(HostFile h,void *buf,uint32_t size,int64_t off) {
 }
 #endif
 
-typedef struct { int used; HostFile h; GuestStat stat; int64_t pos; } AppFile;
+typedef struct { int used; HostFile h; GuestStat stat; int64_t pos; Listing *dir; size_t cursor; } AppFile;
 static AppFile files[FILE_LIMIT];
 static RpWaitMutex guard=RP_MUTEX_INIT;
 /* Configuration precedes worker creation. A failed mount must not retain
@@ -210,6 +211,12 @@ static AppFile *descriptor(int fd) {
     return fd>=3 && fd<FILE_LIMIT && files[fd].used ? &files[fd] : NULL;
 }
 static int is_dir(const GuestStat *s) { return (s->mode&0170000)==0040000; }
+#include "app0_directory.inc"
+static void app_file_release(AppFile *f) {
+    release_file(f->h);
+    free_listing(f->dir);
+    *f=(AppFile){0};
+}
 static int64_t do_open(const char *p,int flags,int mode) {
     (void)mode;
     if (flags&(3|8|0x200|0x400|0x800)) return -EROFS;
@@ -217,22 +224,21 @@ static int64_t do_open(const char *p,int flags,int mode) {
     AppFile f={.used=1};
     int e=lookup(p,&f.h,&f.stat);
     if (e) return -e;
-    if (is_dir(&f.stat) || (flags&0x20000)) {
-        release_file(f.h);
-        return is_dir(&f.stat) ? -EISDIR : -ENOTDIR;
-    }
+    if (is_dir(&f.stat)) e=app_directory(f.h,&f.dir);
+    else if (flags&0x20000) e=ENOTDIR;
+    if (e) { app_file_release(&f); return -e; }
     rp_wait_lock(&guard);
     int fd=3;
     while (fd<FILE_LIMIT && files[fd].used) ++fd;
     if (fd<FILE_LIMIT) files[fd]=f;
     rp_wait_unlock(&guard);
-    if (fd==FILE_LIMIT) { release_file(f.h); return -EMFILE; }
+    if (fd==FILE_LIMIT) { app_file_release(&f); return -EMFILE; }
     return fd;
 }
 static int64_t do_close(int fd) {
     rp_wait_lock(&guard);
     AppFile *f=descriptor(fd);
-    if (f) { release_file(f->h); f->used=0; }
+    if (f) app_file_release(f);
     rp_wait_unlock(&guard);
     return f ? 0 : -EBADF;
 }
@@ -255,7 +261,10 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
     rp_wait_lock(&guard);
     AppFile *f=descriptor(fd);
     int64_t r=-EBADF;
-    if (f) {
+    if (f && f->dir) {
+        if (whence || offset<0) r=-EINVAL;
+        else { f->cursor=(size_t)offset; r=offset; }
+    } else if (f) {
         int64_t base=whence==2 ? f->stat.size : whence==1 ? f->pos : 0;
         if (whence<0 || whence>2 || offset < -base) r=-EINVAL;
         else if (offset>INT64_MAX-base) r=-EOVERFLOW;
@@ -270,7 +279,8 @@ static int64_t transfer(int fd,void *buf,uint64_t size,int64_t off,int advance) 
     rp_wait_lock(&guard);
     AppFile *f=descriptor(fd);
     int64_t r=-EBADF;
-    if (f) {
+    if (f && f->dir) r=-EISDIR;
+    else if (f) {
         if (advance) off=f->pos;
         if (off<0 || size>INT64_MAX) r=-EINVAL;
         else if (size && !buf) r=-EFAULT;
@@ -287,8 +297,16 @@ static int64_t transfer(int fd,void *buf,uint64_t size,int64_t off,int advance) 
 }
 static int64_t do_read(int fd,void *buf,uint64_t n) { return transfer(fd,buf,n,0,1); }
 static int64_t do_pread(int fd,void *buf,uint64_t n,int64_t off) { return transfer(fd,buf,n,off,0); }
+static int64_t do_getdents(int fd,char *buffer,uint64_t n,int64_t *base) {
+    rp_wait_lock(&guard);
+    AppFile *f=descriptor(fd);
+    int64_t result=f ? listing_read(f->dir,&f->cursor,buffer,n,base) : -EBADF;
+    rp_wait_unlock(&guard);
+    return result;
+}
 #include "file_read_abi.inc"
 uintptr_t tlou_app0_import(const char *name) {
+    if (!strcmp(name,"taRWhTJFTgE#libkernel")) return (uintptr_t)sce_getdents;
     if (!strcmp(name,"1G3lF1Gg1k8#libkernel")) return (uintptr_t)sce_open;
     if (!strcmp(name,"UK2Tl2DWUns#libkernel")) return (uintptr_t)sce_close;
     if (!strcmp(name,"Cg4srZ6TKbU#libkernel")) return (uintptr_t)sce_read;

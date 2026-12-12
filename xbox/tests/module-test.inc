@@ -10,7 +10,7 @@ static size_t module_read(void *context,void *out,size_t n) {
     return n;
 }
 static void module_test(void) {
-    enum { COUNT=688, NSEG=6, NREL=4, BYTES=32768 };
+    enum { COUNT=688, NSEG=6, NREL=7, BYTES=32768 };
     static unsigned char image[BYTES];
     static const struct {
         char magic[8];
@@ -23,9 +23,13 @@ static void module_test(void) {
         /* Executable ranges come last. A data-first truncation loses both. */
         {{0,4096,6},{4096,4096,4},{12288,4096,6},{16384,4096,4},
          {24576,4096,5},{28672,4096,1}},
-        {[297]="kUpgrXIrz7Q#libkernel",[298]="IuxnUuXk6Bg#libkernel",
+        /* Slot 0 is a local fixture choice for registration. The log gives
+         * indices only for pending imports, including 669 and 673. */
+        {[0]="p5EcQeEeJAE#libkernel",[669]="-YTW+qXc3CQ#libkernel",
+         [297]="kUpgrXIrz7Q#libkernel",[298]="IuxnUuXk6Bg#libkernel",
          [673]="NWtTN10cJzE#libSceLibcInternalExt",[687]="f7KBOafysXo#libkernel"},
-        {{512,1,297,0},{520,1,298,0},{528,1,673,0},{536,1,687,0}}
+        {{512,1,297,0},{520,1,298,0},{528,1,673,0},{536,1,687,0},
+         {544,1,0,0},{552,2,673,9},{560,1,669,0}}
     };
     ModuleInput input={(const unsigned char *)&file,sizeof file};
     TlouBootHeader h={0};
@@ -45,7 +49,13 @@ static void module_test(void) {
         assert(!tlou_boot_reloc_resolve(&rel[i],(uintptr_t)image,0x1000,0x2000,4096,
             segments,NSEG,(const char (*)[128])names,bindings,kinds,1,
             tlou_boot_packaged_export,&address,&resolved));
-        assert(resolved && address==require_function(names[rel[i].value]));
+        if (i==5) {
+            /* The same NID imported as data must keep its own data trap. */
+            assert(!resolved && address==0x2000+4096*673+9);
+        } else if (i==6) {
+            /* Missing segment ABI remains on its original function trap. */
+            assert(!resolved && address==0x1000+32*669);
+        } else assert(resolved && address==require_function(names[rel[i].value]));
         tlou_boot_reloc_write(image,&rel[i],address);
         memcpy(&slots[i],image+rel[i].target,sizeof slots[i]);
         assert(slots[i]==address);
@@ -92,10 +102,14 @@ static void module_test(void) {
     assert(out.ex.tls_index==1 && out.ex.tls_init==base+128 && out.ex.tls_filesz==8);
     assert(out.ex.tls_memsz==33 && out.ex.tls_align==32 && out.ex.tls_offset==64);
     assert(!out.ex.init && !out.ex.eh_frame);
-    assert(heap_stage==2);
+    /* Both function pointers are read back from the relocated image. */
+    heap_sequence_test(slots[4],slots[2]);
+    void **registered=runtime_application_heap_api();
+    assert(registered && heap_stage==2);
     uint64_t trace_info[4]={32,UINT64_MAX,0,0};
     trace((unsigned char *)trace_info);
     assert(trace_info[0]==32 && !trace_info[1] && trace_info[2] && trace_info[3]);
+    assert(runtime_application_heap_api()==registered && heap_stage==2);
     tls[0]=8192;
     assert(!tlou_boot_register_main(image,BYTES,segments,NSEG,tls));
     assert((uint32_t)at(base,0,&out.ex)==0x80020003u);

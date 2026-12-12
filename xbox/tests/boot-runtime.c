@@ -50,15 +50,17 @@ static uintptr_t require_function(const char *name) {
 }
 /* Reproduce the v57 checkpoint sequence with a synthetic API table.
  * This is an ABI test, not a call into the game initializer. */
-static void heap_sequence_test(void) {
+static void heap_sequence_test(uintptr_t registration,uintptr_t tracing) {
     typedef void (ABI *Register)(void **);
     typedef void (ABI *Trace)(unsigned char *);
     static void *api[8];
-    Register reg=(Register)require_function("p5EcQeEeJAE#libkernel");
-    assert(!runtime_application_heap_api());
+    assert(registration==require_function("p5EcQeEeJAE#libkernel"));
+    assert(tracing==require_function("NWtTN10cJzE#libSceLibcInternalExt"));
+    Register reg=(Register)registration;
+    assert(!heap_stage && !runtime_application_heap_api());
     reg(api);
     assert(heap_stage==2 && runtime_application_heap_api()==api);
-    Trace trace=(Trace)require_function("NWtTN10cJzE#libSceLibcInternalExt");
+    Trace trace=(Trace)tracing;
     uint64_t info[4]={32,UINT64_MAX,0,0};
     trace((unsigned char *)info);
     assert(info[0]==32 && !info[1] && info[2] && info[3] && info[2]!=info[3]);
@@ -208,6 +210,7 @@ static void key_test(void) {
 #include "module-test.inc"
 #include "user-events-test.inc"
 #include "app0-test.inc"
+#include "directory-test.inc"
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -235,7 +238,7 @@ static void check_log(const char *path) {
             ++clock_hits;
         }
         if ((index>=19 && index<=22) || index==189 || index==421 || index==455 ||
-            index==460 || index==586 || index==587 || index==604 || index==674) {
+            index==458 || index==460 || index==586 || index==587 || index==604 || index==674) {
             assert(address && address==tlou_app0_import(name) && !tlou_boot_packaged_export(name,1));
             ++file_hits;
         }
@@ -271,14 +274,14 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=97 && file_hits==12 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=98 && file_hits==13 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
-    heap_sequence_test();
     module_test();
     user_events_test();
     app0_test();
+    directory_test();
     memory_test();
     thread_test();
     assert(!tlou_runtime_thread_selftest());

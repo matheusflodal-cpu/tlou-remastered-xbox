@@ -65,7 +65,7 @@ static void app0_test(void) {
     assert(out.guard==UINT64_MAX && !(out.s.mode&0222));
     assert(!kstat("./test//file",&out.s) && out.s.size==reference.size);
     assert(!kstat("/app0",&out.s) && S_ISDIR(out.s.mode));
-    assert(kopen("/app0/test",0,0)==FERR(21) && kopen(name,0x20000,0)==FERR(20));
+    assert(kopen(name,0x20000,0)==FERR(20));
     char x[9]={0},y[9]={0};
     assert(runtime_file_read(pc,x,3)==3 && kread(a,y,3)==3 && !memcmp(x,y,3));
     assert(runtime_file_pread(pc,x,8,far_offset)==4 && kat(a,y,8,far_offset)==4);
