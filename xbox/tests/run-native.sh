@@ -32,5 +32,6 @@ for backend in desktop monitor; do
         timeout 30s "$build/boot"
     fi
 done
+node xbox/tests/verify-nids.cjs "$@"
 node xbox/tests/probe-regression.cjs
 if [ "$#" -gt 0 ]; then node xbox/tests/probe-regression.cjs "$1"; fi

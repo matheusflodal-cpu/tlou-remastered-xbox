@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Independently check the names in import_names.inc. A matching digest
+// establishes the symbol spelling, not its library, signature or execution.
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Orbis NID scheme, also documented in Rufidj/ps5link-sdk linker/nid.{h,c}.
+// The library suffix is separate from the hashed name.
+function nid(symbol) {
+  const suffix = Buffer.from('518d64a635ded8c1e6b039b1c3e55230', 'hex');
+  const hash = crypto.createHash('sha1').update(symbol).update(suffix).digest();
+  return hash.subarray(0,8).reverse().toString('base64').slice(0,11).replaceAll('/','-');
+}
+
+const source = fs.readFileSync(path.join(__dirname,'../../gow3_pc/src/import_names.inc'),'utf8');
+const symbols = new Map();
+const labels = new Set();
+for (const line of source.split(/\r?\n/)) {
+  if (!line.trimStart().startsWith('{')) continue;
+  const row = line.match(/^\s*\{"([^"#]+)#([^"]+)","([^"]+)"\},\s*$/);
+  assert(row, 'Malformed import row ' + line);
+  const [,id,lib,name] = row;
+  const key = id + '#' + lib;
+  // The table labels this implementation with the public wrapper name.
+  const symbol = key==='hVYD7Ou2pCQ#libSceFiber' && name==='sceFiberInitialize'
+    ? '_sceFiberInitializeImpl' : name;
+  if (symbols.has(key)) assert.equal(symbols.get(key),symbol,key);
+  const label = name.match(/^sceDiscMap(?:Func)?_([0-9A-F]{16})$/);
+  if (lib==='libSceDiscMap' && label) {
+    // These labels encode the identifier itself. No source name is known.
+    assert.equal(Buffer.from(label[1],'hex').toString('base64').slice(0,11).replaceAll('/','-'),id);
+    labels.add(key);
+    continue;
+  }
+  assert.equal(nid(symbol),id,key+' '+symbol);
+  symbols.set(key,symbol);
+}
+assert.equal(symbols.get('p5EcQeEeJAE#libkernel'),'_sceKernelRtldSetApplicationHeapAPI');
+assert.equal(symbols.get('NWtTN10cJzE#libSceLibcInternalExt'),'sceLibcHeapGetTraceInfo');
+console.log('PASS: '+symbols.size+' unique scoped NIDs verified, '+labels.size+' numeric labels excluded');
+
+if (process.argv[2]) {
+  const log = fs.readFileSync(process.argv[2],'utf8');
+  const pending = new Map();
+  for (const [,index,key] of log.matchAll(/^Pending import \[(\d+)\]: (\S+)/gm)) {
+    assert(!pending.has(+index),'Duplicate pending index '+index);
+    pending.set(+index,key);
+  }
+  assert.equal(pending.size,553);
+  for (const [index,symbol] of [[673,'sceLibcHeapGetTraceInfo'],[683,'getrusage'],
+    [688,'_sigprocmask'],[694,'sigprocmask'],[697,'sigfillset']]) {
+    const lib = index===673 ? 'libSceLibcInternalExt' : 'libkernel';
+    assert.equal(pending.get(index),nid(symbol)+'#'+lib,'v57 index '+index);
+    assert.equal(symbols.get(pending.get(index)),symbol);
+  }
+  const verified = [...pending.values()].filter(key=>symbols.has(key)).length;
+  console.log('v57 pending imports with verified symbol names: '+verified+'/'+pending.size+' (name identification only)');
+}
