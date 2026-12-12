@@ -1063,7 +1063,7 @@ static ABI int32_t playgo_terminate(void) { playgo_handle=0; return 0; }
 static ABI int32_t discmap_on_hdd(const char *path,int64_t offset,int64_t size,int32_t *result) {
     (void)path; (void)offset; (void)size; (void)result; return DISC_MAP_NO_BITMAP;
 }
-static ABI int32_t discmap_8a82(const char *path,int64_t offset,int64_t size,int32_t *flags,int32_t *r1,int32_t *r2) {
+static ABI int32_t discmap_range_unavailable(const char *path,int64_t offset,int64_t size,int32_t *flags,int32_t *r1,int32_t *r2) {
     (void)path; (void)offset; (void)size; (void)flags; (void)r1; (void)r2; return DISC_MAP_NO_BITMAP;
 }
 
@@ -1225,7 +1225,7 @@ static const RuntimeExport exports[]={
     {"scePlayGoGetEta",playgo_eta}, {"scePlayGoPrefetch",playgo_prefetch}, {"scePlayGoGetToDoList",playgo_get_todo},
     {"sceMouseInit",ok_void}, {"sceMouseOpen",mouse_open}, {"sceMouseRead",mouse_read}, {"sceMouseClose",mouse_close},
     {"sceAudioInOpen",audio_in_open},
-    {"sceDiscMapIsRequestOnHDD",discmap_on_hdd}, {"sceDiscMap_8A828CAEE7EDD5E9",discmap_8a82},
+    {"sceDiscMapIsRequestOnHDD",discmap_on_hdd}, {"sceDiscMapRequestToBlockRange",discmap_range_unavailable},
     {"sceVoiceInit",ok_void}, {"sceVoiceEnd",ok_void},
     {"inet_pton",posix_inet_pton}, {"getpeername",posix_socket_badf}, {"getsockopt",posix_socket_badf},
     {"recvfrom",posix_socket_badf}, {"sendto",posix_socket_badf}, {"shutdown",posix_socket_badf},
@@ -1270,7 +1270,7 @@ static const RuntimeExport exports[]={
     {"sceCoredumpRegisterCoredumpHandler",ok_void}, {"sceCoredumpWriteUserData",ok_void},
     {"sceRemoteplayTerminate",ok_void}, {"sceRemoteplayGetConnectionStatus",remoteplay_connection_status},
     {"sceLibcHeapGetTraceInfo",heap_trace_info},
-    {"sceDiscMapFunc_7C980FFB0AA27E7A",discmap_8a82},
+    {"sceDiscMapRequestToBlockRangeWithoutBitmap",discmap_range_unavailable},
 };
 uintptr_t runtime_services_resolve(const char *name) {
     if (!strcmp(name,"k1SwgkMSOM8#libSceRemoteplay")) return (uintptr_t)remoteplay_initialize;

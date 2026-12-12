@@ -328,6 +328,14 @@ static void check_log(const char *path) {
             assert(address && !tlou_boot_packaged_export(name,1));
             ++inet_hits;
         }
+        if (index==450 || index==704 || index==669) {
+            const char *symbol=runtime_symbol(name);
+            assert(symbol && !strcmp(symbol,index==450 ? "sceDiscMapRequestToBlockRange" :
+                index==704 ? "sceDiscMapRequestToBlockRangeWithoutBitmap" :
+                             "sceKernelInternalMemoryGetModuleSegmentInfo"));
+            /* A name alone is insufficient to supply an implementation. */
+            assert(!address && !tlou_boot_packaged_export(name,1));
+        }
         if (index==673) {
             assert(!strcmp(name,"NWtTN10cJzE#libSceLibcInternalExt"));
             assert(startup_import(name,0)==(uintptr_t)heap_trace_info);

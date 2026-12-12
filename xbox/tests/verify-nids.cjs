@@ -16,7 +16,6 @@ function nid(symbol) {
 
 const source = fs.readFileSync(path.join(__dirname,'../../gow3_pc/src/import_names.inc'),'utf8');
 const symbols = new Map();
-const labels = new Set();
 for (const line of source.split(/\r?\n/)) {
   if (!line.trimStart().startsWith('{')) continue;
   const row = line.match(/^\s*\{"([^"#]+)#([^"]+)","([^"]+)"\},\s*$/);
@@ -27,19 +26,12 @@ for (const line of source.split(/\r?\n/)) {
   const symbol = key==='hVYD7Ou2pCQ#libSceFiber' && name==='sceFiberInitialize'
     ? '_sceFiberInitializeImpl' : name;
   if (symbols.has(key)) assert.equal(symbols.get(key),symbol,key);
-  const label = name.match(/^sceDiscMap(?:Func)?_([0-9A-F]{16})$/);
-  if (lib==='libSceDiscMap' && label) {
-    // These labels encode the identifier itself. No source name is known.
-    assert.equal(Buffer.from(label[1],'hex').toString('base64').slice(0,11).replaceAll('/','-'),id);
-    labels.add(key);
-    continue;
-  }
   assert.equal(nid(symbol),id,key+' '+symbol);
   symbols.set(key,symbol);
 }
 assert.equal(symbols.get('p5EcQeEeJAE#libkernel'),'_sceKernelRtldSetApplicationHeapAPI');
 assert.equal(symbols.get('NWtTN10cJzE#libSceLibcInternalExt'),'sceLibcHeapGetTraceInfo');
-console.log('PASS: '+symbols.size+' unique scoped NIDs verified, '+labels.size+' numeric labels excluded');
+console.log('PASS: '+symbols.size+' unique scoped NIDs verified');
 
 if (process.argv[2]) {
   const log = fs.readFileSync(process.argv[2],'utf8');
@@ -56,6 +48,11 @@ if (process.argv[2]) {
     [87,'sceRtcGetTime_t','libSceRtc'],[197,'sceRtcSetTick','libSceRtc'],
     [212,'sceRtcTickAddSeconds','libSceRtc'],[652,'sceKernelConvertUtcToLocaltime'],
     [659,'sceKernelConvertLocaltimeToUtc'],[673,'sceLibcHeapGetTraceInfo','libSceLibcInternalExt'],[683,'getrusage'],
+    // DiscMap spellings from shadPS4 547a7f54, src/core/libraries/disc_map/disc_map.cpp.
+    // Verify each hash from the actual symbol rather than decoding a numeric placeholder.
+    [273,'sceDiscMapIsRequestOnHDD','libSceDiscMap'],
+    [450,'sceDiscMapRequestToBlockRange','libSceDiscMap'],
+    [704,'sceDiscMapRequestToBlockRangeWithoutBitmap','libSceDiscMap'],
     [669,'sceKernelInternalMemoryGetModuleSegmentInfo'],
     [228,'sceNetInetNtop','libSceNet'],[264,'inet_pton','libScePosix'],
     [318,'sceNetHtonll','libSceNet'],[319,'sceNetNtohll','libSceNet'],
@@ -71,22 +68,16 @@ if (process.argv[2]) {
   // Mirror import_symbols.inc only for symbol identification. A digest
   // match never grants the packaged resolver a new function or a data slot.
   let aliases=0;
-  const unknown=[];
   for (const [index,key] of pending) {
     if (symbols.has(key)) continue;
     const posix=key.match(/^([A-Za-z0-9+-]{11})#libScePosix$/);
     const symbol=posix && symbols.get(posix[1]+'#libkernel');
-    if (symbol) {
-      assert.equal(nid(symbol)+'#libScePosix',key,'POSIX name at '+index);
-      ++aliases;
-    } else {
-      assert(labels.has(key),'Unidentified v57 symbol at '+index);
-      unknown.push(index);
-    }
+    assert(symbol,'Unidentified v57 symbol at '+index);
+    assert.equal(nid(symbol)+'#libScePosix',key,'POSIX name at '+index);
+    ++aliases;
   }
   assert.equal(aliases,39);
-  assert.deepEqual(unknown.sort((a,b)=>a-b),[450,704]);
-  const verified=pending.size-unknown.length;
-  console.log('v57 POSIX aliases verified: '+aliases+'; numeric labels only: '+unknown.join(', '));
+  const verified=pending.size;
+  console.log('v57 POSIX aliases verified: '+aliases);
   console.log('v57 pending imports with verified symbol names: '+verified+'/'+pending.size+' (name identification only)');
 }
