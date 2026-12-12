@@ -46,6 +46,7 @@ foreach(source IN ITEMS
       "${CMAKE_CURRENT_LIST_DIR}/platform/clock_calibration.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_clock.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_usage.inc"
+      "${TLOU_ROOT}/gow3_pc/src/guest_timezone.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_signal_mask.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_file.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_directory.h"

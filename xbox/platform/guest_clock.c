@@ -19,6 +19,7 @@
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #include "guest_errno.inc"
 #include "guest_usage.inc"
+#include "guest_timezone.inc"
 
 static uint64_t epoch_ns, cycles_per_second;
 #ifdef TLOU_UWP
@@ -143,17 +144,8 @@ static ABI int32_t wall_time(GuestTimeval *out,GuestTimezone *zone) {
     GuestTimespec now;
     if (posix_clock(0,&now)) return -1;
     if (zone) {
-        time_t t=(time_t)now.sec;
-        struct tm local;
-        if (!localtime_r(&t,&local)) return fail_posix(EINVAL);
-#ifdef TLOU_UWP
-        time_t shifted=_mkgmtime64(&local);
-        if (shifted==(time_t)-1) return fail_posix(EINVAL);
-        zone->minuteswest=(int32_t)((t-shifted)/60);
-#else
-        zone->minuteswest=(int32_t)(-local.tm_gmtoff/60);
-#endif
-        zone->dsttime=0;
+        int e=guest_zone_at(now.sec,zone);
+        if (e) return fail_posix(e);
     }
     if (out) { out->sec=now.sec; out->usec=now.nsec/1000; }
     return 0;
@@ -174,6 +166,9 @@ static ABI int32_t guest_pagesize(void) { return 16384; }
 
 uintptr_t tlou_boot_clock_import(const char *name) {
     /* Exact scopes only. Both imported spellings of clock_gettime occur. */
+    if (!strcmp(name,"-o5uEDpN+oY#libkernel")) return (uintptr_t)utc_to_localtime;
+    if (!strcmp(name,"0NTHN1NKONI#libkernel")) return (uintptr_t)localtime_to_utc;
+    if (!strcmp(name,"kOcnerypnQA#libkernel")) return (uintptr_t)kernel_gettimezone;
     if (!strcmp(name,"hHlZQUnlxSM#libkernel")) return (uintptr_t)guest_getrusage;
     if (!strcmp(name,"QBi7HCK03hw#libkernel")) return (uintptr_t)kernel_clock;
     if (!strcmp(name,"lLMT9vJAck0#libkernel") || !strcmp(name,"lLMT9vJAck0#libScePosix"))

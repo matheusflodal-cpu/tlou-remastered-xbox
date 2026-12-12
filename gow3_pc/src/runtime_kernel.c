@@ -197,27 +197,20 @@ static ABI uint32_t posix_sleep(uint32_t seconds) { sleep_ns((uint64_t)seconds*1
 static ABI int32_t kernel_nanosleep(const GuestTimespec *rq,GuestTimespec *rem) {
     return posix_nanosleep(rq,rem) ? ERR(*runtime_errno()) : 0;
 }
-static ABI int32_t kernel_gettimezone(GuestTimezone *tz) {
-    if (!tz) return ERR(22);
-    time_t now=time(NULL);
-#ifdef _WIN32
-    tz->minuteswest=(int32_t)(-compat_utc_offset(now)/60); tz->dsttime=0;
-#else
-    struct tm local; localtime_r(&now,&local);
-    tz->minuteswest=(int32_t)(-local.tm_gmtoff/60); tz->dsttime=0;
-#endif
-    return 0;
-}
+#include "guest_timezone.inc"
 static ABI int32_t posix_gettimeofday(GuestTimeval *tv,GuestTimezone *tz) {
     struct timeval t;
-    gettimeofday(&t,NULL);
+    if (gettimeofday(&t,NULL)) return fail_posix(errno);
     if (time_scale()>1.0) {
         struct timespec ts={.tv_sec=t.tv_sec,.tv_nsec=t.tv_usec*1000};
         scale_timespec(&ts,&realtime_start);
         t.tv_sec=ts.tv_sec; t.tv_usec=ts.tv_nsec/1000;
     }
+    if (tz) {
+        int e=guest_zone_at(t.tv_sec,tz);
+        if (e) return fail_posix(e);
+    }
     if (tv) { tv->sec=t.tv_sec; tv->usec=t.tv_usec; }
-    if (tz) kernel_gettimezone(tz);
     return 0;
 }
 static ABI int32_t kernel_gettimeofday(GuestTimeval *tv) {
@@ -225,32 +218,6 @@ static ABI int32_t kernel_gettimeofday(GuestTimeval *tv) {
     return posix_gettimeofday(tv,NULL);
 }
 static ABI int64_t posix_time(int64_t *out) { int64_t t=(int64_t)time(NULL); if (out) *out=t; return t; }
-static int32_t utc_offset_seconds(time_t at) {
-#ifdef _WIN32
-    return (int32_t)compat_utc_offset(at);
-#else
-    struct tm local; localtime_r(&at,&local); return (int32_t)local.tm_gmtoff;
-#endif
-}
-/* OrbisTimesec: the UTC time, the local offset east of UTC and the summer time part (seconds);
- * the host offset already includes summer time. */
-typedef struct { int64_t t; uint32_t west_sec, dst_sec; } GuestTimesec;
-static ABI int32_t utc_to_localtime(int64_t utc,int64_t *local,GuestTimesec *st,uint64_t *dst_sec) {
-    int32_t offset=utc_offset_seconds((time_t)utc);
-    if (local) *local=utc+offset;
-    if (st) { st->t=utc; st->west_sec=(uint32_t)offset; st->dst_sec=0; }
-    if (dst_sec) *dst_sec=0;
-    return 0;
-}
-static ABI int32_t localtime_to_utc(int64_t local,int64_t unused,int64_t *utc,GuestTimezone *tz,int32_t *dst_sec) {
-    (void)unused;
-    if (!tz) return ERR(22);
-    kernel_gettimezone(tz);
-    if (utc) *utc=local+(int64_t)tz->minuteswest*60;
-    if (dst_sec) *dst_sec=0;
-    return 0;
-}
-
 /* ---- process ---- */
 static ABI int32_t get_pagesize(void) { return PAGE; }
 static ABI int32_t get_pid(void) { return 1000; }

@@ -49,7 +49,8 @@ if (process.argv[2]) {
     pending.set(+index,key);
   }
   assert.equal(pending.size,553);
-  for (const [index,symbol] of [[673,'sceLibcHeapGetTraceInfo'],[683,'getrusage'],
+  for (const [index,symbol] of [[652,'sceKernelConvertUtcToLocaltime'],
+    [659,'sceKernelConvertLocaltimeToUtc'],[673,'sceLibcHeapGetTraceInfo'],[683,'getrusage'],
     [688,'_sigprocmask'],[694,'sigprocmask'],[697,'sigfillset']]) {
     const lib = index===673 ? 'libSceLibcInternalExt' : 'libkernel';
     assert.equal(pending.get(index),nid(symbol)+'#'+lib,'v57 index '+index);

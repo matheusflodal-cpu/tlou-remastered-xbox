@@ -16,6 +16,10 @@ compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
 # Also check the separate PC build of the shared thread-key implementation.
 compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"
 "$build/heap"
+# Exercise both PC wall-time paths before the packaged resolver.
+compile_test xbox/tests/pc-timezone.c gow3_pc/src/runtime_time.c \
+    gow3_pc/src/runtime_thread.c -o "$build/pc-timezone"
+timeout 10s "$build/pc-timezone"
 # Run both synchronization backends against the same Linux ABI tests.
 for backend in desktop monitor; do
     echo "Testing $backend synchronization"

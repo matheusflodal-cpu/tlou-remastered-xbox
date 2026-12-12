@@ -6,6 +6,10 @@
 typedef struct { int64_t sec, nsec; } GuestTimespec;
 typedef struct { int64_t sec, usec; } GuestTimeval;
 typedef struct { int32_t minuteswest, dsttime; } GuestTimezone;
+int guest_zone_at(int64_t utc,GuestTimezone *out);
+typedef struct { int64_t t; uint32_t west_sec, dst_sec; } GuestTimesec;
+_Static_assert(sizeof(GuestTimesec)==16 && offsetof(GuestTimesec,dst_sec)==12,"guest timesec ABI");
+_Static_assert(sizeof(GuestTimezone)==8,"guest timezone ABI");
 typedef struct { GuestTimeval utime, stime; int64_t rest[14]; } GuestRusage;
 _Static_assert(sizeof(GuestRusage)==144 && offsetof(GuestRusage,rest)==32,"guest rusage ABI");
 
