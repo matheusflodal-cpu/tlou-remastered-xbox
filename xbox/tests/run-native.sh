@@ -15,6 +15,7 @@ compile_test() {
 compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
 # Also check the separate PC build of the shared thread-key implementation.
 compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"
+compile_test -c gow3_pc/src/runtime_rtc.c -o "$build/rtc.o"
 "$build/heap"
 # Exercise both PC wall-time paths before the packaged resolver.
 compile_test xbox/tests/pc-timezone.c gow3_pc/src/runtime_time.c \

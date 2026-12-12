@@ -13,6 +13,9 @@ _Static_assert(sizeof(GuestTimezone)==8,"guest timezone ABI");
 typedef struct { GuestTimeval utime, stime; int64_t rest[14]; } GuestRusage;
 _Static_assert(sizeof(GuestRusage)==144 && offsetof(GuestRusage,rest)==32,"guest rusage ABI");
 
+typedef struct { uint16_t year, month, day, hour, minute, second; uint32_t microsecond; } GuestRtcDateTime;
+_Static_assert(sizeof(GuestRtcDateTime)==16 && offsetof(GuestRtcDateTime,microsecond)==12,"OrbisRtcDateTime layout");
+
 /* Windows CPU durations are measured in 100 ns units. Split before
  * multiplying so even the largest FILETIME fits in the guest fields. */
 static inline GuestTimespec guest_cpu_timespec(uint64_t ticks) {
