@@ -5,6 +5,8 @@
 #define _GNU_SOURCE
 #endif
 #include <assert.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,11 +55,46 @@ static uintptr_t require_function(const char *name) {
     assert(p);
     return p;
 }
+/* Verify the actual write boundaries of the relocated SysV callback
+ * from a Microsoft x64 ABI frame on Linux. No guest code is executed. */
+typedef void (ABI *Trace)(unsigned char *);
+static __attribute__((ms_abi,noinline)) void protected_trace(Trace trace,
+                                                            uint64_t mask,uint64_t table) {
+    long page=sysconf(_SC_PAGESIZE);
+    assert(page>=32);
+    unsigned char *pages=mmap(NULL,3*page,PROT_READ|PROT_WRITE,
+                              MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    assert(pages!=MAP_FAILED);
+    const uint32_t flag=0x89abcdef;
+    const uint64_t size=32;
+    unsigned char *first=pages+page-12;
+    memcpy(first,&size,8);
+    memcpy(first+8,&flag,4);
+    assert(!mprotect(pages,page,PROT_READ));
+    assert(!mprotect(pages+2*page,page,PROT_NONE));
+    /* First call protects every input byte. The second catches writes
+     * past byte 31. Both must reuse storage and avoid extra checkpoints. */
+    for (int i=0;i<2;i++) {
+        unsigned char *info=i ? pages+2*page-32 : first;
+        if (i) memcpy(info,first,12);
+        memset(info+12,0xff,20);
+        trace(info);
+        uint32_t segment;
+        uint64_t m,t;
+        memcpy(&segment,info+12,4);
+        memcpy(&m,info+16,8);
+        memcpy(&t,info+24,8);
+        assert(!memcmp(info,&size,8) && !memcmp(info+8,&flag,4));
+        assert(!segment && m==mask && t==table && heap_stage==4);
+    }
+    assert(!munmap(pages,3*page));
+    puts("PASS: import 673 read-only header, guard page and MS x64 to SysV call");
+}
+
 /* Reproduce the v57 checkpoint sequence with a synthetic API table.
  * This is an ABI test, not a call into the game initializer. */
 static void heap_sequence_test(uintptr_t registration,uintptr_t tracing) {
     typedef void (ABI *Register)(void **);
-    typedef void (ABI *Trace)(unsigned char *);
     static void *api[8];
     assert(registration==require_function("p5EcQeEeJAE#libkernel"));
     assert(tracing==require_function("NWtTN10cJzE#libSceLibcInternalExt"));
@@ -71,7 +108,8 @@ static void heap_sequence_test(uintptr_t registration,uintptr_t tracing) {
     uint64_t info[4]={32,UINT64_MAX,0,0};
     trace((unsigned char *)info);
     assert(heap_stage==4);
-    assert(info[0]==32 && !info[1] && info[2] && info[3] && info[2]!=info[3]);
+    assert(info[0]==32 && info[1]==UINT32_MAX && info[2] && info[3] && info[2]!=info[3]);
+    protected_trace(trace,info[2],info[3]);
     assert(runtime_application_heap_api()==api);
     assert(!tlou_boot_packaged_export("NWtTN10cJzE#libkernel",0));
     assert(!tlou_boot_packaged_export("unknown#libkernel",0));

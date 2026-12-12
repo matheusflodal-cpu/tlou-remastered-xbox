@@ -49,18 +49,22 @@ int main(void) {
     TraceInfo volatile get = (TraceInfo)slot;
     assert(get);
     get(NULL);
-    /* Unaligned output with guard bytes and caller-owned size. */
+    /* Unaligned output with guard bytes and caller-owned size and flag. */
     unsigned char raw[34], *info = raw + 1;
-    uint64_t size = 32, observed, flags;
+    uint64_t size = 32, observed;
+    uint32_t flag, segment;
     uint64_t *mask = NULL, *table = NULL;
     for (int pass = 0; pass < 2; ++pass) {
         memset(raw, 0xa5, sizeof raw);
         memcpy(info, &size, 8);
+        uint32_t input = pass ? UINT32_C(0x80550201) : 0;
+        memcpy(info + 8, &input, 4);
         get(info);
         assert(raw[0] == 0xa5 && raw[33] == 0xa5);
         memcpy(&observed, info, 8);
-        memcpy(&flags, info + 8, 8);
-        assert(observed == size && flags == 0);
+        memcpy(&flag, info + 8, 4);
+        memcpy(&segment, info + 12, 4);
+        assert(observed == size && flag == input && segment == 0);
         uint64_t *m, *t;
         memcpy(&m, info + 16, 8);
         memcpy(&t, info + 24, 8);

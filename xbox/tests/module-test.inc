@@ -106,7 +106,7 @@ static void module_test(void) {
     heap_sequence_test(slots[4],slots[2]);
     void **registered=runtime_application_heap_api();
     assert(registered && heap_stage==4);
-    uint64_t trace_info[4]={32,UINT64_MAX,0,0};
+    uint64_t trace_info[4]={32,UINT64_C(0xffffffff00000000),0,0};
     trace((unsigned char *)trace_info);
     assert(trace_info[0]==32 && !trace_info[1] && trace_info[2] && trace_info[3]);
     assert(runtime_application_heap_api()==registered && heap_stage==4);
