@@ -139,6 +139,15 @@ static void memory_test(void) {
     assert(q.start==(uintptr_t)p && q.end-q.start==PAGE_BYTES);
     assert(q.protection==3 && q.flags==17 && !strcmp(q.name,"flexible"));
     assert(query(p,0,&q,sizeof q-1)!=0);
+    /* A wrapped end must not report a successful release or lose the map. */
+    assert((uint32_t)release(p,UINT64_MAX)==0x80020016u);
+    assert((uint32_t)release(p,UINTPTR_MAX-(uintptr_t)p)==0x80020016u);
+    assert(runtime_memory_is_mapped((uintptr_t)p,PAGE_BYTES));
+    assert(!runtime_memory_is_mapped((uintptr_t)p,UINT64_MAX));
+    assert(!query(p,0,&q,sizeof q) && *(unsigned char *)p==0x5a);
+    void *edge=(void *)(uintptr_t)(UINT64_C(0xfc00000000)-PAGE_BYTES);
+    assert((uint32_t)map(&edge,2*PAGE_BYTES,3,0x10)==0x80020016u);
+    assert((uintptr_t)edge==UINT64_C(0xfc00000000)-PAGE_BYTES);
     void *other=NULL;
     assert(map(&other,UINT64_MAX-PAGE_BYTES+1,3,0)!=0 && !other);
     assert(!release(p,PAGE_BYTES));
@@ -149,6 +158,9 @@ static void memory_test(void) {
     assert(!query(p,0,&q,sizeof q) && !strcmp(q.name,"test heap"));
     assert(!release(p,PAGE_BYTES));
     assert(anon(NULL,1,3,0,4,0)==(void *)-1 && *runtime_errno()==19);
+    assert(anon(NULL,0,3,0x1000,-1,0)==(void *)-1 && *runtime_errno()==22);
+    assert(anon(NULL,UINT64_MAX,3,0x1000,-1,0)==(void *)-1 && *runtime_errno()==22);
+    puts("PASS: packaged heap mapping rejects wrapped lengths and out-of-range fixed requests");
     p=anon(NULL,1,3,0x1000,-1,0);
     assert(p!=(void *)-1 && !query(p,0,&q,sizeof q));
     assert(q.end-q.start==PAGE_BYTES && *(unsigned char *)p==0);

@@ -163,6 +163,12 @@ static uint64_t live_bytes, flexible_bytes;
 
 static int valid_alignment(uint64_t a) { return a >= PAGE && a <= POOL_SIZE && !(a & (a-1)); }
 static uint64_t align_up(uint64_t n, uint64_t a) { return (n+a-1) & ~(a-1); }
+/* Round the exclusive end, including the offset within the first guest page. */
+static int page_end(uintptr_t start,uint64_t size,uintptr_t *end) {
+    if (!size || size>UINTPTR_MAX-start || start+size>UINTPTR_MAX-(PAGE-1)) return 0;
+    *end=align_up(start+size,PAGE);
+    return 1;
+}
 static int host_prot(int prot) {
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
@@ -381,11 +387,14 @@ static int pool(void) {
 /* Direct memory occupies [0,POOL_SIZE) of the memfd, flexible memory [POOL_SIZE,+FLEX_SPAN). */
 static int pool(void) {
     if (pool_fd>=0) return 0;
-    pool_fd=memfd_create("gow3-guest-memory", MFD_CLOEXEC);
-    if (pool_fd<0 || ftruncate(pool_fd,(off_t)(POOL_SIZE+FLEX_SPAN))) return -1;
-    void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,pool_fd,0);
-    if (view==MAP_FAILED) return -1;
+    /* Publish the descriptor only after both host operations succeed. */
+    int fd=memfd_create("gow3-guest-memory", MFD_CLOEXEC);
+    if (fd<0) return -1;
+    if (ftruncate(fd,(off_t)(POOL_SIZE+FLEX_SPAN))) { close(fd); return -1; }
+    void *view=mmap(NULL,POOL_SIZE+FLEX_SPAN,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_NORESERVE,fd,0);
+    if (view==MAP_FAILED) { close(fd); return -1; }
     backing_base=view;
+    pool_fd=fd;
     return 0;
 }
 void runtime_memory_reserve(void) {}
@@ -451,23 +460,34 @@ static size_t vma_index(uintptr_t a) { /* first VMA with end > a */
     while (lo<hi) { size_t mid=(lo+hi)/2; if (vmas[mid].end<=a) lo=mid+1; else hi=mid; }
     return lo;
 }
-static int vma_insert(size_t at, Vma v) {
-    if (vma_count==vma_capacity) {
-        size_t capacity=vma_capacity ? vma_capacity*2 : 256;
-        Vma *next=realloc(vmas,capacity*sizeof(*vmas));
-        if (!next) return -1;
-        vmas=next; vma_capacity=capacity;
-    }
+/* Reserve metadata under the writer lock, before any host mapping changes.
+ * A carve splits at most two edges. A replacement requiring an edge split
+ * also erases at least one entry before inserting the new mapping. */
+static int prepare_vmas(uintptr_t start, uintptr_t end, int insert) {
+    if (vma_capacity-vma_count>=2) return 0;
+    size_t left=vma_index(start), right=vma_index(end);
+    size_t need=(left<vma_count && vmas[left].start<start) +
+                (right<vma_count && vmas[right].start<end);
+    if (insert && !need) need=1;
+    if (vma_capacity-vma_count>=need) return 0;
+    if (vma_capacity>SIZE_MAX/sizeof(*vmas)/2) return -1;
+    size_t capacity=vma_capacity ? vma_capacity*2 : 256;
+    Vma *next=realloc(vmas,capacity*sizeof(*vmas));
+    if (!next) return -1;
+    vmas=next; vma_capacity=capacity;
+    return 0;
+}
+static void vma_insert(size_t at, Vma v) {
     memmove(vmas+at+1,vmas+at,(vma_count-at)*sizeof(*vmas));
-    vmas[at]=v; ++vma_count; return 0;
+    vmas[at]=v; ++vma_count;
 }
 static void vma_erase(size_t at, size_t n) {
     if (!n) return; /* The first map has no VMA array to move yet. */
     memmove(vmas+at,vmas+at+n,(vma_count-at-n)*sizeof(*vmas)); vma_count-=n;
 }
-static int split_at(uintptr_t a) {
+static void split_at(uintptr_t a) {
     size_t i=vma_index(a);
-    if (i==vma_count || vmas[i].start>=a) return 0;
+    if (i==vma_count || vmas[i].start>=a) return;
     Vma right=vmas[i];
     right.start=a;
     /* Direct and flexible pieces both keep their physical offset (18 Oct 2026: flexible ones did
@@ -475,11 +495,11 @@ static int split_at(uintptr_t a) {
      * read and wrote the left piece's pages and flex_free freed and zeroed the wrong ones). */
     if (right.kind!=KIND_RESERVED) right.phys+=a-vmas[i].start;
     vmas[i].end=a;
-    return vma_insert(i+1,right);
+    vma_insert(i+1,right);
 }
 /* Range [start,end) split on its edges; returns the first index inside it. */
-static size_t carve(uintptr_t start, uintptr_t end, int *error) {
-    *error = split_at(start) || split_at(end);
+static size_t carve(uintptr_t start, uintptr_t end) {
+    split_at(start); split_at(end);
     return vma_index(start);
 }
 static int covered(uintptr_t start, uintptr_t end, int allow_reserved) {
@@ -497,6 +517,7 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
 }
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
+    if (hint>=USER_MAX || size>USER_MAX-USER_MIN) return 0;
     uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
 #ifdef TLOU_UWP
     while(at<USER_MAX && size<=USER_MAX-at) {
@@ -516,7 +537,7 @@ static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
     return 0;
 }
 static void drop_range(uintptr_t start, uintptr_t end) {
-    int error; size_t i=carve(start,end,&error), n=0;
+    size_t i=carve(start,end), n=0;
     while (i+n<vma_count && vmas[i+n].end<=end && vmas[i+n].start>=start) {
         if (vmas[i+n].kind==KIND_FLEXIBLE) {
             flexible_bytes-=vmas[i+n].end-vmas[i+n].start;
@@ -531,18 +552,20 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
                      int kind, int type, uint64_t phys) {
     uintptr_t address=(uintptr_t)*inout;
     if (flags & MAP_FIXED_FLAG) {
-        if (!address || address%PAGE) return INVALID;
+        if (address<USER_MIN || address>=USER_MAX || address%PAGE || size>USER_MAX-address)
+            return INVALID;
         if ((flags & MAP_NO_OVERWRITE) && overlaps(address,address+size,1)) return NO_MEMORY;
     } else {
         address=find_free(address,size,alignment);
         if (!address) return NO_MEMORY;
     }
+    if (prepare_vmas(address,address+size,1)) return NO_MEMORY;
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
     void *mapped=(void *)address;
     drop_range(address,address+size);
     Vma region={address,address+size,kind,prot,type,phys,{0}};
     strcpy(region.name,kind==KIND_RESERVED ? "reserved" : kind==KIND_DIRECT ? "direct" : "flexible");
-    if (vma_insert(vma_index(address),region)) return NO_MEMORY;
+    vma_insert(vma_index(address),region);
     if (kind==KIND_FLEXIBLE) flexible_bytes+=size;
     if (kind!=KIND_RESERVED) queue_hook(HOOK_MAP,address,size);
     *inout=mapped;
@@ -554,6 +577,7 @@ static int block_type(uint64_t phys) {
     return -1;
 }
 static int direct_range_allocated(uint64_t phys, uint64_t size) {
+    if (phys>=POOL_SIZE || size>POOL_SIZE-phys) return 0;
     for (uint64_t at=phys; at<phys+size;) {
         int found=0;
         for (int i=0;i<LIMIT;++i) if (blocks[i].used && at>=blocks[i].start && at-blocks[i].start<blocks[i].size) {
@@ -655,8 +679,9 @@ static ABI int32_t direct_map_named(void **out, uint64_t size, int prot, int fla
     (void)name; return direct_map(out,size,prot,flags,physical,alignment);
 }
 static int32_t unmap_locked(uintptr_t start, uint64_t size) {
-    if (start%PAGE || !size) return INVALID;
-    uint64_t end=start+align_up(size,PAGE);
+    uintptr_t end;
+    if (start%PAGE || !page_end(start,size,&end)) return INVALID;
+    if (prepare_vmas(start,end,0)) return NO_MEMORY;
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i)
         if (vmas[i].kind!=KIND_RESERVED) {
             uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
@@ -676,7 +701,9 @@ static ABI int32_t direct_unmap(void *address, uint64_t size) {
     if (trace_maps()) printf("Map trace: munmap %p + %#llx\n",address,(unsigned long long)size);
     const uint64_t start=mono_ns();
     /* The GPU forgets the range before it disappears (as shadPS4's early GPU unmap). */
-    if (hook_unmap && !((uintptr_t)address%PAGE) && size) hook_unmap((uintptr_t)address,align_up(size,PAGE));
+    uintptr_t end;
+    if ((uintptr_t)address%PAGE || !page_end((uintptr_t)address,size,&end)) return INVALID;
+    if (hook_unmap) hook_unmap((uintptr_t)address,end-(uintptr_t)address);
     write_lock();
     size_t before=pending_count;
     int32_t result=unmap_locked((uintptr_t)address,size);
@@ -694,13 +721,23 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
     const uint64_t release_start=mono_ns();
     write_lock();
     if (!direct_range_allocated(start,size)) { write_unlock(); return INVALID; }
+    /* A hole strictly inside one block needs a second descriptor for the
+     * right fragment. Check capacity before dropping any virtual aliases. */
+    int split=0,free_slot=0;
+    for (int i=0;i<LIMIT;++i) {
+        const Block *b=&blocks[i];
+        if (!b->used) { free_slot=1; break; }
+        if (b->start<start && start+size<b->start+b->size) split=1;
+    }
+    if (split && !free_slot) { write_unlock(); return NO_MEMORY; }
     /* Mappings of released physical pages disappear with them. */
     for (size_t i=0; i<vma_count;) {
         Vma v=vmas[i];
         uint64_t length=v.end-v.start;
         if (v.kind==KIND_DIRECT && v.phys<start+size && start<v.phys+length) {
             uint64_t a=v.phys>start ? v.phys : start, b=v.phys+length<start+size ? v.phys+length : start+size;
-            unmap_locked(v.start+(a-v.phys),b-a);
+            int32_t result=unmap_locked(v.start+(a-v.phys),b-a);
+            if (result) { write_unlock(); flush_hooks(); return result; }
             i=vma_index(v.start);
             continue;
         }
@@ -770,6 +807,7 @@ static ABI int32_t release_flexible(void *address, uint64_t size) { return direc
 /* POSIX mmap as libc uses it: anonymous memory from the flexible pool. File mappings fail with
  * ENODEV (no guest file descriptor can be mapped). */
 static ABI void *posix_mmap(void *address, uint64_t size, int prot, int flags, int fd, int64_t offset) {
+    if (!size || size>UINT64_MAX-(PAGE-1)) { *runtime_errno()=22; return (void *)-1; }
     if (!(flags & 0x1000) || fd!=-1 || offset) { *runtime_errno()=19; return (void *)-1; }
     void *out=address;
     int32_t r=map_flexible(&out,(size+PAGE-1)&~(PAGE-1),prot,flags & 0x10);
@@ -782,7 +820,8 @@ static ABI int32_t reserve_range(void **inout, uint64_t size, int flags, uint64_
     if (!inout || !size || size%PAGE || !valid_alignment(alignment)) return INVALID;
     void *address=*inout;
     write_lock();
-    if ((flags & MAP_FIXED_FLAG) && overlaps((uintptr_t)address,(uintptr_t)address+size,0)) {
+    if ((flags & MAP_FIXED_FLAG) && (size>UINTPTR_MAX-(uintptr_t)address ||
+        overlaps((uintptr_t)address,(uintptr_t)address+size,0))) {
         write_unlock(); return NO_MEMORY;
     }
     int32_t result=place(&address,size,0,flags,alignment,KIND_RESERVED,0,0);
@@ -822,7 +861,8 @@ static void note_protect(uintptr_t start, uint64_t size, int old_prot, int prot,
 }
 static uintptr_t protect_caller;
 static int32_t protect_locked(uintptr_t start, uint64_t size, int prot, int type) {
-    uintptr_t end=start+align_up(size,PAGE);
+    uintptr_t end;
+    if (!page_end(start,size,&end)) return INVALID;
     start&=~(uintptr_t)(PAGE-1);
     if ((prot & ~0x37) || !covered(start,end,0)) return INVALID;
     /* An unchanged protection is a no-op: the host pages keep their GPU-tracking protection and
@@ -834,10 +874,10 @@ static int32_t protect_locked(uintptr_t start, uint64_t size, int prot, int type
         if (vmas[j].prot!=prot || (type>=0 && vmas[j].type!=type)) { unchanged=0; break; }
     }
     if (unchanged) return 0;
+    if (prepare_vmas(start,end,0)) return NO_MEMORY;
     note_protect(start,end-start,old_prot,prot,protect_caller);
     if (host_protect(start,end-start,host_prot(prot))) return INVALID;
-    int error; size_t i=carve(start,end,&error);
-    if (error) return NO_MEMORY;
+    size_t i=carve(start,end);
     for (; i<vma_count && vmas[i].start<end; ++i) { vmas[i].prot=prot; if (type>=0) vmas[i].type=type; }
     queue_hook(HOOK_INVALIDATE,start,end-start);
     ++protects;
@@ -881,9 +921,8 @@ static ABI int32_t set_range_name(const void *address, uint64_t size, const char
     if (!size || start%PAGE || size%PAGE || size>UINTPTR_MAX-start) return INVALID;
     write_lock();
     if (!covered(start,start+size,1)) { write_unlock(); return ACCESS; }
-    int error;
-    size_t i=carve(start,start+size,&error);
-    if (error) { write_unlock(); return NO_MEMORY; }
+    if (prepare_vmas(start,start+size,0)) { write_unlock(); return NO_MEMORY; }
+    size_t i=carve(start,start+size);
     for (; i<vma_count && vmas[i].start<start+size; ++i) {
         memset(vmas[i].name,0,sizeof(vmas[i].name));
         memcpy(vmas[i].name,name,length);
@@ -1076,8 +1115,11 @@ static const void *cached_backing(uintptr_t address, uint64_t size);
 static void cache_region(size_t i);
 /* Writes through the backing view; 0 when part of the range has no backing. */
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
+    if (size>UINTPTR_MAX-address) return 0;
     { const void *fast=cached_backing(address,size); if (fast) { memcpy((void *)fast,data,size); return 1; } }
     read_lock();
+    /* Do not partially copy a request which crosses an unmapped hole. */
+    if (!covered(address,address+size,0)) { read_unlock(); return 0; }
     { size_t first=vma_index(address); if (first<vma_count && vmas[first].start<=address) cache_region(first); }
     int ok=1;
     for (uintptr_t at=address, end=address+size; at<end && ok;) {
@@ -1097,8 +1139,11 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
 /* Reads through the backing view (no guest/GPU page protection applies); 0 when part of the
  * range has no backing. */
 int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
+    if (size>UINTPTR_MAX-address) return 0;
     { const void *fast=cached_backing(address,size); if (fast) { memcpy(data,fast,size); return 1; } }
     read_lock();
+    /* Do not partially copy a request which crosses an unmapped hole. */
+    if (!covered(address,address+size,0)) { read_unlock(); return 0; }
     int ok=1;
     for (uintptr_t at=address, end=address+size; at<end && ok;) {
         size_t i=vma_index(at);
@@ -1121,6 +1166,7 @@ int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
  * CPU-written bytes only, so it never needs to wait for a readback's GPU bytes. */
 void runtime_memory_copy_backing(uintptr_t address, void *dest, uint64_t size) {
     unsigned char *out=dest;
+    if (size>UINTPTR_MAX-address) return;
     { const void *fast=cached_backing(address,size); if (fast) { memcpy(dest,fast,size); return; } }
     read_lock();
     { size_t first=vma_index(address); if (first<vma_count && vmas[first].start<=address) cache_region(first); }
@@ -1218,6 +1264,7 @@ void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int 
 }
 /* Host view of a guest range, for the GPU backend: the range must be mapped. */
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
+    if (size>UINTPTR_MAX-address) return 0;
     const CachedRegion *c=(runtime_disabled_optimizations & 1) ? NULL : cached_region(address);
     if (c && c->kind!=KIND_RESERVED && size<=c->end-address) return 1;
     read_lock();
