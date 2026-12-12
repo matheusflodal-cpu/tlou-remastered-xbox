@@ -56,6 +56,8 @@ if (process.argv[2]) {
     [87,'sceRtcGetTime_t','libSceRtc'],[197,'sceRtcSetTick','libSceRtc'],
     [212,'sceRtcTickAddSeconds','libSceRtc'],[652,'sceKernelConvertUtcToLocaltime'],
     [659,'sceKernelConvertLocaltimeToUtc'],[673,'sceLibcHeapGetTraceInfo','libSceLibcInternalExt'],[683,'getrusage'],
+    [669,'sceKernelInternalMemoryGetModuleSegmentInfo'],
+    [685,'__elf_phdr_match_addr'],[687,'sceKernelGetModuleInfoFromAddr'],
     [688,'_sigprocmask'],[694,'sigprocmask'],[697,'sigfillset']]) {
     assert.equal(pending.get(index),nid(symbol)+'#'+lib,'v57 index '+index);
     assert.equal(symbols.get(pending.get(index)),symbol);

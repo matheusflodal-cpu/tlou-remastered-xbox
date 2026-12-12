@@ -24,6 +24,8 @@ timeout 10s "$build/pc-rtc"
 compile_test xbox/tests/pc-timezone.c gow3_pc/src/runtime_time.c \
     gow3_pc/src/runtime_thread.c -o "$build/pc-timezone"
 timeout 10s "$build/pc-timezone"
+compile_test xbox/tests/pc-module.c gow3_pc/src/runtime_thread.c -o "$build/pc-module"
+timeout 10s "$build/pc-module"
 # Run both synchronization backends against the same Linux ABI tests.
 for backend in desktop monitor; do
     echo "Testing $backend synchronization"

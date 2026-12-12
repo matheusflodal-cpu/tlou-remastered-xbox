@@ -29,7 +29,8 @@ uintptr_t tlou_boot_packaged_export(const char *name,int is_data) {
     if (is_data || startup) return startup;
     if (!strcmp(name,"kUpgrXIrz7Q#libkernel")) return (uintptr_t)module_info;
     if (!strcmp(name,"IuxnUuXk6Bg#libkernel")) return (uintptr_t)module_list;
-    if (!strcmp(name,"f7KBOafysXo#libkernel")) return (uintptr_t)packaged_module_at;
+    if (!strcmp(name,"f7KBOafysXo#libkernel")) return (uintptr_t)module_info_from_addr;
+    if (!strcmp(name,"Fjc4-n1+y2g#libkernel")) return (uintptr_t)elf_phdr_match_addr;
     uintptr_t binding=tlou_boot_runtime_import(name,0);
     if (binding) return binding;
     if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)traced_heap_registration;

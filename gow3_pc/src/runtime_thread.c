@@ -87,6 +87,12 @@ static size_t created, joined_count, exited;
 void runtime_set_main_tls(const void *data,uint64_t filesz,uint64_t memsz,uint64_t align) {
     tls_template=data; tls_filesz=filesz; tls_memsz=memsz; tls_align=align ? align : 16;
 }
+void runtime_get_main_tls(const void **data,uint64_t *filesz,uint64_t *memsz,uint64_t *align) {
+    *data=tls_template;
+    *filesz=tls_filesz;
+    *memsz=tls_memsz;
+    *align=tls_align;
+}
 #ifdef _WIN32
 /* TEB TlsSlots[64] start at gs:0x1480; slots 64+ live elsewhere and cannot be used. */
 static DWORD tls_slot=TLS_OUT_OF_INDEXES;

@@ -243,17 +243,15 @@ static ABI int32_t stop_unload_module(int32_t handle,uint64_t args,const void *a
     printf("Runtime: sceKernelStopUnloadModule(%d): no such module\n",handle);
     return ERR(3); /* ESRCH */
 }
-static ABI int32_t module_info_from_addr(uint64_t address,int32_t flags,void *info) {
-    (void)address;
-    if (flags>=3) return ERR(22);
-    if (!info) return ERR(14);
-    return ERR(3); /* ESRCH: the runtime keeps no module records */
-}
 static ABI int32_t kernel_mlock(const void *address,uint64_t size) { (void)address; (void)size; return 0; }
 #include "main_module.inc"
-/* No unwind tables are recorded (see module_info_from_addr). */
+/* The unwind record has a different size and requires EH metadata
+ * absent from the prepared image. Never copy a GuestModuleEx here. */
 static ABI int32_t module_info_for_unwind(uint64_t address,int32_t flags,void *info) {
-    return module_info_from_addr(address,flags,info);
+    (void)address;
+    if (flags!=1 && flags!=2) return ERR(22);
+    if (!info) return ERR(14);
+    return ERR(3);
 }
 static ABI int32_t module_segment_info(void *info) { (void)info; return ERR(3); }
 static ABI int32_t kernel_dlsym(int32_t handle,const char *symbol,void **address) {
@@ -274,7 +272,6 @@ static ABI int32_t is_neo_mode(void) { const char *v=getenv("GOW3_NEO_MODE"); re
 static ABI int32_t kernel_sync(void) { return 0; }
 /* libc's C++ exception unwinder. The game does not throw (no __cxa_throw import): unwinding
  * finds no frame data, and resuming a context is a stop, never a silent success. */
-static ABI int32_t elf_phdr_match_addr(void *info,uint64_t address) { (void)info; (void)address; return 0; }
 static ABI int32_t is_signal_return(uint64_t pc) { (void)pc; return 0; }
 static ABI void pthread_cxa_finalize(void *dso) { (void)dso; }
 static ABI __attribute__((noreturn)) void unwind_resume(void) {

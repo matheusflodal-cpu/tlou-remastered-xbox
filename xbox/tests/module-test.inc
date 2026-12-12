@@ -10,7 +10,7 @@ static size_t module_read(void *context,void *out,size_t n) {
     return n;
 }
 static void module_test(void) {
-    enum { COUNT=688, NSEG=6, NREL=7, BYTES=32768 };
+    enum { COUNT=688, NSEG=6, NREL=8, BYTES=32768 };
     static unsigned char image[BYTES];
     static const struct {
         char magic[8];
@@ -27,9 +27,10 @@ static void module_test(void) {
          * indices only for pending imports, including 669 and 673. */
         {[0]="p5EcQeEeJAE#libkernel",[669]="-YTW+qXc3CQ#libkernel",
          [297]="kUpgrXIrz7Q#libkernel",[298]="IuxnUuXk6Bg#libkernel",
-         [673]="NWtTN10cJzE#libSceLibcInternalExt",[687]="f7KBOafysXo#libkernel"},
+         [673]="NWtTN10cJzE#libSceLibcInternalExt",[685]="Fjc4-n1+y2g#libkernel",
+         [687]="f7KBOafysXo#libkernel"},
         {{512,1,297,0},{520,1,298,0},{528,1,673,0},{536,1,687,0},
-         {544,1,0,0},{552,2,673,9},{560,1,669,0}}
+         {544,1,0,0},{552,2,673,9},{560,1,669,0},{568,1,685,0}}
     };
     ModuleInput input={(const unsigned char *)&file,sizeof file};
     TlouBootHeader h={0};
@@ -68,6 +69,9 @@ static void module_test(void) {
     List list=(List)slots[1];
     Trace trace=(Trace)slots[2];
     At at=(At)slots[3];
+    typedef int32_t (ABI *Match)(const GuestModuleEx *,uint64_t);
+    Match match=(Match)slots[7];
+    assert(!tlou_boot_packaged_export("Fjc4-n1+y2g#libScePosix",0));
     assert(!tlou_boot_packaged_export("f7KBOafysXo#libScePosix",0));
     assert(!tlou_boot_packaged_export("RpQJJVKTiFM#libkernel",0)); /* unwind */
     int32_t handles[2]={-1,-1};
@@ -87,21 +91,44 @@ static void module_test(void) {
     assert(basic.segments[0].prot==5 && basic.segments[1].prot==4);
     assert(basic.segments[2].prot==3 && basic.segments[3].prot==1);
     struct { GuestModuleEx ex; uint64_t guard; } out={{.size=424},UINT64_MAX};
-    assert((uint32_t)at(base-1,0,&out.ex)==0x80020003u);
+    assert((uint32_t)at(base-1,1,&out.ex)==0x80020003u);
     assert((uint32_t)at(base+8192,1,&out.ex)==0x80020003u); /* gap */
-    assert((uint32_t)at(base+BYTES,0,&out.ex)==0x80020003u);
+    assert((uint32_t)at(base+BYTES,1,&out.ex)==0x80020003u);
     assert((uint32_t)at(base,3,&out.ex)==0x80020016u);
-    assert((uint32_t)at(base,0,NULL)==0x8002000eu);
+    assert((uint32_t)at(base,1,NULL)==0x8002000eu);
     out.ex.size=352;
-    assert((uint32_t)at(base,0,&out.ex)==0x80020016u);
+    assert((uint32_t)at(base,1,&out.ex)==0x80020016u);
     out.ex.size=424;
-    assert(!at(base+BYTES-1,2,&out.ex));
-    assert(!at(base+16384,0,&out.ex)); /* outside the four reported slots */
+    assert((uint32_t)at(base,0,&out.ex)==0x80020016u);
+    assert((uint32_t)at(base,-1,&out.ex)==0x80020016u);
+    assert((uint32_t)at(base,1,&out.ex)==0x80020003u);
+    assert((uint32_t)at(base+BYTES-1,2,&out.ex)==0x80020003u);
+    assert(!at(base+BYTES-1,1,&out.ex));
+    assert(!at(base+16384,2,&out.ex)); /* outside the four reported slots */
     assert(out.guard==UINT64_MAX && !out.ex.id && out.ex.segment_count==4);
     assert(!memcmp(out.ex.segments,basic.segments,sizeof basic.segments));
     assert(out.ex.tls_index==1 && out.ex.tls_init==base+128 && out.ex.tls_filesz==8);
     assert(out.ex.tls_memsz==33 && out.ex.tls_align==32 && out.ex.tls_offset==64);
     assert(!out.ex.init && !out.ex.eh_frame);
+    assert(out.ex.ref_count==1);
+    for (uint64_t i=0;i<BYTES;i++) {
+        int text=i>=24576;
+        int data=i<8192 || (i>=12288 && i<20480);
+        assert(match(&out.ex,base+i)==text);
+        assert((uint32_t)at(base+i,1,&out.ex)==(text ? 0 : 0x80020003u));
+        assert((uint32_t)at(base+i,2,&out.ex)==(data ? 0 : 0x80020003u));
+    }
+    assert(!match(&out.ex,base+BYTES) && !match(NULL,base));
+    GuestModuleEx custom={.segment_count=UINT32_MAX};
+    custom.segments[3]=(GuestSegmentInfo){UINT64_MAX-7,8,5};
+    assert(match(&custom,UINT64_MAX) && !match(&custom,0));
+    assert(!match(&custom,base+24576)); /* use the supplied record */
+    custom.segment_count=3;
+    assert(!match(&custom,UINT64_MAX));
+    custom.segment_count=4;
+    custom.segments[3].size=0;
+    assert(!match(&custom,UINT64_MAX-7));
+    assert(out.guard==UINT64_MAX);
     /* Both function pointers are read back from the relocated image. */
     heap_sequence_test(slots[4],slots[2]);
     void **registered=runtime_application_heap_api();
@@ -112,7 +139,7 @@ static void module_test(void) {
     assert(runtime_application_heap_api()==registered && heap_stage==4);
     tls[0]=8192;
     assert(!tlou_boot_register_main(image,BYTES,segments,NSEG,tls));
-    assert((uint32_t)at(base,0,&out.ex)==0x80020003u);
+    assert((uint32_t)at(base,1,&out.ex)==0x80020003u);
     tls[0]=128;
     assert(!tlou_boot_register_main(image,BYTES,segments,65,tls));
     segments[0].size=UINT64_MAX;

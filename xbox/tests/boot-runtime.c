@@ -307,9 +307,10 @@ static void check_log(const char *path) {
             assert(address && address==eq_import(name) && !tlou_boot_packaged_export(name,1));
             ++event_hits;
         }
-        if (index==297 || index==298 || index==687) {
+        if (index==297 || index==298 || index==685 || index==687) {
             uintptr_t expected=index==297 ? (uintptr_t)module_info :
-                index==298 ? (uintptr_t)module_list : (uintptr_t)packaged_module_at;
+                index==298 ? (uintptr_t)module_list :
+                index==685 ? (uintptr_t)elf_phdr_match_addr : (uintptr_t)module_info_from_addr;
             assert(address==expected && !tlou_boot_packaged_export(name,1));
             ++module_hits;
         }
@@ -336,7 +337,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=123 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=124 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
