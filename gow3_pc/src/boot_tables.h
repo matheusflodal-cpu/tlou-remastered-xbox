@@ -15,6 +15,18 @@ static inline int tlou_boot_mapped(const Segment *segments,uint64_t count,uint64
            address-segments[i].address<=segments[i].size-bytes) return 1;
     return 0;
 }
+/* Reject conflicting mappings at a call target. Later protection changes
+ * must not silently turn code into a data page. */
+static inline int tlou_boot_executable(const Segment *segments,uint64_t count,uint64_t address) {
+    int found=0;
+    for (uint64_t i=0;i<count;++i) {
+        const Segment *s=&segments[i];
+        if (address<s->address || address-s->address>=s->size) continue;
+        if (!(s->flags&1)) return 0;
+        found=1;
+    }
+    return found;
+}
 static inline uint64_t tlou_boot_next64(TlouBootRead read,void *context,int *truncated) {
     uint64_t value=0;
     if(!*truncated && !tlou_boot_u64(read,context,&value)) *truncated=1;
@@ -94,23 +106,21 @@ static inline const char *tlou_boot_tables_read(TlouBootRead read,void *context,
             (relocs[i].kind && relocs[i].value >= import_count) ||
             (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) return "bad relocation";
     }
-    for (uint64_t m=0;m<module_count;++m)
-        if (!tlou_boot_mapped(segments,ns,modules[m].init,1) || (modules[m].tls_module && !tlou_boot_mapped(segments,ns,modules[m].tls_address,modules[m].tls_memsz)))
+    if (truncated) return "truncated boot tables";
+    for (uint64_t m=0;m<module_count;++m) {
+        const LinkedModule *x=&modules[m];
+        if (!tlou_boot_executable(segments,ns,x->init)) return "module init is not executable";
+        if (x->tls_module && !tlou_boot_mapped(segments,ns,x->tls_address,x->tls_memsz))
             return "unmapped module metadata";
+    }
     if (module_count && !tlou_boot_mapped(segments,ns,procparam,64)) return "unmapped procparam";
     for (uint64_t i=0;i<import_count;++i) {
         if (!bindings[i]) continue;
         if (!tlou_boot_mapped(segments,ns,bindings[i],1)) return "unmapped native export";
-        if (binding_kinds[i]==1) {
-            int executable=0;
-            for (uint64_t s=0;s<ns;++s)
-                if ((segments[s].flags&1) && bindings[i]>=segments[s].address &&
-                    bindings[i]-segments[s].address<segments[s].size) executable=1;
-            if (!executable) return "native function is not executable";
-        }
+        if (binding_kinds[i]==1 && !tlou_boot_executable(segments,ns,bindings[i]))
+            return "native function is not executable";
     }
 
-    if(truncated) return "truncated boot tables";
     *out_module_count=module_count;
     *out_procparam=procparam;
     return NULL;

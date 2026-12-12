@@ -12,6 +12,8 @@ compile_test() {
     "$cc" -std=gnu11 -O2 -ffunction-sections -fdata-sections -Igow3_pc -Igow3_pc/src \
         ${CFLAGS:-} "$@" -pthread -Wl,--gc-sections
 }
+compile_test xbox/tests/initializer-tables.c -o "$build/initializer-tables"
+"$build/initializer-tables"
 compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
 # Also check the separate PC build of the shared thread-key implementation.
 compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"

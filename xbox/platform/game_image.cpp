@@ -101,11 +101,7 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
         log(std::string("Game image: FAILED tables: ") + error);
         return;
     }
-    bool executable_entry = false;
-    for (const auto& s : segments)
-        if ((s.flags & 1) && h.entry >= s.address && h.entry - s.address < s.size)
-            executable_entry = true;
-    if (!executable_entry) {
+    if (!tlou_boot_executable(segments.data(),segments.size(),h.entry)) {
         log("Game image: FAILED entry outside executable segments");
         return;
     }
