@@ -18,3 +18,9 @@ static ABI void *guest_tls_get_addr(const uint64_t *index) {
     return address;
 }
 
+void runtime_release_linked_tls(void) {
+    for (unsigned i=2;i<TLS_MODULES;++i) {
+        free(tls_blocks[i]);
+        tls_blocks[i]=NULL;
+    }
+}

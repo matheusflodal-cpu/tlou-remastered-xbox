@@ -387,6 +387,8 @@ static void *host_start(void *p) {
 #endif
     if (!exit_setjmp(t)) t->result=t->entry(t->argument);
     runtime_thread_keys_cleanup();
+    /* Guest key destructors may still access linked-module TLS. */
+    runtime_release_linked_tls();
 #ifdef TLOU_UWP
     TlsSetValue(tls_slot,NULL);
     _aligned_free(t->tls_block);

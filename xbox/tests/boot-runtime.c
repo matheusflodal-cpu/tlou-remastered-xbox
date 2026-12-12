@@ -259,6 +259,7 @@ static void key_test(void) {
 #include "calendar-test.inc"
 #include "process-test.inc"
 #include "module-test.inc"
+#include "linked-tls-test.inc"
 #include "user-events-test.inc"
 #include "app0-test.inc"
 #include "directory-test.inc"
@@ -364,6 +365,7 @@ int main(int argc,char **argv) {
     temp_paths_test();
     memory_test();
     thread_test();
+    linked_tls_test();
     process_test();
     assert(!tlou_runtime_thread_selftest());
     puts("PASS: guest return and explicit thread exit both run key cleanup");

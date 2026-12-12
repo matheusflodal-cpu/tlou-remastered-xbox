@@ -60,6 +60,10 @@ static inline const char *tlou_boot_tables_read(TlouBootRead read,void *context,
                 (x->tls_module && (x->tls_address>=size || x->tls_memsz>size-x->tls_address || x->tls_memsz>1024*1024 ||
                                    x->tls_filesz>x->tls_memsz || x->tls_module<2 || x->tls_module>7)))
                 return "invalid linked module metadata";
+            if (x->tls_module) {
+                for (uint64_t prev=0;prev<m;++prev)
+                    if (modules[prev].tls_module==x->tls_module) return "duplicate linked TLS module";
+            }
         }
         if (nb>import_count) return "invalid binding count";
         for (uint64_t i=0;i<nb;++i) {

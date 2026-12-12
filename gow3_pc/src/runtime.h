@@ -33,6 +33,7 @@ uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
 void runtime_set_libc_tls(const void *data, uint64_t filesz, uint64_t memsz);
 void runtime_set_module_tls(uint64_t module, const void *data, uint64_t filesz, uint64_t memsz);
+void runtime_release_linked_tls(void);
 void runtime_set_procparam(void *param);
 /* The loaded image as one module (handle 0) for sceKernelGetModuleInfo/List: its segments are
  * address, size, PS4 protection flags (1 x, 2 w, 4 r) relative to base. */
