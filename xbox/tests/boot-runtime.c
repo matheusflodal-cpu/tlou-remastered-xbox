@@ -18,9 +18,11 @@
 #endif
 
 #include "guest_tls.h"
+static int exit_checkpoint_fd=-1;
 static unsigned heap_stage,init_events;
 static char init_log[20][128];
 static void tlou_boot_checkpoint(const char *message) {
+    if (exit_checkpoint_fd>=0) assert(dprintf(exit_checkpoint_fd,"%s\n",message)>0);
     assert(init_events<20 && strlen(message)<sizeof init_log[0]);
     strcpy(init_log[init_events++],message);
     if (!strstr(message,"heap registration") && !strstr(message,"sceLibcHeapGetTraceInfo")) return;
@@ -264,6 +266,7 @@ static void key_test(void) {
 #include "process-test.inc"
 #include "inet-test.inc"
 #include "initializer-test.inc"
+#include "exit-test.inc"
 #include "module-test.inc"
 #include "linked-tls-test.inc"
 #include "user-events-test.inc"
@@ -280,11 +283,16 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
+    unsigned exit_hits=0;
     unsigned index, inet_hits=0, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, mask_hits=0, module_hits=0, event_hits=0, file_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
         uintptr_t address=tlou_boot_packaged_export(name,0);
+        if (index==651) {
+            assert(address==(uintptr_t)exit_import && !tlou_boot_packaged_export(name,1));
+            ++exit_hits;
+        }
         if (index==101 || (index>=370 && index<=386) || (index>=590 && index<=594) ||
             (index>=597 && index<=602) || index==689 || index==690) {
             char buffer[128];
@@ -359,7 +367,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=135 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=136 && exit_hits==1 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 uint64_t audit_patch_tcb(unsigned char *image,const Segment *ranges,size_t count) {
     return tlou_patch_tcb_loads(image,ranges,count,0x1480);
@@ -369,6 +377,7 @@ int main(int argc,char **argv) {
     if ((argc==4 || argc==5) && !strcmp(argv[1],"--audit-v57"))
         return audit_v57(argv[2],argv[3],argc==5?argv[4]:NULL);
     if (argc>2) return 2;
+    exit_test();
     clock_test();
     calendar_test();
     assert(!tlou_boot_packaged_export("ZPD1YOKI+Kw#libkernel",0));

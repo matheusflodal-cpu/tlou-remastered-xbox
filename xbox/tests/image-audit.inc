@@ -158,7 +158,7 @@ extern "C" int audit_v57(const char* log_path,const char* image_path,const char*
     std::printf("TSC calibrated=%d\n",calibrated);
     std::printf("Host=%u native=%u mixed=%u pending=%u previously-pending-bound=%u/553\n",
                 host,native,mixed,missing,previously_pending_bound);
-    for (size_t i:{reg,size_t(673),size_t(669),size_t(450),size_t(704)}) {
+    for (size_t i:{reg,size_t(673),size_t(651),size_t(669),size_t(450),size_t(704)}) {
         auto u=usage[i];
         const char* origin=(u.sources&TLOU_RELOC_MISSING)?"pending":
             u.sources==TLOU_RELOC_HOST?"host":u.sources==TLOU_RELOC_NATIVE?"native":"mixed";

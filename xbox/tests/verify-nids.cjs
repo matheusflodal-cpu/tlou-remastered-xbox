@@ -53,7 +53,7 @@ if (process.argv[2]) {
     [273,'sceDiscMapIsRequestOnHDD','libSceDiscMap'],
     [450,'sceDiscMapRequestToBlockRange','libSceDiscMap'],
     [704,'sceDiscMapRequestToBlockRangeWithoutBitmap','libSceDiscMap'],
-    [669,'sceKernelInternalMemoryGetModuleSegmentInfo'],
+    [651,'_exit'],[669,'sceKernelInternalMemoryGetModuleSegmentInfo'],
     [228,'sceNetInetNtop','libSceNet'],[264,'inet_pton','libScePosix'],
     [318,'sceNetHtonll','libSceNet'],[319,'sceNetNtohll','libSceNet'],
     [432,'sceNetErrnoLoc','libSceNet'],[476,'sceNetHtonl','libSceNet'],

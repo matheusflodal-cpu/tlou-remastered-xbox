@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Single lookup path for packaged relocations and Linux integration tests.
  * Include after boot_runtime.inc, guest_tls.h and tlou_boot_checkpoint. */
+#include <stdio.h>
+#include <stdlib.h>
 #include "module_queries.inc"
 #include "linked_tls.inc"
 #include "application_heap.inc"
@@ -23,7 +25,17 @@ static ABI void traced_heap_info(unsigned char *info) {
     heap_trace_info(info);
     if (first) tlou_boot_checkpoint("Module init: returned from sceLibcHeapGetTraceInfo");
 }
+/* Same SysV int contract as runtime_kernel.c:hard_exit. This diagnostic
+ * owns its process. A guest exit, even with status zero, must never return
+ * to the initializer dispatcher or run process cleanup handlers. */
+static ABI __attribute__((noreturn)) void packaged_hard_exit(int status) {
+    char line[80];
+    snprintf(line,sizeof line,"Module init: guest _exit status=%d",status);
+    tlou_boot_checkpoint(line);
+    _Exit(status);
+}
 uintptr_t tlou_boot_packaged_export(const char *name,int is_data) {
+    if (!is_data && !strcmp(name,"6Z83sYWFlA8#libkernel")) return (uintptr_t)packaged_hard_exit;
     uintptr_t startup=startup_import(name,is_data);
     if (!is_data && startup==(uintptr_t)heap_trace_info) return (uintptr_t)traced_heap_info;
     if (is_data || startup) return startup;
