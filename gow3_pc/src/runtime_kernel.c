@@ -319,8 +319,7 @@ static ABI int32_t print_backtrace(void) {
     fputs("Runtime: guest requested a backtrace (not available)\n",stderr);
     return 0;
 }
-typedef struct { uint32_t bits[4]; } GuestSigset;
-static _Thread_local GuestSigset signal_mask;
+#include "guest_signal_mask.h"
 static uintptr_t handlers[128];
 static ABI uintptr_t guest_signal(int sig,uintptr_t handler) {
     if (sig<=0 || sig>=128) { *runtime_errno()=22; return (uintptr_t)-1; } /* SIG_ERR */
@@ -328,36 +327,7 @@ static ABI uintptr_t guest_signal(int sig,uintptr_t handler) {
     printf("Runtime: guest signal(%d) handler recorded (host signals are not forwarded)\n",sig);
     return old;
 }
-static ABI int32_t guest_sigprocmask(int how,const GuestSigset *set,GuestSigset *old) {
-    if (old) *old=signal_mask;
-    if (!set) return 0;
-    for (int i=0;i<4;++i) {
-        if (how==1) signal_mask.bits[i]|=set->bits[i];        /* SIG_BLOCK */
-        else if (how==2) signal_mask.bits[i]&=~set->bits[i];  /* SIG_UNBLOCK */
-        else if (how==3) signal_mask.bits[i]=set->bits[i];    /* SIG_SETMASK */
-        else return fail_posix(EINVAL);
-    }
-    return 0;
-}
-static ABI int32_t guest_sigfillset(GuestSigset *set) { if (!set) return fail_posix(EINVAL); memset(set,0xff,sizeof(*set)); return 0; }
-static ABI int32_t guest_sigemptyset(GuestSigset *set) { if (!set) return fail_posix(EINVAL); memset(set,0,sizeof(*set)); return 0; }
-typedef struct { GuestTimeval utime, stime; int64_t rest[14]; } GuestRusage;
-static ABI int32_t guest_getrusage(int who,GuestRusage *out) {
-    if (!out || (who!=0 && who!=1)) return fail_posix(EINVAL);
-    memset(out,0,sizeof(*out));
-#ifdef _WIN32
-    int64_t user=0,kernel=0;
-    compat_cpu_times(who,&user,&kernel);
-    out->utime=(GuestTimeval){user/1000000,user%1000000};
-    out->stime=(GuestTimeval){kernel/1000000,kernel%1000000};
-#else
-    struct rusage r;
-    getrusage(who==0 ? RUSAGE_SELF : RUSAGE_THREAD,&r);
-    out->utime=(GuestTimeval){r.ru_utime.tv_sec,r.ru_utime.tv_usec};
-    out->stime=(GuestTimeval){r.ru_stime.tv_sec,r.ru_stime.tv_usec};
-#endif
-    return 0;
-}
+#include "guest_usage.inc"
 static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,uint64_t *oldlen,const void *new_value,uint64_t newlen) {
     (void)newlen;
     if (!name || namelen<2 || new_value) return fail_posix(EINVAL);

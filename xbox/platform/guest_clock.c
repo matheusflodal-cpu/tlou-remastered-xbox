@@ -18,6 +18,7 @@
 #endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #include "guest_errno.inc"
+#include "guest_usage.inc"
 
 static uint64_t epoch_ns, cycles_per_second;
 #ifdef TLOU_UWP
@@ -95,13 +96,29 @@ uint64_t tlou_boot_clock_start(void) {
     return cycles_per_second;
 }
 
-/* Return guest errno. CPU accounting is not available in the packaged
- * diagnostic; never report wall time for a thread/process CPU clock. */
+/* CPU consumption excludes sleep. Keep process/thread clocks distinct
+ * from the monotonic elapsed-time clock used for startup deadlines. */
+static int cpu_clock(int thread,GuestTimespec *out) {
+#ifdef TLOU_UWP
+    uint64_t user,system;
+    int e=cpu_times(thread,&user,&system);
+    if (e) return runtime_guest_errno(e);
+    if (user>UINT64_MAX-system) return 84;
+    *out=guest_cpu_timespec(user+system);
+#else
+    struct timespec t;
+    if (clock_gettime(thread ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID,&t))
+        return runtime_guest_errno(errno);
+    *out=(GuestTimespec){t.tv_sec,t.tv_nsec};
+#endif
+    return 0;
+}
 static int clock_read(uint32_t id,GuestTimespec *out) {
     if (!out) return 22;
     enum GuestClockKind kind=guest_clock_kind(id);
     if (kind==GUEST_INVALID) return 22;
-    if (kind==GUEST_PROCESS_CPU || kind==GUEST_THREAD_CPU) return 45;
+    if (kind==GUEST_PROCESS_CPU || kind==GUEST_THREAD_CPU)
+        return cpu_clock(kind==GUEST_THREAD_CPU,out);
     if (kind==GUEST_REALTIME || kind==GUEST_SECOND) {
         struct timespec t;
         if (timespec_get(&t,TIME_UTC)!=TIME_UTC) return 5;
@@ -157,6 +174,7 @@ static ABI int32_t guest_pagesize(void) { return 16384; }
 
 uintptr_t tlou_boot_clock_import(const char *name) {
     /* Exact scopes only. Both imported spellings of clock_gettime occur. */
+    if (!strcmp(name,"hHlZQUnlxSM#libkernel")) return (uintptr_t)guest_getrusage;
     if (!strcmp(name,"QBi7HCK03hw#libkernel")) return (uintptr_t)kernel_clock;
     if (!strcmp(name,"lLMT9vJAck0#libkernel") || !strcmp(name,"lLMT9vJAck0#libScePosix"))
         return (uintptr_t)posix_clock;

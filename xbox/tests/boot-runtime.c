@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Linux x86-64. Compiles the diagnostic resolver with the actual PC memory,
  * thread and thread-key implementations. No game image or Windows APIs. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -212,6 +215,7 @@ static void key_test(void) {
 #include "sync-monitor.inc"
 #include "sema-rwlock.inc"
 #include "clock-test.inc"
+#include "process-test.inc"
 #include "module-test.inc"
 #include "user-events-test.inc"
 #include "app0-test.inc"
@@ -225,7 +229,7 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, module_hits=0, event_hits=0, file_hits=0;
+    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, mask_hits=0, module_hits=0, event_hits=0, file_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
@@ -237,9 +241,14 @@ static void check_log(const char *path) {
             assert(!tlou_boot_packaged_export(name,1));
             ++sync_hits;
         }
+        if (index==688 || index==694 || index==697) {
+            assert(address==(index==697 ? (uintptr_t)guest_sigfillset : (uintptr_t)guest_sigprocmask));
+            assert(!tlou_boot_packaged_export(name,1));
+            ++mask_hits;
+        }
         if (index==313 || index==314 || index==448 || index==453 || index==454 ||
             index==583 || index==633 || index==639 || index==658 || index==661 ||
-            index==684 || index==691 || index==695) {
+            index==683 || index==684 || index==691 || index==695) {
             assert(address && address==tlou_boot_clock_import(name));
             assert(!tlou_boot_packaged_export(name,1));
             ++clock_hits;
@@ -283,7 +292,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=110 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=114 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==3 && clock_hits==14 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -295,6 +304,7 @@ int main(int argc,char **argv) {
     temp_paths_test();
     memory_test();
     thread_test();
+    process_test();
     assert(!tlou_runtime_thread_selftest());
     puts("PASS: guest return and explicit thread exit both run key cleanup");
     key_test();

@@ -2,9 +2,21 @@
 #ifndef TLOU_GUEST_CLOCK_H
 #define TLOU_GUEST_CLOCK_H
 #include <stdint.h>
+#include <stddef.h>
 typedef struct { int64_t sec, nsec; } GuestTimespec;
 typedef struct { int64_t sec, usec; } GuestTimeval;
 typedef struct { int32_t minuteswest, dsttime; } GuestTimezone;
+typedef struct { GuestTimeval utime, stime; int64_t rest[14]; } GuestRusage;
+_Static_assert(sizeof(GuestRusage)==144 && offsetof(GuestRusage,rest)==32,"guest rusage ABI");
+
+/* Windows CPU durations are measured in 100 ns units. Split before
+ * multiplying so even the largest FILETIME fits in the guest fields. */
+static inline GuestTimespec guest_cpu_timespec(uint64_t ticks) {
+    return (GuestTimespec){(int64_t)(ticks/10000000),(int64_t)(ticks%10000000)*100};
+}
+static inline GuestTimeval guest_cpu_timeval(uint64_t ticks) {
+    return (GuestTimeval){(int64_t)(ticks/10000000),(int64_t)(ticks%10000000)/10};
+}
 enum GuestClockKind {
     GUEST_INVALID, GUEST_REALTIME, GUEST_MONOTONIC, GUEST_SECOND,
     GUEST_THREAD_CPU, GUEST_PROCESS_CPU, GUEST_ELAPSED

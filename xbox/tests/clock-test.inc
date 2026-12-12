@@ -57,8 +57,8 @@ static void clock_test(void) {
     *runtime_errno()=7;
     assert((uint32_t)kernel(99,&tmp)==0x80020016u && *runtime_errno()==7);
     assert((uint32_t)kernel(0,NULL)==0x80020016u);
-    assert((uint32_t)kernel(14,&tmp)==0x8002002du);
-    assert(posix(2,&tmp)==-1 && *runtime_errno()==45);
+    assert(!kernel(14,&tmp) && *runtime_errno()==7);
+    assert(!posix(2,&tmp) && *runtime_errno()==7);
     assert(posix(4,NULL)==-1 && *runtime_errno()==22);
     const GuestTimespec bad[]={{-1,0},{0,-1},{0,1000000000},{INT64_MAX,0}};
     for (size_t i=0;i<sizeof bad/sizeof bad[0];++i)

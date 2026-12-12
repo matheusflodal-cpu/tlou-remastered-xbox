@@ -3,6 +3,7 @@
  * The desktop runtime supplies its own runtime_lookup when runtime.c is linked. */
 #include "import_symbols.inc"
 #include "thread_keys.inc"
+#include "guest_signal_mask.h"
 #include "user_events.inc"
 
 uint64_t tlou_boot_clock_start(void);
@@ -25,6 +26,9 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 
 uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
+    if (!strcmp(name,"6xVpy0Fdq+I#libkernel") || !strcmp(name,"aPcyptbOiZs#libkernel"))
+        return (uintptr_t)guest_sigprocmask;
+    if (!strcmp(name,"VkTAsrZDcJ0#libkernel")) return (uintptr_t)guest_sigfillset;
     uintptr_t file=tlou_app0_import(name);
     if (file) return file;
     uintptr_t timer=tlou_boot_clock_import(name);

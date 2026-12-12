@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "guest_tls.h"
+#include "guest_signal_mask.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,7 @@ typedef struct GuestThread {
 #else
     pthread_t host;
 #endif
+    GuestSigset initial_mask;
     GuestEntry entry;
     void *argument, *result;
     ThreadAttr attr;
@@ -76,6 +78,8 @@ static ThreadAttr *attributes;
 static GuestThread *threads;
 static _Thread_local GuestThread *current;
 static _Thread_local int32_t guest_errno;
+static _Thread_local GuestSigset guest_mask;
+GuestSigset *runtime_signal_mask(void) { return &guest_mask; }
 static const unsigned char *tls_template;
 static uint64_t tls_filesz, tls_memsz, tls_align=16;
 static size_t created, joined_count, exited;
@@ -358,6 +362,7 @@ static void apply_guest_scheduling(GuestThread *t,HANDLE h,const char *why) {
 #endif
 static void *host_start(void *p) {
     GuestThread *t=p;
+    guest_mask=t->initial_mask;
     attach(t);
     set_host_name(t->name);
 #if defined(_WIN32) && !defined(TLOU_UWP)
@@ -402,6 +407,8 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     GuestThread *t=new_thread();
     if (!t) return ERR(12);
     if (a) { t->attr=*a; t->attr.next=NULL; }
+    /* Capture by value before either host backend can run the child. */
+    t->initial_mask=guest_mask;
     t->entry=entry; t->argument=argument; t->detached=t->attr.detached;
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "guest");
     uint64_t stack=t->attr.stack<MIN_STACK ? MIN_STACK : t->attr.stack;
