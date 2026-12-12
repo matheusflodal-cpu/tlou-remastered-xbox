@@ -6,9 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-extern "C" {
-#include "../../gow3_pc/src/red_zone.h"
-}
+#include "image_coverage.h"
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -49,13 +47,16 @@ extern "C" void tlou_boot_checkpoint(const char* message) {
 static const char (*import_names)[128];
 static size_t import_count;
 static uintptr_t data_guard;
+static uintptr_t diagnostic_base;
+static const RedZoneTable* diagnostic_red_zone;
 extern "C" void tlou_boot_pending_import(uint32_t index) {
     if (index < import_count) boot_log(std::string("Module init: PENDING function ") + import_names[index]);
     std::_Exit(21);
 }
 extern "C" void tlou_boot_terminal_fault(DWORD code, uintptr_t ip, uintptr_t address) {
     boot_log("Module init: FAULT code=" + std::to_string(code) + " ip=" + std::to_string(ip) +
-             " address=" + std::to_string(address));
+             " address=" + std::to_string(address) +
+             image_fault_site(diagnostic_red_zone, diagnostic_base, ip));
     if (address >= data_guard && (address - data_guard) / 4096 < import_count)
         boot_log(std::string("Module init: PENDING data ") + import_names[(address - data_guard) / 4096]);
     std::_Exit(22);
@@ -178,7 +179,7 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     const auto report = red_zone_apply(rz.get(), base, base + rounded);
     log("Game red zone: applied=" + std::to_string(report.groups) + " skipped=" +
         std::to_string(report.skipped) + " TCB rewrites=" + std::to_string(patched));
-    if (!rz->rz_applied || report.groups + report.skipped != rz->rz_groups) {
+    if (!complete_red_zone(rz.get(),report)) {
         log("Module init: STOP (incomplete red-zone coverage)"); return;
     }
     if (!protect_region(base, rounded, PAGE_NOACCESS) ||
@@ -216,6 +217,9 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     runtime_set_main_tls(base + tls[0], tls[1], tls[2], tls[3]);
     boot_log = log; import_names = names.get(); import_count = h.imports;
     data_guard = reinterpret_cast<uintptr_t>(data.get());
+    // The image and its applied-site map outlive the terminal worker.
+    diagnostic_base = reinterpret_cast<uintptr_t>(base);
+    diagnostic_red_zone = rz.get();
     HANDLE worker = CreateThread(nullptr, 4u << 20, linked_initializers, &plan, 0, nullptr);
     if (!worker) { log("Module init: FAILED creating thread"); std::_Exit(23); }
     const DWORD wait = WaitForSingleObject(worker, 10000);

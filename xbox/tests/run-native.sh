@@ -30,6 +30,11 @@ compile_test xbox/tests/pc-module.c gow3_pc/src/runtime_thread.c -o "$build/pc-m
 timeout 10s "$build/pc-module"
 # Build the same C++17 relocation loop as the packaged image loader.
 cxx=${CXX:-c++}
+compile_test -c gow3_pc/src/red_zone.c -o "$build/red-zone.o"
+compile_test -c gow3_pc/src/cpu_check.c -o "$build/cpu.o"
+"$cxx" -std=c++17 -O2 ${CXXFLAGS:-} xbox/tests/image-coverage.cpp \
+    "$build/red-zone.o" "$build/cpu.o" -o "$build/image-coverage"
+"$build/image-coverage"
 "$cxx" -std=c++17 -O2 ${CXXFLAGS:-} -c xbox/tests/image-relocations.cpp -o "$build/reloc.o"
 # Run both synchronization backends against the same Linux ABI tests.
 for backend in desktop monitor; do

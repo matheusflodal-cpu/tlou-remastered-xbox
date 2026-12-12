@@ -80,6 +80,15 @@ function parse(raw) {
   if (version>=79) {
     assert(layout && layout[1]===counts.reduce((a,b)=>a+b,0),'Inconsistent import count');
     assert(lines.includes('Game relocations applied: PASS, count='+layout[2]),'Inconsistent relocation count');
+    if (version>=80) {
+      const reports=lines.filter(line=>line.startsWith('Game red zone:'));
+      assert.equal(reports.length,1,'Expected one coverage report');
+      const coverage=lines.indexOf(reports[0]);
+      assert(/^Game red zone: applied=\d+ skipped=0 TCB rewrites=\d+$/.test(reports[0]) &&
+        coverage>lines.findIndex(line=>line.startsWith('Game import inventory:')) &&
+        coverage<lines.findIndex(line=>line.startsWith('Module init: registered prepared image')),
+        'Missing or incomplete red-zone coverage before module setup');
+    }
     progress=linkedProgress(lines,layout[0],stop);
   }
   return {entries,stop,version,traced,hostTraceRelocations,last:lines.at(-1),counts,layout,progress};
@@ -174,6 +183,13 @@ if(file) {
       finished.replace('imports=718','imports=717'),finished.replace('relocations=75960','relocations=1'),
       finished.replace(tables,''),finished.replace('segment records=6','segment records=0'),finished.replace(start1,start1+'\nModule init: attaching guest thread'),
       finished.replace(traceOut,'').replace(end0,end0+'\n'+traceOut)]) {
+    assert.throws(()=>parse(bad));
+  }
+  const coverage='Game red zone: applied=2 skipped=0 TCB rewrites=1';
+  const covered=finished.replace('v79','v80').replace('Module init: registered',coverage+'\nModule init: registered');
+  compare(p,parse(covered));
+  for (const bad of [covered.replace(coverage,''),covered.replace('skipped=0','skipped=1'),
+      covered.replace(coverage,coverage+'\n'+coverage),covered.replace(coverage,'')+'\n'+coverage]) {
     assert.throws(()=>parse(bad));
   }
   console.log('Self-tests passed (synthetic log fixtures only)');

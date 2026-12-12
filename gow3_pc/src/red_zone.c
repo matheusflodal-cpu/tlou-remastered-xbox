@@ -86,10 +86,14 @@ static int section_valid(RedZoneTable *t) {
     if ((uint64_t)RZ_SECTION_BYTES + RZ_STATS_BYTES + t->rz_code_bytes + t->rz_group_bytes != t->rz_size) return 0;
     if (t->rz_code_offset < t->image_size || t->rz_code_offset > (1ull << 31)) return 0;
     const unsigned char *g = p + RZ_SECTION_BYTES + RZ_STATS_BYTES + t->rz_code_bytes, *end = g + t->rz_group_bytes;
+    /* red_zone_site_of_stub binary-searches these ranges in group order. */
+    uint32_t previous_end = 0;
     for (uint32_t i = 0; i < t->rz_groups; i++) {
         if (end - g < RZ_GROUP_BYTES) return 0;
         uint32_t stub = read_u32(g + 8), bytes = read_u32(g + 12), patches = read_u16(g + 18);
-        if (!patches || stub > t->rz_code_bytes || bytes > t->rz_code_bytes - stub) return 0;
+        if (read_u64(g) >= t->image_size || !patches || !bytes || stub < previous_end ||
+            stub > t->rz_code_bytes || bytes > t->rz_code_bytes - stub) return 0;
+        previous_end = stub + bytes;
         g += RZ_GROUP_BYTES;
         for (uint32_t k = 0; k < patches; k++) {
             if (end - g < RZ_PATCH_BYTES) return 0;
