@@ -462,6 +462,7 @@ static int vma_insert(size_t at, Vma v) {
     vmas[at]=v; ++vma_count; return 0;
 }
 static void vma_erase(size_t at, size_t n) {
+    if (!n) return; /* The first map has no VMA array to move yet. */
     memmove(vmas+at,vmas+at+n,(vma_count-at-n)*sizeof(*vmas)); vma_count-=n;
 }
 static int split_at(uintptr_t a) {
@@ -726,7 +727,7 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
 }
 static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int flags) {
     if (!inout || !size || size%PAGE || (prot & ~0x37)) return INVALID;
-    if (flexible_bytes+size>FLEXIBLE_SIZE || pool()) return NO_MEMORY;
+    if (size>FLEXIBLE_SIZE-flexible_bytes || pool()) return NO_MEMORY;
     uint64_t phys=flex_alloc(size);
     if (phys==UINT64_MAX) return NO_MEMORY;
     if (host_commit(phys,size)) { flex_set((phys-POOL_SIZE)/PAGE,size/PAGE,0); return NO_MEMORY; }
@@ -734,10 +735,23 @@ static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int fl
     if (result) flex_free(phys,size); else ++flexible_maps;
     return result;
 }
-static ABI int32_t map_flexible(void **inout, uint64_t size, int prot, int flags) {
+static int32_t map_flexible_impl(void **inout, uint64_t size, int prot, int flags, const char *name) {
+    /* Read guest input before taking the region lock. Keep the VMA name
+     * visible to queries as soon as the new mapping is published. */
+    char label[32]={0};
+    if (name) {
+        size_t n=0;
+        while (n<sizeof(label) && name[n]) ++n;
+        if (n==sizeof(label)) return (int32_t)UINT32_C(0x8002003f);
+        memcpy(label,name,n);
+    }
     void *address=inout ? *inout : NULL;
     write_lock();
     int32_t result=map_flexible_locked(inout ? &address : NULL,size,prot,flags);
+    if (!result && name) {
+        Vma *v=&vmas[vma_index((uintptr_t)address)];
+        memcpy(v->name,label,sizeof(v->name));
+    }
     write_unlock();
     flush_hooks();
     if (!result) *inout=address;
@@ -746,8 +760,11 @@ static ABI int32_t map_flexible(void **inout, uint64_t size, int prot, int flags
                  size, (unsigned)result, flexible_bytes);
     return result;
 }
+static ABI int32_t map_flexible(void **inout, uint64_t size, int prot, int flags) {
+    return map_flexible_impl(inout,size,prot,flags,NULL);
+}
 static ABI int32_t map_flexible_named(void **inout, uint64_t size, int prot, int flags, const char *name) {
-    (void)name; return map_flexible(inout,size,prot,flags);
+    return map_flexible_impl(inout,size,prot,flags,name);
 }
 static ABI int32_t release_flexible(void *address, uint64_t size) { return direct_unmap(address,size); }
 /* POSIX mmap as libc uses it: anonymous memory from the flexible pool. File mappings fail with

@@ -25,8 +25,7 @@ static void release_image(void* image) {
     VirtualFree(image, 0, MEM_RELEASE);
 }
 
-extern "C" uintptr_t runtime_memory_resolve(const char*);
-extern "C" uintptr_t runtime_thread_resolve(const char*);
+extern "C" uintptr_t tlou_boot_runtime_import(const char*, int);
 
 extern "C" uintptr_t tlou_boot_module_resolve(const char*);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
@@ -37,10 +36,8 @@ extern "C" uintptr_t tlou_boot_startup_import(const char*, int);
 static uintptr_t resolve_packaged_export(const char* name, int data) {
     const auto startup = tlou_boot_startup_import(name, data);
     if (data || startup) return startup;
-    const auto memory = runtime_memory_resolve(name);
-    if (memory) return memory;
-    const auto thread = runtime_thread_resolve(name);
-    return thread ? thread : tlou_boot_module_resolve(name);
+    const auto binding = tlou_boot_runtime_import(name, data);
+    return binding ? binding : tlou_boot_module_resolve(name);
 }
 
 using BootLog = void (*)(const std::string&);

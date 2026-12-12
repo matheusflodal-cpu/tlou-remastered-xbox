@@ -5,11 +5,7 @@
 #include "runtime.h"
 #include <string.h>
 void runtime_thread_keys_cleanup(void) { /* No keys registered by this diagnostic. */ }
-uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *name) {
-    for(size_t i=0;i<count;++i)
-        if(!strcmp(table[i].name,name)) return (uintptr_t)table[i].function;
-    return 0;
-}
+#include "boot_runtime.inc"
 
 /* Cross a real clang-cl System V call frame before touching the page.
  * A volatile function pointer keeps the guest ABI boundary observable. */
