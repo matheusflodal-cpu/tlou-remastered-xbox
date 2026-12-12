@@ -29,6 +29,7 @@ extern "C" uintptr_t tlou_boot_packaged_export(const char*, int);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
+extern "C" uint64_t tlou_boot_clock_start(void);
 extern "C" void tlou_boot_seed_canary(uint64_t);
 
 using BootLog = void (*)(const std::string&);
@@ -209,6 +210,9 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
         log("Module init: FAILED generating stack guard"); return;
     }
     tlou_boot_seed_canary(seed);
+    const uint64_t hz = tlou_boot_clock_start();
+    if (hz) log("Guest clock: measured TSC Hz=" + std::to_string(hz));
+    else log("Guest clock: inconsistent samples, TSC imports remain unbound");
     if (!relocate_game_image(base, h, segments, relocs, names.get(), bindings.data(), kinds.data(),
             reinterpret_cast<uintptr_t>(thunks), reinterpret_cast<uintptr_t>(data.get()), log)) return;
     if (!rz) { log("Module init: SKIPPED (place matching red-zone.bin in LocalState)"); return; }

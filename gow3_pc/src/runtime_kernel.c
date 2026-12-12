@@ -26,26 +26,9 @@
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define PAGE 16384
 
-typedef struct { int64_t sec, nsec; } GuestTimespec;
-typedef struct { int64_t sec, usec; } GuestTimeval;
+#include "guest_clock.h"
 
-int32_t runtime_guest_errno(int e) {
-    switch (e) {
-    case 0: return 0;
-    case EPERM: return 1; case ENOENT: return 2; case ESRCH: return 3; case EINTR: return 4;
-    case EIO: return 5; case ENXIO: return 6; case E2BIG: return 7; case ENOEXEC: return 8;
-    case EBADF: return 9; case ECHILD: return 10; case EDEADLK: return 11; case ENOMEM: return 12;
-    case EACCES: return 13; case EFAULT: return 14; case EBUSY: return 16; case EEXIST: return 17;
-    case EXDEV: return 18; case ENODEV: return 19; case ENOTDIR: return 20; case EISDIR: return 21;
-    case EINVAL: return 22; case ENFILE: return 23; case EMFILE: return 24; case ENOTTY: return 25;
-    case EFBIG: return 27; case ENOSPC: return 28; case ESPIPE: return 29; case EROFS: return 30;
-    case EMLINK: return 31; case EPIPE: return 32; case ERANGE: return 34; case EAGAIN: return 35;
-    case ENAMETOOLONG: return 63; case ENOTEMPTY: return 66; case ETIMEDOUT: return 60;
-    case ELOOP: return 62; case ENOSYS: return 78; case EOVERFLOW: return 84; case ECANCELED: return 85;
-    default: return 5; /* EIO: unmapped host error */
-    }
-}
-static int32_t fail_posix(int e) { *runtime_errno()=runtime_guest_errno(e); return -1; }
+#include "guest_errno.inc"
 
 /* ---- clocks and sleeping ---- */
 static struct timespec process_start;
@@ -127,14 +110,12 @@ static void scale_timespec(struct timespec *t,const struct timespec *start) {
 static struct timespec realtime_start;
 __attribute__((constructor)) static void remember_realtime(void) { clock_gettime(CLOCK_REALTIME,&realtime_start); }
 static int host_clock(uint32_t id,clockid_t *out) {
-    switch (id) {
-    case 0: case 9: case 10: *out=CLOCK_REALTIME; return 1;            /* REALTIME(_PRECISE/_FAST) */
-    case 4: case 11: case 12: case 5: case 7: case 8: *out=CLOCK_MONOTONIC; return 1; /* MONOTONIC/UPTIME */
-    case 13: *out=CLOCK_REALTIME_COARSE; return 1;                    /* SECOND */
-    case 14: *out=CLOCK_THREAD_CPUTIME_ID; return 1;
-    case 2: *out=CLOCK_PROCESS_CPUTIME_ID; return 1;                /* PROF */
-    case 15: *out=CLOCK_MONOTONIC; return 1;                       /* PROCTIME: elapsed since start */
-    case 16: case 17: case 18: case 19: *out=CLOCK_MONOTONIC; return 1; /* PS4 network clocks */
+    switch (guest_clock_kind(id)) {
+    case GUEST_REALTIME: *out=CLOCK_REALTIME; return 1;
+    case GUEST_MONOTONIC: case GUEST_ELAPSED: *out=CLOCK_MONOTONIC; return 1;
+    case GUEST_SECOND: *out=CLOCK_REALTIME_COARSE; return 1;
+    case GUEST_THREAD_CPU: *out=CLOCK_THREAD_CPUTIME_ID; return 1;
+    case GUEST_PROCESS_CPU: *out=CLOCK_PROCESS_CPUTIME_ID; return 1;
     default: return 0;
     }
 }
@@ -211,19 +192,11 @@ static int sleep_ns(uint64_t ns) {
 #endif
     return 0;
 }
-static ABI int32_t kernel_usleep(uint32_t usec) { sleep_ns((uint64_t)usec*1000); return 0; }
-static ABI int32_t posix_usleep(uint32_t usec) { sleep_ns((uint64_t)usec*1000); return 0; }
+#include "guest_sleep.inc"
 static ABI uint32_t posix_sleep(uint32_t seconds) { sleep_ns((uint64_t)seconds*1000000000); return 0; }
-static ABI int32_t posix_nanosleep(const GuestTimespec *rq,GuestTimespec *rem) {
-    if (!rq || rq->nsec<0 || rq->nsec>=1000000000 || rq->sec<0) return fail_posix(EINVAL);
-    sleep_ns((uint64_t)rq->sec*1000000000+(uint64_t)rq->nsec);
-    if (rem) { rem->sec=0; rem->nsec=0; }
-    return 0;
-}
 static ABI int32_t kernel_nanosleep(const GuestTimespec *rq,GuestTimespec *rem) {
     return posix_nanosleep(rq,rem) ? ERR(*runtime_errno()) : 0;
 }
-typedef struct { int32_t minuteswest, dsttime; } GuestTimezone;
 static ABI int32_t kernel_gettimezone(GuestTimezone *tz) {
     if (!tz) return ERR(22);
     time_t now=time(NULL);

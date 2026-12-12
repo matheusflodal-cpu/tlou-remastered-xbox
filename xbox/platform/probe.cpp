@@ -363,7 +363,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v62 (prepared game image diagnostic)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v63 (prepared game image diagnostic)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }

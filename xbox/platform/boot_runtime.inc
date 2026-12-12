@@ -4,6 +4,9 @@
 #include "import_symbols.inc"
 #include "thread_keys.inc"
 
+uint64_t tlou_boot_clock_start(void);
+uintptr_t tlou_boot_clock_import(const char *name);
+
 uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid) {
     /* The diagnostic only links the memory export table so far. Keep
      * untested exports (especially the PC's no-op msync) out of the image. */
@@ -20,6 +23,8 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 
 uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
+    uintptr_t timer=tlou_boot_clock_import(name);
+    if (timer) return timer;
     char buffer[128];
     const char *key=canonical_name(name,buffer);
     if (key!=name) {
