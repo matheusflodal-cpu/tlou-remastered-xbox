@@ -17,3 +17,17 @@ Uma auditoria concluída pode ter pendências. Para confirmar a execução da 67
 ```sh
 node xbox/tests/probe-regression.cjs "/caminho/probe (51).log" "/caminho/novo-probe.log"
 ```
+
+## Conferir a imagem junto com a tabela de proteção
+
+Para testar as correções em memória, forneça também a tabela correspondente.
+
+```sh
+sh xbox/tests/run-native.sh "/caminho/probe (51).log" "/caminho/boot-linked.bin" "/caminho/red-zone.bin"
+```
+
+Esta opção compara o SHA-256 da carga útil com o valor gravado na tabela antes de qualquer alteração. A coincidência indica que o par é compatível, sem certificar sua origem. A ferramenta aplica as realocações, as correções do bloco de controle da thread (TCB) e a proteção da red zone em uma cópia privada, sem executar o código da imagem. Os arquivos de entrada permanecem intactos.
+
+As contagens de grupos e de instruções corrigidas precisam coincidir com o log da v57. O teste usa endereços locais do PC, endereços de diagnóstico para referências pendentes e um deslocamento de exemplo para o TCB do Windows. Esses valores podem diferir dos usados pelo Xbox. Uma divergência exige investigação.
+
+Após as correções, o carregador e a auditoria comparam cada ponteiro de função do registro do heap e da consulta de rastreamento com o endereço esperado pelo runtime. O marcador `Heap function slots after patches` registra apenas a integridade desses ponteiros. A chamada e o retorno continuam dependendo dos marcadores do inicializador.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Linux-only static audit. No mapping, relocation writes or guest calls.
-// The input stream stays at the payload boundary after the tables are read.
+// Linux-only static audit. Optional paired mode uses a private non-executable
+// copy for a full patch rehearsal. Never invoke any code from the input.
+#include "../platform/image_coverage.h"
+extern "C" uint64_t audit_patch_tcb(unsigned char*,const Segment*,size_t);
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -21,7 +23,7 @@ static int audit_failure(const char* reason) {
 }
 }
 
-extern "C" int audit_v57(const char* log_path,const char* image_path) {
+extern "C" int audit_v57(const char* log_path,const char* image_path,const char* zone_path) {
     constexpr auto trace="NWtTN10cJzE#libSceLibcInternalExt";
     constexpr auto registration="p5EcQeEeJAE#libkernel";
     auto close_file=[](FILE* handle) { std::fclose(handle); };
@@ -54,6 +56,8 @@ extern "C" int audit_v57(const char* log_path,const char* image_path) {
     std::string line;
     std::vector<bool> pending(h.imports);
     unsigned seen=0, layouts=0, images=0, starts=0;
+    unsigned patches=0;
+    unsigned long long groups=0,skipped=0,rewrites=0;
     while (std::getline(baseline,line)) {
         if (!line.empty() && line.back()=='\r') line.pop_back();
         unsigned long long a,b,c;
@@ -73,6 +77,9 @@ extern "C" int audit_v57(const char* log_path,const char* image_path) {
         } else if (std::sscanf(line.c_str(),"Game module 0 initializer: START offset=%llu",&a)==1) {
             if (a!=modules[0].init) return audit_failure("first initializer differs");
             ++starts;
+        } else if (std::sscanf(line.c_str(),"Game red zone: applied=%llu skipped=%llu TCB rewrites=%llu",
+                               &groups,&skipped,&rewrites)==3) {
+            ++patches;
         }
     }
     if (!baseline.eof() || seen!=553 || layouts!=1 || images!=1 || starts!=1 ||
@@ -116,7 +123,39 @@ extern "C" int audit_v57(const char* log_path,const char* image_path) {
         if (pending[i] && s && !(s&TLOU_RELOC_MISSING)) ++previously_pending_bound;
     }
     if (unused) return audit_failure("v57 inventory has no unreferenced imports");
-    std::printf("Static PC audit only, no payload validation or guest execution. TSC calibrated=%d\n",calibrated);
+    if (zone_path) {
+        if (patches!=1 || skipped || !groups)
+            return audit_failure("expected one complete red-zone baseline");
+        std::unique_ptr<RedZoneTable,decltype(&red_zone_free)> zone(red_zone_load(zone_path),red_zone_free);
+        const size_t rounded=(h.size+4095)&~size_t(4095);
+        if (!zone || zone->image_size!=h.size || zone->rz_code_offset!=rounded)
+            return audit_failure("red-zone layout mismatch");
+        std::vector<unsigned char> copy(rounded+red_zone_code_size(zone.get()));
+        auto* base=copy.data();
+        if (audit_read(f,base,h.size)!=h.size || std::fgetc(f)!=EOF || std::ferror(f) ||
+            !red_zone_matches(zone.get(),base,h.size))
+            return audit_failure("payload read or SHA-256 mismatch");
+        // These trap addresses and the example Windows TCB displacement are
+        // placeholders in inert bytes only. No runtime slot is allocated.
+        auto diagnostic=[](const std::string& msg) {
+            if (msg.find("FAILED")!=std::string::npos || msg.find("STOP")!=std::string::npos)
+                std::fprintf(stderr,"%s\n",msg.c_str());
+        };
+        if (!relocate_game_image(base,h,ranges,records,names.get(),bindings.data(),kinds.data(),
+                                 0x10000000,0x20000000,diagnostic))
+            return audit_failure("relocation rehearsal failed");
+        const auto patched=audit_patch_tcb(base,ranges.data(),ranges.size());
+        const auto report=red_zone_apply(zone.get(),base,base+rounded);
+        if (!complete_red_zone(zone.get(),report) || report.groups!=groups || patched!=rewrites)
+            return audit_failure("red-zone coverage or TCB count differs");
+        if (!intact_heap_functions(base,records,names.get(),diagnostic))
+            return audit_failure("heap function changed during patching");
+        std::printf("Private PC copy: SHA-256 matched, groups=%u TCB=%llu heap slots intact, no guest execution.\n",
+                    report.groups,rewrites);
+    } else {
+        std::puts("Static PC audit only, no payload validation or guest execution.");
+    }
+    std::printf("TSC calibrated=%d\n",calibrated);
     std::printf("Host=%u native=%u mixed=%u pending=%u previously-pending-bound=%u/553\n",
                 host,native,mixed,missing,previously_pending_bound);
     for (size_t i:{reg,size_t(673),size_t(669),size_t(450),size_t(704)}) {

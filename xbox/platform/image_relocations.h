@@ -12,19 +12,41 @@ using BootLog = void (*)(const std::string&);
 // The inventory describes a usable heap binding only if its eight bytes
 // survive all writes, including local relocations omitted from the inventory.
 // Run after boot_tables.h has bounded every target and name index.
+static bool heap_import(const Reloc& r,const char (*names)[128]) {
+    return r.kind && (!std::strcmp(names[r.value],"NWtTN10cJzE#libSceLibcInternalExt") ||
+                      !std::strcmp(names[r.value],"p5EcQeEeJAE#libkernel"));
+}
+
+// Check the final bytes while the image is still readable, after both
+// patch passes. Never call a pointer taken from the image.
+static bool intact_heap_functions(const unsigned char* image,const std::vector<Reloc>& records,
+                                  const char (*names)[128],BootLog log) {
+    size_t checked=0;
+    for (const auto& r:records) {
+        if (r.kind!=1 || !heap_import(r,names)) continue;
+        uintptr_t actual{};
+        std::memcpy(&actual,image+r.target,sizeof actual);
+        const auto expected=tlou_boot_packaged_export(names[r.value],0);
+        if (!expected || actual!=expected) {
+            log("Module init: STOP changed heap function ["+std::to_string(r.value)+
+                "] at offset="+std::to_string(r.target));
+            return false;
+        }
+        ++checked;
+    }
+    log("Heap function slots after patches: verified="+std::to_string(checked));
+    return true;
+}
+
 static bool separate_heap_slots(const std::vector<Reloc>& records,const char (*names)[128]) {
-    auto heap=[&](const Reloc& r) {
-        return r.kind && (!std::strcmp(names[r.value],"NWtTN10cJzE#libSceLibcInternalExt") ||
-                          !std::strcmp(names[r.value],"p5EcQeEeJAE#libkernel"));
-    };
     std::vector<uint64_t> slots;
-    for (const auto& r:records) if (heap(r)) slots.push_back(r.target);
+    for (const auto& r:records) if (heap_import(r,names)) slots.push_back(r.target);
     if (slots.empty()) return true;
     std::sort(slots.begin(),slots.end());
     for (size_t i=1;i<slots.size();++i)
         if (slots[i]-slots[i-1]<8) return false;
     for (const auto& r:records) {
-        if (heap(r)) continue;
+        if (heap_import(r,names)) continue;
         auto it=std::lower_bound(slots.begin(),slots.end(),r.target>7?r.target-7:0);
         if (it!=slots.end() && *it<r.target+8) return false;
     }
@@ -47,9 +69,11 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
         log("Game relocations: FAILED overlapping heap relocation");
         return false;
     }
+    // Resolve once and defer all writes until even the last record is valid.
+    std::vector<uintptr_t> values(relocs.size());
     for (size_t i = 0; i < relocs.size(); ++i) {
         const auto& r = relocs[i];
-        uintptr_t value{};
+        auto& value=values[i];
         TlouRelocSource source{};
         const char* error = tlou_boot_reloc_source(&r, reinterpret_cast<uintptr_t>(image),
             function_base, data_base, page, segments.data(), segments.size(), names, bindings, kinds,
@@ -58,7 +82,6 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
             log("Game relocations: FAILED at index " + std::to_string(i) + ": " + error);
             return false;
         }
-        tlou_boot_reloc_write(image, &r, value);
         if (r.kind) {
             status[r.value] |= source;
             if (std::strcmp(names[r.value],target)==0) {
@@ -70,6 +93,8 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
             }
         }
     }
+    for (size_t i=0;i<relocs.size();++i)
+        tlou_boot_reloc_write(image,&relocs[i],values[i]);
     log("Game relocations applied: PASS, count=" + std::to_string(relocs.size()));
     size_t missing_count{}, host_count{}, native_count{}, mixed_count{}, unused{};
     std::string pending;

@@ -1,13 +1,15 @@
 #!/bin/sh
 # Linux x86-64. Optional arguments: original v57 log, then a local
-# boot-linked.bin for a read-only table audit. The guest is never executed.
+# boot-linked.bin and optionally red-zone.bin. The guest is never executed.
 set -eu
-if [ "$#" -gt 2 ]; then echo "usage: $0 [probe.log [boot-linked.bin]]" >&2; exit 2; fi
+if [ "$#" -gt 3 ]; then echo "usage: $0 [probe.log [boot-linked.bin [red-zone.bin]]]" >&2; exit 2; fi
 absolute_input() {
     case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac
 }
 image=
-if [ "$#" -eq 2 ]; then image=$(absolute_input "$2"); fi
+zone=
+if [ "$#" -eq 3 ]; then zone=$(absolute_input "$3"); fi
+if [ "$#" -ge 2 ]; then image=$(absolute_input "$2"); fi
 if [ "$#" -gt 0 ]; then set -- "$(absolute_input "$1")"; fi
 cd "$(dirname "$0")/../.."
 build=$(mktemp -d)
@@ -55,7 +57,7 @@ for backend in desktop monitor; do
         gow3_pc/src/runtime_memory.c \
         gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_mutex.c \
         gow3_pc/src/runtime_rwlock.c gow3_pc/src/runtime_sema.c \
-        "$build/reloc.o" -lstdc++ -o "$build/boot"
+        "$build/reloc.o" "$build/red-zone.o" -lstdc++ -o "$build/boot"
     if [ "$backend" = monitor ]; then
         timeout 30s "$build/boot" "$@"
     else
@@ -67,5 +69,9 @@ node xbox/tests/probe-regression.cjs
 if [ "$#" -gt 0 ]; then
     node xbox/tests/probe-regression.cjs "$1"
     node xbox/tests/audit-fixture.cjs "$build/boot" "$1"
-    if [ -n "$image" ]; then timeout 30s "$build/boot" --audit-v57 "$1" "$image"; fi
+    if [ -n "$image" ]; then
+        set -- "$1" "$image"
+        if [ -n "$zone" ]; then set -- "$@" "$zone"; fi
+        timeout 60s "$build/boot" --audit-v57 "$@"
+    fi
 fi

@@ -182,6 +182,7 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     if (!complete_red_zone(rz.get(),report)) {
         log("Module init: STOP (incomplete red-zone coverage)"); return;
     }
+    if (!intact_heap_functions(base,relocs,names.get(),log)) return;
     if (!protect_region(base, rounded, PAGE_NOACCESS) ||
         !protect_region(base + rounded, red_zone_code_size(rz.get()), PAGE_EXECUTE_READ) ||
         !protect_region(thunks, count * 32, PAGE_EXECUTE_READ)) {

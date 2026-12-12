@@ -4,6 +4,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
+const {createHash}=require('node:crypto');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const [binary,baseline]=process.argv.slice(2);
@@ -32,10 +33,16 @@ try {
   const image=path.join(dir,'synthetic.bin'),fixture=path.join(dir,'synthetic.log');
   fs.writeFileSync(fixture,log.replace(/bytes=\d+ entry offset=\d+/,'bytes='+bytes+' entry offset=0')
     .replace(/initializer: START offset=\d+/,'initializer: START offset=8192'));
-  function run(error,extra=0) {
+  const zone=path.join(dir,'synthetic-zone.bin');
+  function run(error,extra=0,paired=false) {
     fs.writeFileSync(image,file);
-    fs.truncateSync(image,file.length+bytes+extra);
-    const r=spawnSync(binary,['--audit-v57',fixture,image],{encoding:'utf8',timeout:10000});
+    if(!paired) fs.truncateSync(image,file.length+bytes+extra);
+    const args=['--audit-v57',fixture,image];
+    if(paired) {
+      fs.appendFileSync(image,payload);
+      args.push(zone);
+    }
+    const r=spawnSync(binary,args,{encoding:'utf8',timeout:10000});
     if(r.error) throw r.error;
     assert.equal(r.status,error?2:0,r.stderr);
     if(error) {
@@ -45,6 +52,7 @@ try {
       assert(r.stdout.includes('Static [673] functions=1 data=0 source=host'));
       assert(r.stdout.includes('Static [669] functions=1 data=0 source=pending'));
       assert(r.stdout.includes('native=1 '));
+      assert.equal(r.stdout.includes('SHA-256 matched, groups=1 TCB=1 heap slots intact'),paired);
     }
   }
   run();
@@ -68,6 +76,46 @@ try {
   put(count-1,slot(count-1),0,0);
   put(2,slot(2),0,0);
   run('unreferenced');
+  put(2,slot(2),1,2);
+  const payload=Buffer.alloc(bytes);
+  payload.set([0x65,0x48,0x8b,0x04,0x25,0,0,0,0],64);
+  const table=Buffer.alloc(56+80+16+32);
+  table.write('G3RZTAB1');
+  table.writeBigUInt64LE(BigInt(bytes),8);
+  createHash('sha256').update(payload).digest().copy(table,16);
+  table.writeBigUInt64LE(BigInt(table.length-56),48);
+  table.write('G3RZONE1',56);
+  table.writeBigUInt64LE(BigInt(bytes),64);
+  [16,1,32,1].forEach((v,i)=>table.writeUInt32LE(v,72+4*i));
+  const g=56+80+16;
+  table.writeBigUInt64LE(32n,g);
+  table.writeUInt32LE(6,g+12);
+  table.writeUInt16LE(1,g+16);
+  table.writeUInt16LE(1,g+18);
+  table.writeBigUInt64LE(32n,g+20);
+  table.writeUInt16LE(1,g+28);
+  table[g+31]=0xee;
+  const adapted=fs.readFileSync(fixture,'utf8').replace(/Game red zone: applied=\d+ skipped=\d+ TCB rewrites=\d+/,
+    'Game red zone: applied=1 skipped=0 TCB rewrites=1');
+  fs.writeFileSync(fixture,adapted);
+  fs.writeFileSync(zone,table);
+  run(null,0,true);
+  assert.deepEqual(fs.readFileSync(image),Buffer.concat([file,payload]));
+  assert.deepEqual(fs.readFileSync(zone),table);
+  payload[bytes-1]^=1;
+  run('SHA-256 mismatch',0,true);
+  payload[bytes-1]^=1;
+  fs.writeFileSync(fixture,adapted.replace('TCB rewrites=1','TCB rewrites=2'));
+  run('TCB count differs',0,true);
+  fs.writeFileSync(fixture,adapted);
+  // Expected byte at offset 69 was changed by the TCB pass before patching.
+  table.writeBigUInt64LE(69n,g+20);
+  fs.writeFileSync(zone,table);
+  run('red-zone coverage',0,true);
+  table.writeBigUInt64LE(BigInt(bytes+4096),64);
+  fs.writeFileSync(zone,table);
+  run('red-zone layout',0,true);
+  console.log('PASS: synthetic paired audit, immutable files, SHA-256, TCB and patch coverage');
   console.log('PASS: static audit of synthetic G3PROBE5 metadata and ten rejection cases (no guest execution)');
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});

@@ -3,6 +3,7 @@
 // This is synthetic relocation metadata only. Never jump into image bytes.
 #include "../platform/image_relocations.h"
 #include <cassert>
+#include <cstdio>
 #ifdef NDEBUG
 #error Assertions must be enabled
 #endif
@@ -48,9 +49,12 @@ extern "C" void test_image_relocations(unsigned char* image, const TlouBootHeade
             rel.assign(records,records+header->relocs);
         }
     }
-    // The host function must win even if there is a native function too.
+    // A bad record after both heap slots must leave the whole image untouched.
     targets[673]=28672;
     types[673]=1;
+    assert(!apply() && has("FAILED at index 5: native export kind/range mismatch"));
+    assert(!std::memcmp(image,before.data(),h.size));
+    // The host function must win even if there is a native function too.
     rel.erase(rel.begin()+5); // omit the deliberate data-kind conflict
     rel.push_back({576,1,673,0});
     assert(apply());
@@ -60,6 +64,19 @@ extern "C" void test_image_relocations(unsigned char* image, const TlouBootHeade
     assert(read_slot(image,576)==read_slot(image,528));
     assert(read_slot(image,528)!=base+targets[673]);
     assert(!has("Pending import [673]"));
+    assert(intact_heap_functions(image,rel,names,capture) && has("verified=3"));
+    for (const auto slot:{528u,544u,576u}) {
+        for (unsigned byte=0;byte<8;++byte) {
+            output.clear();
+            image[slot+byte]^=1;
+            assert(!intact_heap_functions(image,rel,names,capture));
+            assert(has(slot==544?"changed heap function [0]":"changed heap function [673]"));
+            assert(!has("verified="));
+            image[slot+byte]^=1;
+        }
+    }
+    assert(intact_heap_functions(image,rel,names,capture));
+    std::puts("PASS: deferred relocation writes and 24 post-patch heap pointer corruption cases");
 
     rel.assign(records,records+header->relocs);
     assert(!apply() && has("FAILED at index 5: native export kind/range mismatch"));
