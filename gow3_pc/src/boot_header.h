@@ -24,7 +24,7 @@ static inline int tlou_boot_u64(TlouBootRead read,void *context,uint64_t *out) {
     return 1;
 }
 static inline int tlou_boot_header_read(TlouBootRead read,void *context,TlouBootHeader *out) {
-    TlouBootHeader h={0};
+    TlouBootHeader h={0,0,0,0,0,0,0};
     unsigned char magic[8];
     if(read(context,magic,sizeof(magic))!=sizeof(magic)) return TLOU_BOOT_TRUNCATED;
     if(memcmp(magic,"G3PROBE",7)||magic[7]<'1'||magic[7]>'5') return TLOU_BOOT_MAGIC;

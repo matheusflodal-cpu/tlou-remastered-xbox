@@ -126,28 +126,45 @@ static inline void tlou_boot_reloc_write(unsigned char *image,const Reloc *r,uin
  * second (when enabled), then the original unsupported-import trap.
  * A missing import must never become a successful stub. */
 typedef uintptr_t (*TlouBootResolve)(const char *name,int is_data);
-static inline const char *tlou_boot_reloc_resolve(const Reloc *r,
+typedef enum {
+    TLOU_RELOC_LOCAL=0, TLOU_RELOC_HOST=1, TLOU_RELOC_NATIVE=2, TLOU_RELOC_MISSING=4
+} TlouRelocSource;
+static inline const char *tlou_boot_reloc_source(const Reloc *r,
     uintptr_t image,uintptr_t traps,uintptr_t data_traps,size_t page_size,
     const Segment *segments,uint64_t ns,const char (*names)[128],
     const uint64_t *bindings,const uint64_t *binding_kinds,int native_libc,
-    TlouBootResolve resolve,uintptr_t *out,int *resolved_import) {
+    TlouBootResolve resolve,uintptr_t *out,TlouRelocSource *source) {
     *out=tlou_boot_reloc_default(r,image,traps,data_traps,page_size);
-    *resolved_import=0;
+    *source=r->kind ? TLOU_RELOC_MISSING : TLOU_RELOC_LOCAL;
     if(!r->kind) return NULL;
     uintptr_t resolved=resolve(names[r->value],r->kind==2);
     if(resolved) {
         if(r->addend>UINTPTR_MAX-resolved) return "resolved import overflow";
         *out=resolved+r->addend;
-        *resolved_import=1;
+        *source=TLOU_RELOC_HOST;
     } else if(native_libc && bindings[r->value]) {
         uint64_t address=bindings[r->value];
         if(binding_kinds[r->value]!=r->kind ||
            !tlou_boot_mapped(segments,ns,address,r->addend+1))
             return "native export kind/range mismatch";
         *out=image+address+r->addend;
-        *resolved_import=1;
+        *source=TLOU_RELOC_NATIVE;
     }
     return NULL;
+}
+
+/* Preserve the PC probe's boolean API while reporting the actual choice to
+ * the packaged inventory without a second resolver call. */
+static inline const char *tlou_boot_reloc_resolve(const Reloc *r,
+    uintptr_t image,uintptr_t traps,uintptr_t data_traps,size_t page_size,
+    const Segment *segments,uint64_t ns,const char (*names)[128],
+    const uint64_t *bindings,const uint64_t *binding_kinds,int native_libc,
+    TlouBootResolve resolve,uintptr_t *out,int *resolved_import) {
+    TlouRelocSource source;
+    const char *error=tlou_boot_reloc_source(r,image,traps,data_traps,page_size,
+        segments,ns,names,bindings,binding_kinds,native_libc,resolve,out,&source);
+    *resolved_import=source==TLOU_RELOC_HOST || source==TLOU_RELOC_NATIVE;
+    return error;
 }
 
 #endif

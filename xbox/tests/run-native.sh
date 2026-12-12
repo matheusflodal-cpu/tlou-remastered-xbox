@@ -26,6 +26,9 @@ compile_test xbox/tests/pc-timezone.c gow3_pc/src/runtime_time.c \
 timeout 10s "$build/pc-timezone"
 compile_test xbox/tests/pc-module.c gow3_pc/src/runtime_thread.c -o "$build/pc-module"
 timeout 10s "$build/pc-module"
+# Build the same C++17 relocation loop as the packaged image loader.
+cxx=${CXX:-c++}
+"$cxx" -std=c++17 -O2 ${CXXFLAGS:-} -c xbox/tests/image-relocations.cpp -o "$build/reloc.o"
 # Run both synchronization backends against the same Linux ABI tests.
 for backend in desktop monitor; do
     echo "Testing $backend synchronization"
@@ -35,7 +38,8 @@ for backend in desktop monitor; do
         xbox/platform/app0.c gow3_pc/src/runtime_file.c \
         gow3_pc/src/runtime_memory.c \
         gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_mutex.c \
-        gow3_pc/src/runtime_rwlock.c gow3_pc/src/runtime_sema.c -o "$build/boot"
+        gow3_pc/src/runtime_rwlock.c gow3_pc/src/runtime_sema.c \
+        "$build/reloc.o" -lstdc++ -o "$build/boot"
     if [ "$backend" = monitor ]; then
         timeout 30s "$build/boot" "$@"
     else

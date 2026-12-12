@@ -9,6 +9,8 @@ static size_t module_read(void *context,void *out,size_t n) {
     in->at+=n; in->left-=n;
     return n;
 }
+extern void test_image_relocations(unsigned char *,const TlouBootHeader *,const Segment *,
+    const Reloc *,const char (*)[128],const uint64_t *,const uint64_t *);
 static void module_test(void) {
     enum { COUNT=688, NSEG=6, NREL=8, BYTES=32768 };
     static unsigned char image[BYTES];
@@ -43,6 +45,9 @@ static void module_test(void) {
     assert(!tlou_boot_tables_read(module_read,&input,&h,4096,segments,rel,names,
         linked,&modules,tls,&proc,bindings,kinds));
     assert(!input.left && modules==1 && proc==64);
+    test_image_relocations(image,&h,segments,rel,(const char (*)[128])names,bindings,kinds);
+    assert(!heap_stage && !runtime_application_heap_api());
+    puts("PASS: C++ relocation inventory, host/native precedence and missing data at 673");
     uintptr_t slots[NREL]={0};
     for (size_t i=0;i<NREL;++i) {
         int resolved=0;
@@ -57,7 +62,7 @@ static void module_test(void) {
             /* Missing segment ABI remains on its original function trap. */
             assert(!resolved && address==0x1000+32*669);
         } else assert(resolved && address==require_function(names[rel[i].value]));
-        tlou_boot_reloc_write(image,&rel[i],address);
+        /* Compare the PC helper with the actual C++ loader writes. */
         memcpy(&slots[i],image+rel[i].target,sizeof slots[i]);
         assert(slots[i]==address);
     }

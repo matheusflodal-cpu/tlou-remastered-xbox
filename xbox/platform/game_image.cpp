@@ -13,7 +13,7 @@ extern "C" {
 #include <memory>
 #include <string>
 #include <vector>
-#include "../../gow3_pc/src/boot_tables.h"
+#include "image_relocations.h"
 
 extern "C" void* tlou_uwp_low_map(size_t, int);
 
@@ -25,7 +25,6 @@ static void release_image(void* image) {
     VirtualFree(image, 0, MEM_RELEASE);
 }
 
-extern "C" uintptr_t tlou_boot_packaged_export(const char*, int);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
@@ -34,7 +33,6 @@ extern "C" int tlou_app0_mount(const wchar_t*);
 extern "C" uint64_t tlou_boot_clock_start(void);
 extern "C" void tlou_boot_seed_canary(uint64_t);
 
-using BootLog = void (*)(const std::string&);
 using Mapping = std::unique_ptr<void, decltype(&release_image)>;
 extern "C" uint64_t tlou_boot_patch_tcb(unsigned char*, const Segment*, size_t);
 extern "C" void runtime_set_main_tls(const void*, uint64_t, uint64_t, uint64_t);
@@ -69,52 +67,6 @@ static DWORD WINAPI first_initializer(void* entry) {
 static bool protect_region(void* base, size_t size, DWORD protection) {
     DWORD old{};
     return !size || VirtualProtectFromApp(base, size, protection, &old);
-}
-
-static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
-        const std::vector<Segment>& segments, const std::vector<Reloc>& relocs,
-        const char (*names)[128], const uint64_t* bindings, const uint64_t* kinds,
-        uintptr_t function_base, uintptr_t data_base, BootLog log) {
-    constexpr size_t page = 4096;
-    enum { host = 1, native = 2, missing = 4 };
-    std::vector<unsigned> status(h.imports);
-    log("Game relocations: START");
-    for (size_t i = 0; i < relocs.size(); ++i) {
-        const auto& r = relocs[i];
-        uintptr_t value{};
-        int resolved{};
-        const char* error = tlou_boot_reloc_resolve(&r, reinterpret_cast<uintptr_t>(image),
-            function_base, data_base, page, segments.data(), segments.size(), names, bindings, kinds,
-            (h.capabilities & 1) != 0, tlou_boot_packaged_export, &value, &resolved);
-        if (error) {
-            log("Game relocations: FAILED at index " + std::to_string(i) + ": " + error);
-            return false;
-        }
-        tlou_boot_reloc_write(image, &r, value);
-        if (r.kind) {
-            status[r.value] |= !resolved ? missing :
-                tlou_boot_packaged_export(names[r.value], r.kind == 2) ? host : native;
-        }
-    }
-    log("Game relocations applied: PASS, count=" + std::to_string(relocs.size()));
-    size_t missing_count{}, host_count{}, native_count{}, mixed_count{}, unused{};
-    std::string pending;
-    for (size_t i = 0; i < status.size(); ++i) {
-        if (status[i] & missing) {
-            ++missing_count;
-            pending += "Pending import [" + std::to_string(i) + "]: " + names[i] + "\r\n";
-            if (pending.size() >= 4096) { log(pending); pending.clear(); }
-        } else if (status[i] == host) ++host_count;
-        else if (status[i] == native) ++native_count;
-        else if (status[i]) ++mixed_count;
-        else ++unused;
-    }
-    if (!pending.empty()) log(pending);
-    log("Game import inventory: host=" + std::to_string(host_count) +
-        " native=" + std::to_string(native_count) + " mixed=" + std::to_string(mixed_count) +
-        " pending=" + std::to_string(missing_count) + " unreferenced=" + std::to_string(unused) +
-        " (entry not called)");
-    return true;
 }
 
 void inspect_game_image(const std::wstring& path, void (*log)(const std::string&)) {
