@@ -282,7 +282,7 @@ static void run_diagnostics() {
         checkpoint(tls_test == 0 ? "Guest static and linked TLS across host threads: PASS" : "Guest TLS: FAILED stage " + std::to_string(tls_test));
         checkpoint("Original guest thread create/join/exit: START");
         const int thread_test=tlou_runtime_thread_selftest();
-        checkpoint(thread_test == 0 ? "Original guest thread create/join/exit: PASS" : "Original guest thread runtime: FAILED stage " + std::to_string(thread_test));
+        checkpoint(thread_test == 0 ? "Guest thread create/join/exit, once and key cleanup: PASS" : "Original guest thread runtime: FAILED stage " + std::to_string(thread_test));
 #ifdef TLOU_ORIGINAL_GCN
         checkpoint("Original TLOU GCN decoder, CFG and IR: START");
         const int gcn_test=tlou_original_gcn_selftest();
@@ -363,7 +363,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         auto folder = winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
         log_path = std::wstring(folder.Path().c_str()) + L"\\probe.log";
-        checkpoint("TLOU Xbox diagnostic: startup checkpoints v59 (prepared game image diagnostic)", true);
+        checkpoint("TLOU Xbox diagnostic: startup checkpoints v60 (prepared game image diagnostic)", true);
     } catch (hresult_error const& e) {
         OutputDebugStringW(e.message().c_str());
     }

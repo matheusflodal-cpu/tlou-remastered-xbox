@@ -14,8 +14,10 @@ compile_test() {
 }
 compile_test xbox/tests/heap-trace.c gow3_pc/src/runtime.c -o "$build/heap"
 compile_test xbox/tests/boot-runtime.c gow3_pc/src/runtime_memory.c \
-    gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_kernel.c -o "$build/boot"
+    gow3_pc/src/runtime_thread.c -o "$build/boot"
+# Also check the separate PC build of the shared thread-key implementation.
+compile_test -c gow3_pc/src/runtime_kernel.c -o "$build/kernel.o"
 "$build/heap"
-"$build/boot" "$@"
+timeout 30s "$build/boot" "$@"
 node xbox/tests/probe-regression.cjs
 if [ "$#" -gt 0 ]; then node xbox/tests/probe-regression.cjs "$1"; fi

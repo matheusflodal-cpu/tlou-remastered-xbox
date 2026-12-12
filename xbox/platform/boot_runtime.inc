@@ -2,6 +2,7 @@
 /* C side of the packaged loader. Also compiled by the Linux ABI test.
  * The desktop runtime supplies its own runtime_lookup when runtime.c is linked. */
 #include "import_symbols.inc"
+#include "thread_keys.inc"
 
 uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid) {
     /* The diagnostic only links the memory export table so far. Keep
@@ -28,6 +29,12 @@ uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
         if (!symbol || strncmp(symbol,"pthread_",8)) return 0;
         return runtime_thread_resolve(key);
     }
+    /* Exact libkernel imports only. The POSIX wrappers have different errors. */
+    if (!strcmp(name,"14bOACANTBo#libkernel")) return (uintptr_t)thread_once;
+    if (!strcmp(name,"eoht7mQOCmo#libkernel")) return (uintptr_t)key_get;
+    if (!strcmp(name,"geDaqgH9lTg#libkernel")) return (uintptr_t)key_create;
+    if (!strcmp(name,"PrdHuuDekhY#libkernel")) return (uintptr_t)key_delete;
+    if (!strcmp(name,"+BzXYkqYeLE#libkernel")) return (uintptr_t)key_set;
     uintptr_t memory=runtime_memory_resolve(name);
     return memory ? memory : runtime_thread_resolve(name);
 }

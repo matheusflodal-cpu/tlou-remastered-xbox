@@ -7,6 +7,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "../platform/boot_runtime.inc"
+#include "../platform/thread_selftest.inc"
 #ifdef NDEBUG
 #error Assertions must be enabled
 #endif
@@ -101,6 +102,72 @@ static void thread_test(void) {
     assert(!destroy(&attr));
     puts("PASS: POSIX attributes, create, self, join and errno");
 }
+/* Recycle a live key from the parent while workers keep old TLS values. */
+enum { WORKERS=8 };
+static pthread_barrier_t gate;
+static int32_t once_state;
+static int publication, init_calls, destructor_calls;
+static uint32_t shared_key;
+static void ABI publish_once(void) {
+    __atomic_add_fetch(&init_calls,1,__ATOMIC_RELAXED);
+    publication=1234;
+}
+static void ABI rearm(void *arg) {
+    assert(!key_get(shared_key));
+    __atomic_add_fetch(&destructor_calls,1,__ATOMIC_RELAXED);
+    /* Re-entry must not deadlock. Cleanup stops after four rounds. */
+    uint32_t temp;
+    assert(!key_create(&temp,NULL) && !key_delete(temp));
+    assert(!key_set(shared_key,arg));
+}
+static void synchronize(void) {
+    int status=pthread_barrier_wait(&gate);
+    assert(status==0 || status==PTHREAD_BARRIER_SERIAL_THREAD);
+}
+static void *compete(void *arg) {
+    synchronize();
+    assert(!thread_once(&once_state,publish_once) && publication==1234);
+    assert(!key_get(shared_key) && !key_set(shared_key,arg));
+    synchronize();
+    synchronize();
+    assert(!key_get(shared_key));
+    runtime_thread_keys_cleanup(); /* Must not invoke the new destructor. */
+    assert(!key_set(shared_key,arg));
+    runtime_thread_keys_cleanup();
+    assert(!key_get(shared_key));
+    return NULL;
+}
+static void key_test(void) {
+    assert(!tlou_boot_runtime_import("geDaqgH9lTg#libScePosix",0));
+    assert(!tlou_boot_runtime_import("14bOACANTBo#libc",0));
+    assert(!tlou_boot_runtime_import("eoht7mQOCmo#libkernel",1));
+    assert((uint32_t)thread_once(NULL,publish_once)==0x80020016u);
+    assert((uint32_t)key_create(NULL,NULL)==0x80020016u);
+    assert((uint32_t)key_set(0,NULL)==0x80020016u);
+    assert(!key_get(UINT32_MAX));
+    uint32_t slots[255], extra;
+    for (int i=0;i<255;++i) assert(!key_create(&slots[i],NULL));
+    assert((uint32_t)key_create(&extra,NULL)==0x80020023u);
+    for (int i=0;i<255;++i) assert(!key_delete(slots[i]));
+    assert((uint32_t)key_delete(slots[0])==0x80020016u);
+    assert(!key_create(&shared_key,NULL));
+    pthread_t workers[WORKERS];
+    assert(!pthread_barrier_init(&gate,NULL,WORKERS+1));
+    for (int i=0;i<WORKERS;++i)
+        assert(!pthread_create(&workers[i],NULL,compete,&slots[i]));
+    synchronize();
+    synchronize();
+    assert(init_calls==1);
+    uint32_t previous=shared_key;
+    assert(!key_delete(previous));
+    assert(!key_create(&shared_key,rearm) && previous==shared_key);
+    synchronize();
+    for (int i=0;i<WORKERS;++i) assert(!pthread_join(workers[i],NULL));
+    assert(destructor_calls==4*WORKERS && !key_delete(shared_key));
+    assert(!pthread_barrier_destroy(&gate));
+    puts("PASS: concurrent once, key reuse, exhaustion and reentrant destructors");
+}
+
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
 static void check_log(const char *path) {
@@ -119,11 +186,14 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 memory/thread function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=10);
+    assert(scanned==553 && hits>=15);
 }
 int main(int argc,char **argv) {
     memory_test();
     thread_test();
+    assert(!tlou_runtime_thread_selftest());
+    puts("PASS: guest return and explicit thread exit both run key cleanup");
+    key_test();
     if (argc>1) check_log(argv[1]);
     return 0;
 }

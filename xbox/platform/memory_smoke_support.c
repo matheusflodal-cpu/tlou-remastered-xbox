@@ -1,10 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Diagnostic-only import lookup and key-cleanup boundary. Full runtime.c
- * and runtime_mutex.c are not linked yet; this test registers no guest
- * pthread keys. Never use this cleanup stub in a playable target. */
 #include "runtime.h"
 #include <string.h>
-void runtime_thread_keys_cleanup(void) { /* No keys registered by this diagnostic. */ }
 #include "boot_runtime.inc"
 
 /* Cross a real clang-cl System V call frame before touching the page.
@@ -352,38 +348,7 @@ done:
     return result;
 }
 
-/* Call the original NID exports, not a parallel thread implementation. */
-typedef void *(ABI *SmokeGuestEntry)(void*);
-typedef int32_t (ABI *SmokeThreadCreate)(void**,void**,SmokeGuestEntry,void*,const char*);
-typedef int32_t (ABI *SmokeThreadJoin)(void*,void**);
-typedef void *(ABI *SmokeThreadSelf)(void);
-typedef void (ABI *SmokeThreadExit)(void*);
-static ABI void *smoke_guest_thread_entry(void *arg) {
-    SmokeThreadSelf self=(SmokeThreadSelf)runtime_thread_resolve("aI+OeCz8xrQ#libkernel");
-    if(!self || !self() || *runtime_errno()!=0) return (void*)1;
-    *runtime_errno()=123;
-    if((uintptr_t)arg==42) return (void*)42;
-    SmokeThreadExit guest_exit=(SmokeThreadExit)runtime_thread_resolve("3kg7rT0NQIs#libkernel");
-    guest_exit(arg);
-    return (void*)2; /* Unreachable when the original jump bridge works. */
-}
-int tlou_runtime_thread_selftest(void) {
-    static const uint32_t tls_data=42;
-    runtime_set_main_tls(&tls_data,sizeof(tls_data),64,64);
-    runtime_thread_attach_main();
-    *runtime_errno()=77;
-    SmokeThreadCreate create=(SmokeThreadCreate)runtime_thread_resolve("6UgtwV+0zb4#libkernel");
-    SmokeThreadJoin join=(SmokeThreadJoin)runtime_thread_resolve("onNY9Byn-W8#libkernel");
-    if(!create || !join) return 1;
-    void *first=NULL,*second=NULL,*result=NULL;
-    if(create(&first,NULL,smoke_guest_thread_entry,(void*)42,"smoke-return")) return 2;
-    if(join(first,&result)||result!=(void*)42) return 3;
-    if(create(&second,NULL,smoke_guest_thread_entry,(void*)99,"smoke-exit")) return 4;
-    if(join(second,&result)||result!=(void*)99) return 5;
-    if(*runtime_errno()!=77 || first==second || join(second,NULL)==0) return 6;
-    *runtime_errno()=0;
-    return 0;
-}
+#include "thread_selftest.inc"
 
 /* System V boundary for the first linked-module initializer in the boot diagnostic. */
 uint32_t runtime_thread_tcb_offset(void);

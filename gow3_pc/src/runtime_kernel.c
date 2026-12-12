@@ -443,62 +443,8 @@ static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,u
     exit(21);
 }
 
-/* ---- pthread_once and thread-specific data ---- */
-static ABI int32_t thread_once(int32_t *once,void (ABI *routine)(void)) {
-    if (!once || !routine) return ERR(22);
-    for (;;) {
-        int32_t state=__atomic_load_n(once,__ATOMIC_ACQUIRE);
-        if (state==1) return 0;
-        if (state==0 && __atomic_compare_exchange_n(once,&state,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
-            routine();
-            __atomic_store_n(once,1,__ATOMIC_RELEASE);
-            return 0;
-        }
-        sched_yield();
-    }
-}
+#include "thread_keys.inc"
 static ABI int32_t posix_once(int32_t *once,void (ABI *routine)(void)) { return thread_once(once,routine) ? 22 : 0; }
-#define KEYS 256
-typedef void (ABI *KeyDestructor)(void *);
-static struct { int used; KeyDestructor destructor; } keys[KEYS];
-static pthread_mutex_t key_lock=PTHREAD_MUTEX_INITIALIZER;
-static _Thread_local void *key_values[KEYS];
-static ABI int32_t key_create(uint32_t *key,KeyDestructor destructor) {
-    if (!key) return ERR(22);
-    pthread_mutex_lock(&key_lock);
-    for (uint32_t i=1;i<KEYS;++i) if (!keys[i].used) {
-        keys[i].used=1; keys[i].destructor=destructor;
-        pthread_mutex_unlock(&key_lock);
-        *key=i; return 0;
-    }
-    pthread_mutex_unlock(&key_lock);
-    return ERR(35);
-}
-static ABI int32_t key_delete(uint32_t key) {
-    if (!key || key>=KEYS) return ERR(22);
-    pthread_mutex_lock(&key_lock);
-    int32_t r=keys[key].used ? 0 : ERR(22);
-    keys[key].used=0; keys[key].destructor=NULL;
-    pthread_mutex_unlock(&key_lock);
-    return r;
-}
-static ABI int32_t key_set(uint32_t key,void *value) {
-    if (!key || key>=KEYS || !keys[key].used) return ERR(22);
-    key_values[key]=value; return 0;
-}
-static ABI void *key_get(uint32_t key) { return key && key<KEYS ? key_values[key] : NULL; }
-void runtime_thread_keys_cleanup(void) {
-    for (int round=0;round<4;++round) {
-        int any=0;
-        for (uint32_t i=1;i<KEYS;++i) {
-            void *value=key_values[i];
-            if (!value || !keys[i].used || !keys[i].destructor) continue;
-            key_values[i]=NULL; any=1;
-            keys[i].destructor(value);
-        }
-        if (!any) break;
-    }
-}
 static ABI int32_t posix_key_create(uint32_t *k,KeyDestructor d) { int32_t r=key_create(k,d); return r ? r&0xffff : 0; }
 static ABI int32_t posix_key_delete(uint32_t k) { int32_t r=key_delete(k); return r ? r&0xffff : 0; }
 static ABI int32_t posix_key_set(uint32_t k,void *v) { int32_t r=key_set(k,v); return r ? r&0xffff : 0; }

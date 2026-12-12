@@ -39,6 +39,8 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"
       "${TLOU_ROOT}/gow3_pc/src/linked_tls.inc"
       "${TLOU_ROOT}/gow3_pc/src/application_heap.inc"
+      "${TLOU_ROOT}/gow3_pc/src/thread_keys.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/thread_selftest.inc"
       "${TLOU_ROOT}/gow3_pc/src/import_symbols.inc"
       "${TLOU_ROOT}/gow3_pc/src/import_names.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/boot_runtime.inc"
