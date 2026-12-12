@@ -4,6 +4,7 @@
 #include "import_symbols.inc"
 #include "thread_keys.inc"
 #include "guest_signal_mask.h"
+#include "guest_inet.inc"
 #include "user_events.inc"
 
 uint64_t tlou_boot_clock_start(void);
@@ -26,6 +27,17 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 
 uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
+    /* Only local conversions and per-thread net errno. No socket services. */
+    if (!strcmp(name,"4n51s0zEf0c#libScePosix")) return (uintptr_t)posix_inet_pton;
+    if (!strcmp(name,"HQOwnfMGipQ#libSceNet")) return (uintptr_t)net_errno_loc;
+    if (!strcmp(name,"8Kcp5d-q1Uo#libSceNet")) return (uintptr_t)net_pton;
+    if (!strcmp(name,"9vA2aW+CHuA#libSceNet")) return (uintptr_t)net_ntop;
+    if (!strcmp(name,"iWQWrwiSt8A#libSceNet")) return (uintptr_t)net_htons;
+    if (!strcmp(name,"Rbvt+5Y2iEw#libSceNet")) return (uintptr_t)net_ntohs;
+    if (!strcmp(name,"9T2pDF2Ryqg#libSceNet")) return (uintptr_t)net_htonl;
+    if (!strcmp(name,"pQGpHYopAIY#libSceNet")) return (uintptr_t)net_ntohl;
+    if (!strcmp(name,"3CHi1K1wsCQ#libSceNet") || !strcmp(name,"tOrRi-v3AOM#libSceNet"))
+        return (uintptr_t)net_htonll;
     if (!strcmp(name,"6xVpy0Fdq+I#libkernel") || !strcmp(name,"aPcyptbOiZs#libkernel"))
         return (uintptr_t)guest_sigprocmask;
     if (!strcmp(name,"VkTAsrZDcJ0#libkernel")) return (uintptr_t)guest_sigfillset;

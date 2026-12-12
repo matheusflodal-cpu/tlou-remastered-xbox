@@ -57,10 +57,16 @@ if (process.argv[2]) {
     [212,'sceRtcTickAddSeconds','libSceRtc'],[652,'sceKernelConvertUtcToLocaltime'],
     [659,'sceKernelConvertLocaltimeToUtc'],[673,'sceLibcHeapGetTraceInfo','libSceLibcInternalExt'],[683,'getrusage'],
     [669,'sceKernelInternalMemoryGetModuleSegmentInfo'],
+    [228,'sceNetInetNtop','libSceNet'],[264,'inet_pton','libScePosix'],
+    [318,'sceNetHtonll','libSceNet'],[319,'sceNetNtohll','libSceNet'],
+    [432,'sceNetErrnoLoc','libSceNet'],[476,'sceNetHtonl','libSceNet'],
+    [477,'sceNetHtons','libSceNet'],[478,'sceNetInetPton','libSceNet'],
+    [479,'sceNetNtohl','libSceNet'],[480,'sceNetNtohs','libSceNet'],
     [685,'__elf_phdr_match_addr'],[687,'sceKernelGetModuleInfoFromAddr'],
     [688,'_sigprocmask'],[694,'sigprocmask'],[697,'sigfillset']]) {
     assert.equal(pending.get(index),nid(symbol)+'#'+lib,'v57 index '+index);
-    assert.equal(symbols.get(pending.get(index)),symbol);
+    const lookup=lib==='libScePosix' ? nid(symbol)+'#libkernel' : pending.get(index);
+    assert.equal(symbols.get(lookup),symbol);
   }
   // Mirror import_symbols.inc only for symbol identification. A digest
   // match never grants the packaged resolver a new function or a data slot.

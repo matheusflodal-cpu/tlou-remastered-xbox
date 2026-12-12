@@ -262,6 +262,7 @@ static void key_test(void) {
 #include "timezone-test.inc"
 #include "calendar-test.inc"
 #include "process-test.inc"
+#include "inet-test.inc"
 #include "initializer-test.inc"
 #include "module-test.inc"
 #include "linked-tls-test.inc"
@@ -277,7 +278,7 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, mask_hits=0, module_hits=0, event_hits=0, file_hits=0;
+    unsigned index, inet_hits=0, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, mask_hits=0, module_hits=0, event_hits=0, file_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
@@ -320,6 +321,11 @@ static void check_log(const char *path) {
             assert(address==expected && !tlou_boot_packaged_export(name,1));
             ++module_hits;
         }
+        if (index==228 || index==264 || index==318 || index==319 || index==432 ||
+            (index>=476 && index<=480)) {
+            assert(address && !tlou_boot_packaged_export(name,1));
+            ++inet_hits;
+        }
         if (index==673) {
             assert(!strcmp(name,"NWtTN10cJzE#libSceLibcInternalExt"));
             assert(startup_import(name,0)==(uintptr_t)heap_trace_info);
@@ -343,7 +349,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=124 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=134 && inet_hits==10 && mask_hits==3 && file_hits==25 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
@@ -363,6 +369,21 @@ int main(int argc,char **argv) {
                   (GetWall)require_function("n88vx3C5nW8#libkernel"));
     assert(*runtime_errno()==7);
     module_test();
+    assert(!tlou_boot_packaged_export("8Kcp5d-q1Uo#libScePosix",0));
+    assert(!tlou_boot_packaged_export("4n51s0zEf0c#libSceNet",0));
+    assert(!tlou_boot_packaged_export("TU-d9PfIHPM#libScePosix",0));
+    assert(!tlou_boot_packaged_export("Q4qBuN-c0ZM#libSceNet",0));
+    inet_test((InetApi){
+        (InetParse)require_function("8Kcp5d-q1Uo#libSceNet"),
+        (InetParse)require_function("4n51s0zEf0c#libScePosix"),
+        (InetPrint)require_function("9vA2aW+CHuA#libSceNet"),
+        (NetError)require_function("HQOwnfMGipQ#libSceNet"),
+        (Swap16)require_function("iWQWrwiSt8A#libSceNet"),
+        (Swap16)require_function("Rbvt+5Y2iEw#libSceNet"),
+        (Swap32)require_function("9T2pDF2Ryqg#libSceNet"),
+        (Swap32)require_function("pQGpHYopAIY#libSceNet"),
+        (Swap64)require_function("3CHi1K1wsCQ#libSceNet"),
+        (Swap64)require_function("tOrRi-v3AOM#libSceNet")});
     user_events_test();
     app0_test();
     directory_test();

@@ -35,7 +35,6 @@
 #define NP_SIGNED_OUT ((int32_t)0x80550006)
 #define NP_INVALID_ARGUMENT ((int32_t)0x80550003)
 #define NET_ENETUNREACH ((int32_t)0x80410133)
-#define NET_EINVAL ((int32_t)0x80410116)
 #define HTTP_NETWORK ((int32_t)0x80431063)
 #define DIALOG_NOT_INITIALIZED ((int32_t)0x80B80003)
 #define PLAYGO_BAD_HANDLE ((int32_t)0x80B20009)
@@ -158,10 +157,9 @@ static ABI int32_t pthread_thread_id(void) {
     return (int32_t)pthread_self();
 #endif
 }
-static int32_t net_errno;
+#include "guest_inet.inc"
 static ABI int32_t net_init(void) { return 0; }
 static ABI int32_t net_term(void) { return 0; }
-static ABI int32_t *net_errno_loc(void) { return &net_errno; }
 static ABI int32_t net_pool_create(const char *name,int size,int flags) { (void)name; (void)size; (void)flags; return new_id(); }
 static ABI int32_t net_pool_destroy(int id) { (void)id; return 0; }
 static ABI int32_t net_unreachable(void) { net_errno=51; return NET_ENETUNREACH; }
@@ -169,18 +167,6 @@ static ABI int32_t net_epoll_create(const char *name,int flags) { (void)name; (v
 static ABI int32_t net_epoll_destroy(int id) { (void)id; return 0; }
 static ABI int32_t net_resolver_create(const char *name,int pool,int flags) { (void)name; (void)pool; (void)flags; return new_id(); }
 static ABI int32_t net_resolver_destroy(int id) { (void)id; return 0; }
-static ABI uint16_t net_htons(uint16_t v) { return htons(v); }
-static ABI uint16_t net_ntohs(uint16_t v) { return ntohs(v); }
-static ABI uint32_t net_htonl(uint32_t v) { return htonl(v); }
-static ABI uint32_t net_ntohl(uint32_t v) { return ntohl(v); }
-static ABI int32_t net_pton(int af,const char *src,void *dst) {
-    if (af!=2) { net_errno=47; return NET_EINVAL; }
-    return inet_pton(AF_INET,src,dst);
-}
-static ABI const char *net_ntop(int af,const void *src,char *dst,uint32_t size) {
-    if (af!=2) { net_errno=47; return NULL; }
-    return inet_ntop(AF_INET,src,dst,size);
-}
 /* GOW3_NP_SIGNED_IN=1 (multiplayer research, off by default): the user is signed in to a PSN
  * that exists nowhere. NetCtl reports a connected cable with the address GOW3_NET_IP (default
  * 10.0.0.2) and NP reports a signed-in account named GOW3_NP_ONLINE_ID (default the user name),
@@ -1093,11 +1079,6 @@ static ABI int32_t mouse_close(int32_t handle) { (void)handle; return 0; }
 static ABI int32_t audio_in_open(void) { return AUDIO_IN_NOT_OPENED; }
 
 /* ---- The Last of Us Remastered: more of the same contracts ---- */
-static ABI int32_t posix_inet_pton(int af,const char *src,void *dst) {
-    if (af!=2) { *runtime_errno()=47; return -1; } /* EAFNOSUPPORT */
-    return inet_pton(AF_INET,src,dst);
-}
-static ABI uint64_t net_htonll(uint64_t v) { return __builtin_bswap64(v); }
 /* Voice chat: ports carry no audio; their volume and mute flag read back as default. */
 static ABI int32_t voice_mute_flag(uint32_t port,uint32_t *flag) { (void)port; if (!flag) return (int32_t)0x8029000b; *flag=0; return 0; }
 static ABI int32_t voice_volume(uint32_t port,float *volume) { (void)port; if (!volume) return (int32_t)0x8029000b; *volume=1.0f; return 0; }
