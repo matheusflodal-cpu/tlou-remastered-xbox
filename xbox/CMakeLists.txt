@@ -48,6 +48,8 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_sleep.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_tls.h"
       "${TLOU_ROOT}/gow3_pc/src/linked_tls.inc"
+      "${TLOU_ROOT}/gow3_pc/src/main_module.inc"
+      "${CMAKE_CURRENT_LIST_DIR}/platform/module_queries.inc"
       "${TLOU_ROOT}/gow3_pc/src/application_heap.inc"
       "${TLOU_ROOT}/gow3_pc/src/thread_keys.inc"
       "${CMAKE_CURRENT_LIST_DIR}/platform/thread_selftest.inc"

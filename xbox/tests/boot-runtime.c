@@ -205,6 +205,7 @@ static void key_test(void) {
 #include "sync-monitor.inc"
 #include "sema-rwlock.inc"
 #include "clock-test.inc"
+#include "module-test.inc"
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -212,7 +213,7 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0;
+    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, module_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
@@ -230,6 +231,12 @@ static void check_log(const char *path) {
             assert(address && address==tlou_boot_clock_import(name));
             assert(!tlou_boot_packaged_export(name,1));
             ++clock_hits;
+        }
+        if (index==297 || index==298 || index==687) {
+            uintptr_t expected=index==297 ? (uintptr_t)module_info :
+                index==298 ? (uintptr_t)module_list : (uintptr_t)packaged_module_at;
+            assert(address==expected && !tlou_boot_packaged_export(name,1));
+            ++module_hits;
         }
         if (index==673) {
             assert(!strcmp(name,"NWtTN10cJzE#libSceLibcInternalExt"));
@@ -253,11 +260,12 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=72 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=75 && module_hits==3 && clock_hits==13 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
     clock_test();
     heap_sequence_test();
+    module_test();
     memory_test();
     thread_test();
     assert(!tlou_runtime_thread_selftest());

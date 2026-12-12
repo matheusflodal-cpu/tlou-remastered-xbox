@@ -29,6 +29,7 @@ extern "C" uintptr_t tlou_boot_packaged_export(const char*, int);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
+extern "C" int tlou_boot_register_main(unsigned char*,uint64_t,const Segment*,uint64_t,const uint64_t*);
 extern "C" uint64_t tlou_boot_clock_start(void);
 extern "C" void tlou_boot_seed_canary(uint64_t);
 
@@ -249,6 +250,11 @@ void inspect_game_image(const std::wstring& path, void (*log)(const std::string&
     if (tls[1] && !tlou_boot_mapped(segments.data(), segments.size(), tls[0], tls[1])) {
         log("Module init: FAILED unmapped main TLS template"); return;
     }
+    if (!tlou_boot_register_main(base,h.size,segments.data(),segments.size(),tls)) {
+        log("Module init: FAILED main module registration"); return;
+    }
+    log("Module init: registered prepared image as handle 0, segment records=" +
+        std::to_string(segments.size()));
     runtime_set_procparam(base + procparam);
     for (size_t m = 0; m < module_count; ++m) {
         const auto& mod = modules[m];

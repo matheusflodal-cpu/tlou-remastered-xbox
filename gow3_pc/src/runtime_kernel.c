@@ -283,41 +283,7 @@ static ABI int32_t module_info_from_addr(uint64_t address,int32_t flags,void *in
     return ERR(3); /* ESRCH: the runtime keeps no module records */
 }
 static ABI int32_t kernel_mlock(const void *address,uint64_t size) { (void)address; (void)size; return 0; }
-/* The prepared image (the game and its linked libc/Fios2) is one module, handle 0. */
-static unsigned char *main_base;
-static uint64_t main_segments[4][3];
-static uint32_t main_segment_count;
-void runtime_set_main_module(unsigned char *base,const uint64_t (*segments)[3],uint64_t count) {
-    main_base=base; main_segment_count=0;
-    /* Code first, then data; at most 4 segments (SCE_DBG_MAX_SEGMENTS). */
-    for (int data=0;data<2;++data)
-        for (uint64_t i=0;i<count && main_segment_count<4;++i)
-            if ((segments[i][2]&1)!=(uint64_t)!data) memcpy(main_segments[main_segment_count++],segments[i],sizeof(segments[i]));
-}
-typedef struct { uint64_t address; uint32_t size; int32_t prot; } GuestSegmentInfo;
-typedef struct { uint64_t size; char name[256]; GuestSegmentInfo segments[4]; uint32_t segment_count; uint8_t fingerprint[20]; } GuestModuleInfo;
-_Static_assert(sizeof(GuestModuleInfo)==352,"OrbisKernelModuleInfo layout");
-static ABI int32_t module_list(int32_t *handles,uint64_t capacity,uint64_t *count) {
-    if (!handles || !count) return ERR(14);
-    if (!capacity) return ERR(12);
-    handles[0]=0; *count=1; return 0;
-}
-static ABI int32_t module_info(int32_t handle,GuestModuleInfo *info) {
-    if (!info) return ERR(14);
-    if (info->size<sizeof(*info)) return ERR(22);
-    if (handle || !main_base) return ERR(3);
-    memset(info->name,0,sizeof(*info)-sizeof(info->size));
-    strcpy(info->name,"eboot.bin");
-    for (uint32_t i=0;i<main_segment_count;++i) {
-        uint64_t flags=main_segments[i][2];
-        info->segments[i].address=(uint64_t)(uintptr_t)(main_base+main_segments[i][0]);
-        info->segments[i].size=(uint32_t)main_segments[i][1];
-        /* ELF PF_X/W/R to SCE_KERNEL_PROT_CPU_READ 1, WRITE 2, EXEC 4. */
-        info->segments[i].prot=(flags&4 ? 1 : 0)|(flags&2 ? 2 : 0)|(flags&1 ? 4 : 0);
-    }
-    info->segment_count=main_segment_count;
-    return 0;
-}
+#include "main_module.inc"
 /* No unwind tables are recorded (see module_info_from_addr). */
 static ABI int32_t module_info_for_unwind(uint64_t address,int32_t flags,void *info) {
     return module_info_from_addr(address,flags,info);
