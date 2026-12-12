@@ -3,7 +3,7 @@
  * It is never held across guest code. Each object has its own wait queue.
  * The original region-lock adapter selects SRW locks on UWP and pthreads
  * in the Linux diagnostic build. */
-#include "rwlock_rp.h"
+#include "sync_wait.h"
 #include <limits.h>
 static RpWaitMutex monitor=RP_MUTEX_INIT;
 static _Thread_local char owner_token;
@@ -19,28 +19,6 @@ typedef struct GuestCond {
 } GuestCond;
 #define SYNC_TIMEOUT ((int32_t)UINT32_C(0x8002003c))
 
-static int32_t queue_init(RpWaitCondition *q) {
-#ifdef TLOU_UWP
-    InitializeConditionVariable(q);
-    return 0;
-#else
-    return orbis_error(pthread_cond_init(q,NULL));
-#endif
-}
-static void queue_destroy(RpWaitCondition *q) {
-#ifndef TLOU_UWP
-    if (pthread_cond_destroy(q)) abort();
-#else
-    (void)q; /* CONDITION_VARIABLE has no release operation. */
-#endif
-}
-static void wake_one(RpWaitCondition *q) {
-#ifdef TLOU_UWP
-    WakeConditionVariable(q);
-#else
-    pthread_cond_signal(q);
-#endif
-}
 static int deadline_after(struct timespec *end,uint32_t usec) {
     if (timespec_get(end,TIME_UTC)!=TIME_UTC) return -1;
     uint64_t ns=(uint64_t)end->tv_nsec+(uint64_t)usec*1000;
@@ -49,31 +27,13 @@ static int deadline_after(struct timespec *end,uint32_t usec) {
     return 0;
 }
 static int32_t queue_wait(RpWaitCondition *q,const struct timespec *end) {
-    if (!end) { rp_wait_sleep(q,&monitor); return 0; }
-#ifdef TLOU_UWP
-    for (;;) {
-        struct timespec now;
-        if (timespec_get(&now,TIME_UTC)!=TIME_UTC) return orbis_error(EINVAL);
-        if (end->tv_sec<now.tv_sec ||
-            (end->tv_sec==now.tv_sec && end->tv_nsec<=now.tv_nsec)) return SYNC_TIMEOUT;
-        /* Bound the subtraction before conversion for very distant deadlines. */
-        DWORD ms=60000;
-        if (end->tv_sec-now.tv_sec<60) {
-            int64_t ns=(end->tv_sec-now.tv_sec)*INT64_C(1000000000)+end->tv_nsec-now.tv_nsec;
-            ms=(DWORD)((ns+999999)/1000000);
-        }
-        if (SleepConditionVariableSRW(q,&monitor,ms,0)) return 0;
-        if (GetLastError()!=ERROR_TIMEOUT) return orbis_error(EINVAL);
-    }
-#else
-    int e=pthread_cond_timedwait(q,&monitor,end);
+    int e=host_queue_wait(q,&monitor,end);
     return e==ETIMEDOUT ? SYNC_TIMEOUT : orbis_error(e);
-#endif
 }
 static int32_t new_mutex(GuestMutex **out,int type) {
     GuestMutex *m=calloc(1,sizeof(*m));
     if (!m) return orbis_error(ENOMEM);
-    int32_t e=queue_init(&m->available);
+    int32_t e=orbis_error(host_queue_init(&m->available));
     if (e) { free(m); return e; }
     m->type=type;
     *out=m; __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
@@ -128,7 +88,7 @@ static ABI int32_t mutex_timedlock(GuestMutex **m,uint32_t usec) {
 }
 static void relinquish(GuestMutex *m) {
     m->owner=NULL; m->depth=0;
-    wake_one(&m->available);
+    host_wake_one(&m->available);
 }
 static ABI int32_t mutex_unlock(GuestMutex **slot) {
     if (!slot) return orbis_error(EINVAL);
@@ -152,7 +112,7 @@ static ABI int32_t mutex_destroy(GuestMutex **slot) {
     if ((uintptr_t)m==2) e=orbis_error(EINVAL);
     else if ((uintptr_t)m>2 && (m->owner || m->users)) e=orbis_error(EBUSY);
     else {
-        if ((uintptr_t)m>2) { queue_destroy(&m->available); free(m); }
+        if ((uintptr_t)m>2) { host_queue_destroy(&m->available); free(m); }
         *slot=(GuestMutex *)(uintptr_t)2;
     }
     rp_wait_unlock(&monitor);
@@ -161,7 +121,7 @@ static ABI int32_t mutex_destroy(GuestMutex **slot) {
 static int32_t new_cond(GuestCond **out) {
     GuestCond *c=calloc(1,sizeof(*c));
     if (!c) return orbis_error(ENOMEM);
-    int32_t e=queue_init(&c->changed);
+    int32_t e=orbis_error(host_queue_init(&c->changed));
     if (e) { free(c); return e; }
     *out=c; __atomic_add_fetch(&conds,1,__ATOMIC_RELAXED);
     return 0;
@@ -182,7 +142,7 @@ static ABI int32_t cond_destroy(GuestCond **slot) {
     if ((uintptr_t)c==2) e=orbis_error(EINVAL);
     else if ((uintptr_t)c>2 && c->users) e=orbis_error(EBUSY);
     else {
-        if ((uintptr_t)c>2) { queue_destroy(&c->changed); free(c); }
+        if ((uintptr_t)c>2) { host_queue_destroy(&c->changed); free(c); }
         *slot=NULL;
     }
     rp_wait_unlock(&monitor);
@@ -227,7 +187,7 @@ static int32_t cond_wake(GuestCond **slot,int all) {
     if (!e) {
         __atomic_add_fetch(&wakeups,1,__ATOMIC_RELAXED);
         if (all) rp_wait_wake(&(*slot)->changed);
-        else wake_one(&(*slot)->changed);
+        else host_wake_one(&(*slot)->changed);
     }
     rp_wait_unlock(&monitor);
     return e;

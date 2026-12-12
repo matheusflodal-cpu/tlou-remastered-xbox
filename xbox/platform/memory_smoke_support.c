@@ -368,24 +368,4 @@ ABI void tlou_boot_missing_function(uint32_t index) {
     tlou_boot_pending_import(index);
 }
 
-
-#include "linked_tls.inc"
-#include "application_heap.inc"
-#include "startup_imports.inc"
-void tlou_boot_seed_canary(uint64_t seed) {
-    stack_canary = seed & ~UINT64_C(255);
-}
-uintptr_t tlou_boot_startup_import(const char *name, int is_data) {
-    return startup_import(name, is_data);
-}
-static ABI void traced_heap_registration(void **api) {
-    tlou_boot_checkpoint("Module init: entered application heap registration");
-    guest_set_heap_api(api);
-    tlou_boot_checkpoint("Module init: completed application heap registration");
-}
-uintptr_t tlou_boot_module_resolve(const char *name) {
-    if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)traced_heap_registration;
-    if (!strcmp(name, "vNe1w4diLCs#libkernel")) return (uintptr_t)guest_tls_get_addr;
-    if (!strcmp(name, "959qrazPIrg#libkernel")) return (uintptr_t)guest_procparam;
-    return 0;
-}
+#include "packaged_imports.inc"

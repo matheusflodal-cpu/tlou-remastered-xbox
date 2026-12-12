@@ -38,6 +38,10 @@ uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (!strcmp(name,"+BzXYkqYeLE#libkernel")) return (uintptr_t)key_set;
     uintptr_t sync=runtime_mutex_resolve(name);
     if (sync) return sync;
+    sync=runtime_sema_resolve(name);
+    if (sync) return sync;
+    sync=runtime_rwlock_resolve(name);
+    if (sync) return sync;
     uintptr_t memory=runtime_memory_resolve(name);
     return memory ? memory : runtime_thread_resolve(name);
 }

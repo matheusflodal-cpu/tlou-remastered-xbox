@@ -25,20 +25,11 @@ static void release_image(void* image) {
     VirtualFree(image, 0, MEM_RELEASE);
 }
 
-extern "C" uintptr_t tlou_boot_runtime_import(const char*, int);
-
-extern "C" uintptr_t tlou_boot_module_resolve(const char*);
+extern "C" uintptr_t tlou_boot_packaged_export(const char*, int);
 extern "C" void runtime_set_module_tls(uint64_t, const void*, uint64_t, uint64_t);
 extern "C" void runtime_set_procparam(void*);
 
 extern "C" void tlou_boot_seed_canary(uint64_t);
-extern "C" uintptr_t tlou_boot_startup_import(const char*, int);
-static uintptr_t resolve_packaged_export(const char* name, int data) {
-    const auto startup = tlou_boot_startup_import(name, data);
-    if (data || startup) return startup;
-    const auto binding = tlou_boot_runtime_import(name, data);
-    return binding ? binding : tlou_boot_module_resolve(name);
-}
 
 using BootLog = void (*)(const std::string&);
 using Mapping = std::unique_ptr<void, decltype(&release_image)>;
@@ -91,7 +82,7 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
         int resolved{};
         const char* error = tlou_boot_reloc_resolve(&r, reinterpret_cast<uintptr_t>(image),
             function_base, data_base, page, segments.data(), segments.size(), names, bindings, kinds,
-            (h.capabilities & 1) != 0, resolve_packaged_export, &value, &resolved);
+            (h.capabilities & 1) != 0, tlou_boot_packaged_export, &value, &resolved);
         if (error) {
             log("Game relocations: FAILED at index " + std::to_string(i) + ": " + error);
             return false;
@@ -99,7 +90,7 @@ static bool relocate_game_image(unsigned char* image, const TlouBootHeader& h,
         tlou_boot_reloc_write(image, &r, value);
         if (r.kind) {
             status[r.value] |= !resolved ? missing :
-                resolve_packaged_export(names[r.value], r.kind == 2) ? host : native;
+                tlou_boot_packaged_export(names[r.value], r.kind == 2) ? host : native;
         }
     }
     log("Game relocations applied: PASS, count=" + std::to_string(relocs.size()));

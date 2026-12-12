@@ -12,6 +12,21 @@
 #error Assertions must be enabled
 #endif
 
+#include "guest_tls.h"
+static unsigned heap_stage;
+static void tlou_boot_checkpoint(const char *message) {
+    static const char *expected[]={
+        "Module init: entered application heap registration",
+        "Module init: completed application heap registration"
+    };
+    assert(heap_stage<2 && !strcmp(message,expected[heap_stage]));
+    ++heap_stage;
+}
+/* Select the exact startup import table without using Windows host APIs. */
+#define TLOU_UWP 1
+#include "../platform/packaged_imports.inc"
+#undef TLOU_UWP
+
 enum { PAGE_BYTES = 16384 };
 typedef struct {
     uintptr_t start, end;
@@ -28,10 +43,29 @@ typedef int32_t (ABI *Inspect)(const void *,int,Query *,uint64_t);
 typedef void *(ABI *Mmap)(void *,uint64_t,int,int,int,int64_t);
 
 static uintptr_t require_function(const char *name) {
-    assert(!tlou_boot_runtime_import(name,1));
-    uintptr_t p=tlou_boot_runtime_import(name,0);
+    assert(!tlou_boot_packaged_export(name,1));
+    uintptr_t p=tlou_boot_packaged_export(name,0);
     assert(p);
     return p;
+}
+/* Reproduce the v57 checkpoint sequence with a synthetic API table.
+ * This is an ABI test, not a call into the game initializer. */
+static void heap_sequence_test(void) {
+    typedef void (ABI *Register)(void **);
+    typedef void (ABI *Trace)(unsigned char *);
+    static void *api[8];
+    Register reg=(Register)require_function("p5EcQeEeJAE#libkernel");
+    assert(!runtime_application_heap_api());
+    reg(api);
+    assert(heap_stage==2 && runtime_application_heap_api()==api);
+    Trace trace=(Trace)require_function("NWtTN10cJzE#libSceLibcInternalExt");
+    uint64_t info[4]={32,UINT64_MAX,0,0};
+    trace((unsigned char *)info);
+    assert(info[0]==32 && !info[1] && info[2] && info[3] && info[2]!=info[3]);
+    assert(runtime_application_heap_api()==api);
+    assert(!tlou_boot_packaged_export("NWtTN10cJzE#libkernel",0));
+    assert(!tlou_boot_packaged_export("unknown#libkernel",0));
+    puts("PASS: packaged heap registration followed by trace import 673");
 }
 static void memory_test(void) {
     Map map=(Map)require_function("IWIBBdTHit4#libkernel");
@@ -39,9 +73,9 @@ static void memory_test(void) {
     Inspect query=(Inspect)require_function("rVjRvHJ0X6c#libkernel");
     Release release=(Release)require_function("teiItL2boFw#libkernel");
     Mmap anon=(Mmap)require_function("BPE9s9vQQXo#libkernel");
-    assert(!tlou_boot_runtime_import("sceKernelMapFlexibleMemory",0));
-    assert(!tlou_boot_runtime_import("IWIBBdTHit4#libScePosix",0));
-    assert(!tlou_boot_runtime_import("tZY4+SZNFhA#libkernel",0)); /* msync */
+    assert(!tlou_boot_packaged_export("sceKernelMapFlexibleMemory",0));
+    assert(!tlou_boot_packaged_export("IWIBBdTHit4#libScePosix",0));
+    assert(!tlou_boot_packaged_export("tZY4+SZNFhA#libkernel",0)); /* msync */
     assert(require_function("pO96TwzOm5E#libkernel")==runtime_memory_resolve("pO96TwzOm5E#libkernel"));
     void *p=NULL;
     Query q;
@@ -87,9 +121,9 @@ static void thread_test(void) {
     DetachState state=(DetachState)require_function("E+tyo3lp5Lw#libScePosix");
     Create create=(Create)require_function("OxhIB8LB-PQ#libScePosix");
     Join join=(Join)require_function("h9CcP3J0oVM#libScePosix");
-    assert(!tlou_boot_runtime_import("OxhIB8LB-PQ#libScePosixFake",0));
-    assert(!tlou_boot_runtime_import("OxhIB8LB-PQ#libc",0));
-    assert(!tlou_boot_runtime_import("6UgtwV+0zb4#libScePosix",0));
+    assert(!tlou_boot_packaged_export("OxhIB8LB-PQ#libScePosixFake",0));
+    assert(!tlou_boot_packaged_export("OxhIB8LB-PQ#libc",0));
+    assert(!tlou_boot_packaged_export("6UgtwV+0zb4#libScePosix",0));
     Attr *attr=NULL;
     Thread *thread=NULL;
     void *seen=NULL,*result=NULL;
@@ -138,9 +172,9 @@ static void *compete(void *arg) {
     return NULL;
 }
 static void key_test(void) {
-    assert(!tlou_boot_runtime_import("geDaqgH9lTg#libScePosix",0));
-    assert(!tlou_boot_runtime_import("14bOACANTBo#libc",0));
-    assert(!tlou_boot_runtime_import("eoht7mQOCmo#libkernel",1));
+    assert(!tlou_boot_packaged_export("geDaqgH9lTg#libScePosix",0));
+    assert(!tlou_boot_packaged_export("14bOACANTBo#libc",0));
+    assert(!tlou_boot_packaged_export("eoht7mQOCmo#libkernel",1));
     assert((uint32_t)thread_once(NULL,publish_once)==0x80020016u);
     assert((uint32_t)key_create(NULL,NULL)==0x80020016u);
     assert((uint32_t)key_set(0,NULL)==0x80020016u);
@@ -169,6 +203,7 @@ static void key_test(void) {
 }
 
 #include "sync-monitor.inc"
+#include "sema-rwlock.inc"
 
 /* A v57 log contains names but not relocation kinds. Report function
  * candidates only. Do not claim that the guest reached or called them. */
@@ -176,17 +211,31 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned index, scanned=0, hits=0, sync_hits=0;
+    unsigned index, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
-        uintptr_t address=tlou_boot_runtime_import(name,0);
+        uintptr_t address=tlou_boot_packaged_export(name,0);
         if (index==101 || (index>=370 && index<=386) || (index>=590 && index<=594) ||
             (index>=597 && index<=602) || index==689 || index==690) {
             char buffer[128];
             assert(address && address==runtime_mutex_resolve(canonical_name(name,buffer)));
-            assert(!tlou_boot_runtime_import(name,1));
+            assert(!tlou_boot_packaged_export(name,1));
             ++sync_hits;
+        }
+        if (index==673) {
+            assert(!strcmp(name,"NWtTN10cJzE#libSceLibcInternalExt"));
+            assert(address==(uintptr_t)heap_trace_info && !tlou_boot_packaged_export(name,1));
+        }
+        if (index>=415 && index<=419) {
+            assert(address && address==runtime_sema_resolve(name));
+            assert(!tlou_boot_packaged_export(name,1));
+            ++sem_hits;
+        }
+        if (index>=465 && index<=471) {
+            assert(address && address==runtime_rwlock_resolve(name));
+            assert(!tlou_boot_packaged_export(name,1));
+            ++rw_hits;
         }
         if (address) {
             printf("Function candidate [%u] %s\n",index,name);
@@ -196,15 +245,18 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=46 && sync_hits==31);
+    assert(scanned==553 && hits>=59 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int main(int argc,char **argv) {
+    heap_sequence_test();
     memory_test();
     thread_test();
     assert(!tlou_runtime_thread_selftest());
     puts("PASS: guest return and explicit thread exit both run key cleanup");
     key_test();
     sync_test();
+    sema_test();
+    rwlock_test();
     if (argc>1) check_log(argv[1]);
     return 0;
 }
