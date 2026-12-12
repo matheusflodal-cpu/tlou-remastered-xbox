@@ -30,6 +30,9 @@ compile_test xbox/tests/pc-memory.c -Wl,--wrap=realloc -o "$build/pc-memory"
 timeout 10s "$build/pc-memory"
 compile_test xbox/tests/pc-utimes.c -o "$build/pc-utimes"
 timeout 10s "$build/pc-utimes"
+# zlib is a Linux test dependency only, for generating valid PNG streams.
+compile_test xbox/tests/pc-png.c -lz -o "$build/pc-png"
+timeout 10s "$build/pc-png"
 compile_test xbox/tests/pc-inet.c gow3_pc/src/runtime_thread.c -o "$build/pc-inet"
 timeout 10s "$build/pc-inet"
 compile_test xbox/tests/pc-rtc.c gow3_pc/src/runtime_rtc.c gow3_pc/src/runtime.c -o "$build/pc-rtc"
@@ -59,7 +62,7 @@ for backend in desktop monitor; do
         gow3_pc/src/runtime_memory.c \
         gow3_pc/src/runtime_thread.c gow3_pc/src/runtime_mutex.c \
         gow3_pc/src/runtime_rwlock.c gow3_pc/src/runtime_sema.c \
-        "$build/reloc.o" "$build/red-zone.o" -lstdc++ -o "$build/boot"
+        "$build/reloc.o" "$build/red-zone.o" -lz -lstdc++ -o "$build/boot"
     if [ "$backend" = monitor ]; then
         timeout 30s "$build/boot" "$@"
     else

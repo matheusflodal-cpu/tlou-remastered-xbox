@@ -44,6 +44,7 @@ if (process.argv[2]) {
   for (const [index,symbol,lib='libkernel'] of [
     [74,'sceKernelUtimes'],[86,'sceRtcGetCurrentClockLocalTime','libSceRtc'],
     [194,'sceRtcFormatRFC2822','libSceRtc'],[196,'sceRtcParseDateTime','libSceRtc'],
+    [208,'scePngDecParseHeader','libScePngDec'],
     [211,'sceRtcGetCurrentTick','libSceRtc'],[195,'sceRtcGetCurrentNetworkTick','libSceRtc'],
     [87,'sceRtcGetTime_t','libSceRtc'],[197,'sceRtcSetTick','libSceRtc'],
     [212,'sceRtcTickAddSeconds','libSceRtc'],[652,'sceKernelConvertUtcToLocaltime'],

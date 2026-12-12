@@ -52,6 +52,7 @@ foreach(source IN ITEMS
       "${TLOU_ROOT}/gow3_pc/src/guest_rtc_text.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_signal_mask.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_inet.inc"
+      "${TLOU_ROOT}/gow3_pc/src/guest_png.inc"
       "${TLOU_ROOT}/gow3_pc/src/guest_file.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_utimes.h"
       "${TLOU_ROOT}/gow3_pc/src/guest_directory.h"

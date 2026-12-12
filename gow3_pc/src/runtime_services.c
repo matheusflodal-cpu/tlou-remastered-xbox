@@ -1095,6 +1095,7 @@ static ABI int32_t picture_unsupported(void) {
     return (int32_t)0x80650001;
 }
 #include "heap_trace.inc"
+#include "guest_png.inc"
 DIALOG(invitation,6) DIALOG(facebook,7)
 
 
@@ -1254,7 +1255,7 @@ static const RuntimeExport exports[]={
     {"sceImeKeyboardOpen",ime_keyboard_open}, {"sceImeKeyboardClose",ok_void},
     {"sceImeKeyboardGetResourceId",ime_keyboard_resources}, {"sceImeUpdate",ok_void},
     {"scePngDecCreate",picture_unsupported}, {"scePngDecDecode",picture_unsupported},
-    {"scePngDecDelete",ok_void}, {"scePngDecParseHeader",picture_unsupported},
+    {"scePngDecDelete",ok_void}, {"scePngDecParseHeader",guest_png_parse},
     {"scePngDecQueryMemorySize",picture_unsupported},
     {"sceJpegDecCreate",picture_unsupported}, {"sceJpegDecDecode",picture_unsupported},
     {"sceJpegDecDelete",ok_void}, {"sceJpegDecParseHeader",picture_unsupported},

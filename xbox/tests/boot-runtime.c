@@ -277,6 +277,7 @@ static void key_test(void) {
 #include "calendar-test.inc"
 #include "process-test.inc"
 #include "inet-test.inc"
+#include "png-test.inc"
 #include "initializer-test.inc"
 #include "exit-test.inc"
 #include "module-test.inc"
@@ -295,12 +296,16 @@ static void check_log(const char *path) {
     FILE *f=fopen(path,"r");
     assert(f);
     char line[512], name[128];
-    unsigned exit_hits=0;
+    unsigned exit_hits=0,png_hits=0;
     unsigned index, inet_hits=0, scanned=0, hits=0, sync_hits=0, sem_hits=0, rw_hits=0, clock_hits=0, mask_hits=0, module_hits=0, event_hits=0, file_hits=0;
     while (fgets(line,sizeof line,f)) {
         if (sscanf(line,"Pending import [%u]: %127s",&index,name)!=2) continue;
         ++scanned;
         uintptr_t address=tlou_boot_packaged_export(name,0);
+        if (index==208) {
+            assert(address==(uintptr_t)guest_png_parse && !tlou_boot_packaged_export(name,1));
+            ++png_hits;
+        }
         if (index==651) {
             assert(address==(uintptr_t)exit_import && !tlou_boot_packaged_export(name,1));
             ++exit_hits;
@@ -379,7 +384,7 @@ static void check_log(const char *path) {
     assert(!ferror(f));
     fclose(f);
     printf("v57 runtime function candidates: %u of %u pending names\n",hits,scanned);
-    assert(scanned==553 && hits>=136 && exit_hits==1 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
+    assert(scanned==553 && hits>=137 && png_hits==1 && exit_hits==1 && inet_hits==10 && mask_hits==3 && file_hits==26 && event_hits==10 && module_hits==4 && clock_hits==23 && sync_hits==31 && sem_hits==5 && rw_hits==7);
 }
 int audit_v57(const char *,const char *,const char *);
 int main(int argc,char **argv) {
@@ -404,6 +409,9 @@ int main(int argc,char **argv) {
                   (GetWall)require_function("n88vx3C5nW8#libkernel"));
     assert(*runtime_errno()==7);
     module_test();
+    assert(!tlou_boot_packaged_export("U6h4e5JRPaQ#libSceJpegDec",0));
+    assert(!tlou_boot_packaged_export("WC216DD3El4#libScePngDec",0));
+    png_test((PngParser)require_function("U6h4e5JRPaQ#libScePngDec"));
     assert(!tlou_boot_packaged_export("8Kcp5d-q1Uo#libScePosix",0));
     assert(!tlou_boot_packaged_export("4n51s0zEf0c#libSceNet",0));
     assert(!tlou_boot_packaged_export("TU-d9PfIHPM#libScePosix",0));

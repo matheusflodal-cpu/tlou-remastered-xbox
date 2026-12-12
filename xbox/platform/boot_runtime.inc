@@ -5,6 +5,7 @@
 #include "thread_keys.inc"
 #include "guest_signal_mask.h"
 #include "guest_inet.inc"
+#include "guest_png.inc"
 #include "user_events.inc"
 
 uint64_t tlou_boot_clock_start(void);
@@ -27,6 +28,7 @@ uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid
 
 uintptr_t tlou_boot_runtime_import(const char *name,int is_data) {
     if (is_data) return 0;
+    if (!strcmp(name,"U6h4e5JRPaQ#libScePngDec")) return (uintptr_t)guest_png_parse;
     /* Only local conversions and per-thread net errno. No socket services. */
     if (!strcmp(name,"4n51s0zEf0c#libScePosix")) return (uintptr_t)posix_inet_pton;
     if (!strcmp(name,"HQOwnfMGipQ#libSceNet")) return (uintptr_t)net_errno_loc;

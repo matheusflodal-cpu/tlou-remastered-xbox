@@ -1,6 +1,6 @@
 # Auditar a imagem preparada da v57 no Linux x86-64
 
-A partir da raiz do repositório, com GCC, G++, Node.js e o utilitário timeout instalados, execute
+A partir da raiz do repositório, com GCC, G++, Node.js, os arquivos de desenvolvimento da zlib e o utilitário timeout instalados, execute
 
 ```sh
 sh xbox/tests/run-native.sh "/caminho/probe (51).log" "/caminho/boot-linked.bin"
@@ -31,3 +31,9 @@ Esta opção compara o SHA-256 da carga útil com o valor gravado na tabela ante
 As contagens de grupos e de instruções corrigidas precisam coincidir com o log da v57. O teste usa endereços locais do PC, endereços de diagnóstico para referências pendentes e um deslocamento de exemplo para o TCB do Windows. Esses valores podem diferir dos usados pelo Xbox. Uma divergência exige investigação.
 
 Após as correções, o carregador e a auditoria comparam cada ponteiro de função do registro do heap e da consulta de rastreamento com o endereço esperado pelo runtime. O marcador `Heap function slots after patches` registra apenas a integridade desses ponteiros. A chamada e o retorno continuam dependendo dos marcadores do inicializador.
+
+## Verificar cabeçalhos PNG
+
+O teste nativo da importação 208 usa a zlib do Linux para criar imagens de um pixel e calcular os CRCs de referência. No Debian ou Ubuntu, o pacote de desenvolvimento é `zlib1g-dev`. O leitor compartilhado com o Xbox dispensa essa dependência.
+
+A função `scePngDecParseHeader` lê os metadados até o início do primeiro bloco `IDAT`. A suíte verifica dimensões, cor, profundidade, entrelaçamento e transparência. Também confere se o leitor rejeita cabeçalhos truncados sem alterar a saída. A leitura bem-sucedida do cabeçalho não valida os pixels comprimidos. A importação 206, que decodifica a imagem, permanece pendente no diagnóstico.

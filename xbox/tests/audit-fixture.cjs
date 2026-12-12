@@ -34,7 +34,7 @@ try {
   fs.writeFileSync(fixture,log.replace(/bytes=\d+ entry offset=\d+/,'bytes='+bytes+' entry offset=0')
     .replace(/initializer: START offset=\d+/,'initializer: START offset=8192'));
   const zone=path.join(dir,'synthetic-zone.bin');
-  function run(error,extra=0,paired=false,exitAsData=false) {
+  function run(error,extra=0,paired=false,testData=false) {
     fs.writeFileSync(image,file);
     if(!paired) fs.truncateSync(image,file.length+bytes+extra);
     const args=['--audit-v57',fixture,image];
@@ -50,7 +50,9 @@ try {
       assert(!r.stdout.includes('previously-pending-bound='));
     } else {
       assert(r.stdout.includes('Static [673] functions=1 data=0 source=host'));
-      assert(r.stdout.includes(exitAsData ? 'Static [651] functions=0 data=1 source=pending' :
+      assert(r.stdout.includes(testData ? 'Static [208] functions=0 data=1 source=pending' :
+        'Static [208] functions=1 data=0 source=host'));
+      assert(r.stdout.includes(testData ? 'Static [651] functions=0 data=1 source=pending' :
         'Static [651] functions=1 data=0 source=host'));
       assert(r.stdout.includes('Static [669] functions=1 data=0 source=pending'));
       assert(r.stdout.includes('native=1 '));
@@ -58,10 +60,12 @@ try {
     }
   }
   run();
-  // A data record with the exit NID must never be bound to executable code.
+  // Function imports must never satisfy data records.
+  put(208,slot(208),2,208);
   put(651,slot(651),2,651);
   run(null,0,false,true);
   put(651,slot(651),1,651);
+  put(208,slot(208),1,208);
   run('payload length',-1);
   run('payload length',1);
   file[strings+450*128]^=1;
