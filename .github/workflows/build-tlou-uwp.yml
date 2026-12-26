@@ -4,12 +4,12 @@ name: Build TLOU UWP (Xbox Dev Mode)
 # the UWP changes):
 #   1. gow3-runtime.dll: the runtime, MSYS2 CLANG64, -DGOW3_UWP=ON
 #   2. TLOU.Uwp: the packaged app (launcher + host), MSVC / C++/WinRT, with the runtime's DLLs inside
-# Every push to main builds and uploads artifacts; a tlou-v* tag or a manual run with a tag also
+# Every push to main or xbox/njb-base builds and uploads artifacts; a tlou-v* tag or a manual run with a tag also
 # publishes a GitHub Release. No game files are involved.
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'xbox/njb-base']
     tags: ['tlou-v*', 'v*-uwp']
   workflow_dispatch:
     inputs:
