@@ -24,13 +24,16 @@ static uint64_t uwp_app_free(void) {
     return limit>used ? limit-used : 0;
 }
 static HANDLE uwp_swap_file=INVALID_HANDLE_VALUE,uwp_swap_section;
-static unsigned char *uwp_swap_alias,*uwp_swap_frames;
+static unsigned char *uwp_swap_alias;
+static unsigned *uwp_swap_frames; /* the physical page in each, plus one */
+static uint64_t uwp_swap_direct;
 static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
 static uint64_t uwp_swap_written,uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(448)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
-static size_t uwp_swap_cursor,uwp_swap_view_cursor;
+static uint64_t uwp_swap_view_limit=UINT64_C(640)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
+static size_t uwp_swap_cursor;
+static uint64_t uwp_swap_view_cursor,uwp_swap_free_cursor; /* frames: the next to leave, the next to fill */
 static int uwp_swap_disabled,uwp_swap_started;
 static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views);
 
@@ -60,7 +63,7 @@ static int uwp_swap_open(void) {
     uwp_swap_alias=MapViewOfFile3(uwp_swap_section,GetCurrentProcess(),NULL,0,
         uwp_swap_view_limit*PAGE,0,PAGE_READWRITE,NULL,0);
     if(!uwp_swap_alias) goto failed;
-    uwp_swap_frames=calloc((size_t)uwp_swap_view_limit,1);
+    uwp_swap_frames=calloc((size_t)uwp_swap_view_limit,sizeof(*uwp_swap_frames));
     if(!uwp_swap_frames) goto failed;
     printf("UWP swap: temporary sparse disk backing ready; %" PRIu64 " MiB mapped-window limit\n",uwp_swap_view_limit*PAGE>>20);
     return 1;
@@ -69,7 +72,7 @@ failed:
     if(uwp_swap_alias) UnmapViewOfFile(uwp_swap_alias);
     if(uwp_swap_section) CloseHandle(uwp_swap_section);
     free(uwp_swap_frames);
-    uwp_swap_alias=uwp_swap_frames=NULL; uwp_swap_section=NULL;
+    uwp_swap_alias=NULL; uwp_swap_frames=NULL; uwp_swap_section=NULL;
     if(uwp_swap_file!=INVALID_HANDLE_VALUE) CloseHandle(uwp_swap_file);
     uwp_swap_file=INVALID_HANDLE_VALUE; uwp_swap_disabled=1;
     return 0;
@@ -80,6 +83,11 @@ static int uwp_swap_transfer(uint64_t physical,void *data,int write) {
     BOOL ok=write ? WriteFile(uwp_swap_file,data,(DWORD)PAGE,&done,&offset)
                   : ReadFile(uwp_swap_file,data,(DWORD)PAGE,&done,&offset);
     return ok && done==PAGE;
+}
+static int uwp_swap_read(uint64_t physical,void *data,uint64_t size) {
+    OVERLAPPED offset={0}; DWORD done=0;
+    offset.Offset=(DWORD)physical; offset.OffsetHigh=(DWORD)(physical>>32);
+    return ReadFile(uwp_swap_file,data,(DWORD)size,&done,&offset) && done==size;
 }
 static void uwp_swap_split(UwpPage *page) {
     if(page->split) return;
@@ -120,33 +128,58 @@ static void uwp_swap_unmap_view(UwpPage *page) {
     }
     page->kind=4;
 }
-static int uwp_swap_view_room(UwpPage *exclude) {
-    for(size_t n=0;uwp_swap_frame_count>=uwp_swap_view_limit && n<uwp_count;++n) {
-        if(uwp_swap_view_cursor>=uwp_count) uwp_swap_view_cursor=0;
-        UwpPage *page=&uwp_pages[uwp_swap_view_cursor++];
-        if(page==exclude || !page->mapped || (page->kind!=3&&page->kind!=4)) continue;
-        UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
-        if(physical->pinned || !physical->frame) continue;
+/* Frames in use once; they stay allocated. */
+static uint64_t uwp_swap_window_frames(void) { return uwp_swap_window_bytes/PAGE; }
+/* Up to 448 MiB always, beyond it while the app has memory to spare. */
+static int uwp_swap_window_grows(void) {
+    const uint64_t frames=uwp_swap_window_frames();
+    return frames<uwp_swap_view_limit && (frames*PAGE<(UINT64_C(448)<<20) || uwp_app_free()>(UINT64_C(350)<<20));
+}
+/* Frames leave in the order they came. A page that was back soon after it left stays for more rounds. */
+static unsigned uwp_swap_view_evict(UwpPage *exclude,unsigned count) {
+    const uint64_t frames=uwp_swap_window_frames();
+    unsigned evicted=0;
+    for(uint64_t n=0;evicted<count && n<frames*5;++n) {
+        if(uwp_swap_view_cursor>=frames) uwp_swap_view_cursor=0;
+        const unsigned held=uwp_swap_frames[uwp_swap_view_cursor++];
+        if(!held) continue;
+        UwpPhysical *physical=&uwp_physical[held-1];
+        UwpPage *page=uwp_page(physical->owner);
+        if(!page || page==exclude || !page->mapped || (page->kind!=3&&page->kind!=4) ||
+           page->physical/PAGE!=held-1 || physical->pinned) continue;
+        if(physical->returns>1) { --physical->returns; continue; }
         physical->hash_valid=0;
         uwp_swap_unmap_view(page);
-        ++uwp_swap_view_evictions;
+        ++uwp_swap_view_evictions; ++evicted;
+        physical->evicted=(unsigned)uwp_swap_view_evictions;
+        if(!physical->evicted) physical->evicted=1;
     }
-    return uwp_swap_frame_count<uwp_swap_view_limit;
+    return evicted;
+}
+static int uwp_swap_view_room(UwpPage *exclude) {
+    return uwp_swap_frame_count<uwp_swap_window_frames() || uwp_swap_window_grows() || uwp_swap_view_evict(exclude,1);
 }
 static unsigned char *uwp_swap_bytes(uint64_t offset) {
     UwpPhysical *physical=&uwp_physical[offset/PAGE];
     if(!physical->frame) {
         UwpPage *page=uwp_page(physical->owner);
         if(!uwp_swap_section || !uwp_swap_view_room(page)) uwp_fail("swap frame capacity",physical->owner);
-        uint64_t frame=0;
-        while(frame<uwp_swap_view_limit && uwp_swap_frames[frame]) ++frame;
-        if(frame==uwp_swap_view_limit) uwp_fail("swap frame bookkeeping",physical->owner);
+        const uint64_t frames=uwp_swap_window_frames();
+        uint64_t frame=frames;
+        if(uwp_swap_frame_count<frames) {
+            for(uint64_t n=0;n<frames;++n) {
+                if(uwp_swap_free_cursor>=frames) uwp_swap_free_cursor=0;
+                frame=uwp_swap_free_cursor++;
+                if(!uwp_swap_frames[frame]) break;
+            }
+            if(uwp_swap_frames[frame]) uwp_fail("swap frame bookkeeping",physical->owner);
+        } else if(frame>=uwp_swap_view_limit) uwp_fail("swap frame bookkeeping",physical->owner);
         unsigned char *data=uwp_swap_alias+frame*PAGE;
         if(!VirtualAlloc(data,PAGE,MEM_COMMIT,PAGE_READWRITE)) {
             // The console allows no more shared memory: the window stays at the size it has.
             if(uwp_swap_frame_count<64) uwp_fail("swap frame commit",physical->owner);
             printf("UWP swap: window limited to %" PRIu64 " MiB (error %lu)\n",uwp_swap_frame_count*PAGE>>20,GetLastError());
-            uwp_swap_view_limit=uwp_swap_frame_count;
+            uwp_swap_view_limit=frames;
             return uwp_swap_bytes(offset);
         }
         if(!uwp_swap_transfer(offset,data,0)) uwp_fail("swap frame read",physical->owner);
@@ -159,7 +192,12 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
             physical->hash_valid=0;
         }
         if((frame+1)*PAGE>uwp_swap_window_bytes) __atomic_store_n(&uwp_swap_window_bytes,(frame+1)*PAGE,__ATOMIC_RELAXED);
-        uwp_swap_frames[frame]=1; ++uwp_swap_frame_count;
+        // Back within two rounds of the window: used all the time.
+        if(physical->evicted) {
+            const unsigned away=(unsigned)uwp_swap_view_evictions-physical->evicted;
+            physical->returns=away<2*(frame<frames ? frames : frames+1) ? (physical->returns<3 ? physical->returns+1 : 3) : 0;
+        }
+        uwp_swap_frames[frame]=(unsigned)(offset/PAGE)+1; ++uwp_swap_frame_count;
         physical->frame=(unsigned)frame+1; uwp_swap_in+=PAGE;
     }
     return uwp_swap_alias+(physical->frame-1)*PAGE;
@@ -289,7 +327,7 @@ static void uwp_swap_report(void) {
     printf("UWP swap: out=%" PRIu64 " in=%" PRIu64 " disk=%" PRIu64 " views=%" PRIu64
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
-    printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20);
+    printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB, read past it %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20,uwp_swap_direct>>20);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -310,12 +348,25 @@ static void *uwp_pager(void *unused) {
                 if(!out) { Sleep(1000); continue; } // nothing left: the search itself holds the lock
             }
         }
+        // A few frames stay free, so that a fault of the game need not wait for one to be written first.
+        unsigned emptied=0;
+        AcquireSRWLockShared(&uwp_commit_lock);
+        const uint64_t frames=uwp_swap_window_frames();
+        int low=frames>=1024 && frames-uwp_swap_frame_count<64 && !uwp_swap_window_grows();
+        ReleaseSRWLockShared(&uwp_commit_lock);
+        while(low && emptied<256) {
+            read_lock(); AcquireSRWLockExclusive(&uwp_commit_lock);
+            const unsigned some=uwp_swap_view_evict(NULL,4);
+            ReleaseSRWLockExclusive(&uwp_commit_lock); read_unlock();
+            if(!some) break;
+            emptied+=some;
+        }
         uint64_t now=GetTickCount64();
         if(now-reported>=5000) {
             uwp_swap_report();
             reported=now;
         }
-        Sleep(out ? 1 : 50);
+        Sleep(out||emptied ? 1 : low ? 50 : 10);
     }
     return NULL;
 }

@@ -8,7 +8,7 @@
  * UWP host mappings. Physical pages are backed only when touched. Single mappings
  * use private memory; a live physical alias promotes that page to a small section.
  * Unmapped direct-page contents survive in a bounded-to-touched-pages snapshot. */
-typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame; uint64_t hash,stored; unsigned char pinned,disk,hash_valid; } UwpPhysical;
+typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns; } UwpPhysical;
 typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed; unsigned view_mask; int protection[4]; } UwpPage;
 static UwpPhysical *uwp_physical;
 static UwpPage *uwp_pages;
@@ -45,6 +45,7 @@ static void uwp_fail(const char *what,uintptr_t address) {
     fprintf(stderr,"STOP: UWP %s at %p, error %lu\n",what,(void *)address,GetLastError());
     fflush(stderr); TerminateProcess(GetCurrentProcess(),21); abort();
 }
+#define UWP_READ_RUN 16 /* pages */
 #include "guest_swap.inc"
 static size_t uwp_index(uintptr_t address) {
     size_t lo=0,hi=uwp_count;
@@ -317,12 +318,19 @@ static void host_discard(uint64_t offset,uint64_t size) {
         if(physical->section) { CloseHandle(physical->section); physical->section=NULL; }
         physical->owner=0; physical->references=0;
         if(physical->disk) { physical->disk=0; --uwp_swap_disk_pages; }
-        physical->pinned=physical->hash_valid=0;
+        physical->pinned=physical->hash_valid=physical->returns=0; physical->evicted=0;
     }
 }
 /* Reads guest memory whatever its page protections (a page a GPU readback holds); untouched pages are zero. */
 /* The common case, many threads at once: committed pages the host may read, or paged ones whose frame is
- * in memory. Returns the bytes copied; the rest needs changes and the lock alone. */
+ * in memory. Bigger reads (the GPU's uploads) of pages only on the disk come straight from it: they left
+ * the window to pages the game itself uses. Returns the bytes copied, one read of the file at a time; the
+ * rest needs changes and the lock alone. */
+static unsigned char *uwp_read_bounce(void) {
+    static __thread unsigned char *buffer;
+    if(!buffer && (buffer=malloc(UWP_READ_RUN*PAGE))) memset(buffer,1,UWP_READ_RUN*PAGE); // the kernel wants it touched
+    return buffer;
+}
 static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,uint64_t size) {
     uint64_t done=0;
     AcquireSRWLockShared(&uwp_commit_lock);
@@ -334,7 +342,25 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
         uint64_t n=PAGE-offset; if(n>size-done) n=size-done;
         const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         if(physical->disk && !physical->section) {
-            if(!physical->frame) break;
+            if(!physical->frame) {
+                if(size<4096 || done) break;
+                unsigned char *bounce=uwp_read_bounce();
+                if(!bounce) break;
+                uint64_t pages=1;
+                while(pages<UWP_READ_RUN && pages*PAGE-offset<size) {
+                    const UwpPage *next=uwp_page(page->address+pages*PAGE);
+                    if(!next||!next->mapped||next->physical!=page->physical+pages*PAGE) break;
+                    const UwpPhysical *q=&uwp_physical[next->physical/PAGE];
+                    if(!q->disk||q->section||q->frame) break;
+                    ++pages;
+                }
+                if(!uwp_swap_read(page->physical,bounce,pages*PAGE)) break;
+                n=pages*PAGE-offset; if(n>size) n=size;
+                memcpy(dest,bounce+offset,n);
+                done=n;
+                __atomic_fetch_add(&uwp_swap_direct,n,__ATOMIC_RELAXED);
+                break;
+            }
             memcpy(dest+done,uwp_swap_alias+(physical->frame-1)*PAGE+offset,n);
         } else {
             if(page->kind==1 && !page->committed) break;
@@ -349,9 +375,10 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
     return done;
 }
 static int uwp_backing_read(uintptr_t address,void *dest,uint64_t size) {
-    { const uint64_t done=uwp_backing_read_shared(address,dest,size);
-      if(done==size) return 1;
-      address+=done; dest=(unsigned char *)dest+done; size-=done; }
+    for(uint64_t done;(done=uwp_backing_read_shared(address,dest,size));) {
+        if(done==size) return 1;
+        address+=done; dest=(unsigned char *)dest+done; size-=done;
+    }
     AcquireSRWLockExclusive(&uwp_commit_lock);
     int result=1;
     while(size) {

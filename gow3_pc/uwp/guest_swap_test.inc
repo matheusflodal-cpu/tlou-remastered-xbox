@@ -55,6 +55,15 @@ static int uwp_swap_selftest(void) {
     __atomic_store_n(&reader.stop,1,__ATOMIC_RELEASE);
     if(pthread_join(thread,NULL)||reader.error) return 68;
     uwp_swap_reclaim(touched_size,1);
+    /* A big read (an upload) of pages on the disk takes nothing of the window. */
+    {
+        const uint64_t at=(UINT64_C(40)<<20)+4096,bytes=(UINT64_C(1)<<20)+12;
+        uint64_t *copy=malloc(bytes+8);
+        if(!copy || !runtime_memory_read_backing((uintptr_t)mapping+at,copy,bytes)) return 86;
+        for(uint64_t i=0;i<bytes/8;++i) if(copy[i]!=uwp_swap_test_word(at/8+i)) return 87;
+        free(copy);
+        if(uwp_physical[(physical+at)/PAGE].frame || !uwp_swap_direct) return 88;
+    }
     uintptr_t target=(uintptr_t)mapping+PAGE+8192;
     if(host_protect(target,4096,0)) return 69;
     if(runtime_memory_handle_commit_fault(target,0)) return 70;
