@@ -144,8 +144,7 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
     UwpPage *page=uwp_page(address);
     int handled=0;
     if(page && page->mapped && (page->kind==1||page->kind==3||page->kind==4)) {
-        // Somebody else brings the page in: this fault is theirs too.
-        const int shared=page->kind!=1 && uwp_swap_wait(&uwp_physical[page->physical/PAGE],guest_code);
+        if(page->kind!=1) uwp_swap_wait(&uwp_physical[page->physical/PAGE],guest_code);
         if(guest_code) uwp_physical[page->physical/PAGE].pinned=1;
         if(page->kind!=1) uwp_swap_touched(&uwp_physical[page->physical/PAGE]);
         unsigned index=(unsigned)((address-page->address)/4096);
@@ -159,8 +158,6 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
             } else if((handled=uwp_commit(page))) uwp_commit_around(address);
             // The lock was free while the page came in: its protection may be another by now.
             wanted=page->protection[index];
-            if(!handled && shared && (page->view_mask&(1u<<index)) &&
-               (access==1 ? (wanted&PROT_WRITE) : (wanted&(PROT_READ|PROT_WRITE)))) handled=1;
             if(!handled && (wanted&(PROT_EXEC|PROT_WRITE))==(PROT_EXEC|PROT_WRITE)) {
                 MEMORY_BASIC_INFORMATION info; DWORD old;
                 uintptr_t subpage=address&~(uintptr_t)4095;
@@ -172,8 +169,11 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
             } else if(!handled) {
                 MEMORY_BASIC_INFORMATION info; DWORD old;
                 uintptr_t subpage=address&~(uintptr_t)4095;
-                if(VirtualQuery((void *)subpage,&info,sizeof(info))&&info.State==MEM_COMMIT&&info.Protect!=win_prot(wanted))
-                    handled=VirtualProtect((void *)subpage,4096,win_prot(wanted),&old);
+                if(VirtualQuery((void *)subpage,&info,sizeof(info))&&info.State==MEM_COMMIT) {
+                    if(info.Protect!=win_prot(wanted)) handled=VirtualProtect((void *)subpage,4096,win_prot(wanted),&old);
+                    // Another thread's fault brought it in between this one and the lock: try the access again.
+                    else handled=access==1 ? (wanted&PROT_WRITE)!=0 : access==0 && (wanted&(PROT_READ|PROT_WRITE));
+                }
             }
         }
     }
