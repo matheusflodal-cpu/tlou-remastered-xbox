@@ -51,9 +51,10 @@ jobs:
             mingw-w64-clang-x86_64-vulkan-headers mingw-w64-clang-x86_64-vulkan-loader
             mingw-w64-clang-x86_64-vulkan-memory-allocator mingw-w64-clang-x86_64-glslang
             mingw-w64-clang-x86_64-fmt mingw-w64-clang-x86_64-boost mingw-w64-clang-x86_64-robin-map
-            mingw-w64-clang-x86_64-xxhash mingw-w64-clang-x86_64-ffmpeg mingw-w64-clang-x86_64-zydis
+            mingw-w64-clang-x86_64-xxhash mingw-w64-clang-x86_64-zydis mingw-w64-clang-x86_64-zlib
             mingw-w64-clang-x86_64-spirv-tools mingw-w64-clang-x86_64-spirv-headers
             mingw-w64-clang-x86_64-spirv-cross mingw-w64-clang-x86_64-ntldd
+            mingw-w64-clang-x86_64-nasm make diffutils tar xz
 
       - name: Apply the FSR-Vulkan patches (as build.sh does)
         run: |
@@ -62,8 +63,30 @@ jobs:
             git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
           done
 
+      # MSYS2's FFmpeg brings many desktop DLLs that an Xbox app cannot load (error 126). This one is
+      # static and has only what the game and the port decode (as Cosmo/gow3_xbox does).
+      - name: FFmpeg (static, minimal, LGPL)
+        run: |
+          curl -sfL --retry 3 -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+          echo "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1  ffmpeg.tar.xz" | sha256sum -c
+          tar -xf ffmpeg.tar.xz
+          prefix="$PWD/ffmpeg-uwp"
+          cd ffmpeg-7.1.1
+          if ! ./configure --prefix="$prefix" --cc=clang --cxx=clang++ --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm \
+            --target-os=mingw64 --arch=x86_64 --enable-static --disable-shared --disable-programs --disable-doc \
+            --enable-runtime-cpudetect --disable-autodetect --disable-everything --disable-network --disable-avdevice \
+            --disable-avfilter --disable-postproc --enable-zlib \
+            --enable-decoder=aac,aac_latm,h264,hevc,mp3,mp3float,png,mjpeg,pcm_s16le \
+            --enable-parser=aac,aac_latm,h264,hevc,mpegaudio,png \
+            --enable-demuxer=aac,h264,hevc,mov,mp3,wav --enable-protocol=file; then
+            tail -40 ffbuild/config.log; exit 1
+          fi
+          make -j"$(nproc)" > ../ffmpeg-build.log 2>&1 || { tail -40 ../ffmpeg-build.log; exit 1; }
+          make install > /dev/null
+
       - name: Configure
         run: |
+          export PKG_CONFIG_PATH="$PWD/ffmpeg-uwp/lib/pkgconfig"
           cd port/gow3_pc
           cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DGOW3_UWP=ON \
             -DGOW3_PGO=off -DGOW3_LTO=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
@@ -95,6 +118,10 @@ jobs:
             done
           } > dist/runtime-imports.txt
           cp port/LICENSE dist/LICENSE-tlou-remastered-pc.txt
+          cp ffmpeg-7.1.1/COPYING.LGPLv2.1 dist/LICENSE-ffmpeg-7.1.1-LGPL-2.1.txt
+          # The same list as a run annotation, readable without downloading the package.
+          echo "::notice title=Packaged DLLs::$(cd dist; ls *.dll | tr '\n' ' ')"
+          echo "::notice title=System DLLs::$(grep -v '^==' dist/runtime-imports.txt | sort -u | tr '\n' ' ')"
           ls -la dist
           cat dist/runtime-imports.txt
 

@@ -52,9 +52,73 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.4 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.5 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
+
+// Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
+// says 126 or 127 for the whole chain; this names every one of them in app.log.
+int LogMissingImports(const fs::path& folder) {
+    using LoadFn = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
+    const HMODULE base = GetModuleHandleW(L"kernelbase.dll");
+    const auto load = base ? reinterpret_cast<LoadFn>(GetProcAddress(base, "LoadLibraryExW")) : nullptr;
+    if (!load) {
+        AppLog("imports: LoadLibraryExW is not available");
+        return -1;
+    }
+    std::error_code ignored;
+    int missing = 0;
+    for (const auto& entry : fs::directory_iterator(folder, ignored)) {
+        if (_wcsicmp(entry.path().extension().c_str(), L".dll") != 0) continue;
+        const std::string owner = tlou::Utf8(entry.path().filename().wstring());
+        std::ifstream in(entry.path(), std::ios::binary);
+        const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto read = [&](size_t at, size_t size) -> uint64_t {
+            uint64_t value = 0;
+            if (at <= b.size() && size <= b.size() - at) memcpy(&value, b.data() + at, size);
+            return value;
+        };
+        auto text = [&](size_t at) { return at < b.size() ? std::string(b.c_str() + at) : std::string(); };
+        const size_t pe = size_t(read(0x3c, 4));
+        if (read(pe, 4) != 0x4550 || read(pe + 24, 2) != 0x20b) continue; // PE32+
+        const size_t sections = pe + 24 + size_t(read(pe + 20, 2)), count = size_t(read(pe + 6, 2));
+        auto offset = [&](uint64_t rva) -> size_t {
+            for (size_t i = 0; i < count; ++i) {
+                const size_t s = sections + i * 40;
+                const uint64_t start = read(s + 12, 4), size = read(s + 16, 4);
+                if (rva >= start && rva < start + size) return size_t(rva - start + read(s + 20, 4));
+            }
+            return b.size();
+        };
+        const uint64_t imports = read(pe + 24 + 112 + 8, 4);
+        if (!imports) continue;
+        for (size_t d = offset(imports); read(d + 12, 4) != 0; d += 20) {
+            const std::string name = text(offset(read(d + 12, 4)));
+            const std::wstring wide = tlou::Wide(name);
+            if (fs::exists(folder / wide, ignored)) continue; // packaged: checked on its own
+            const HMODULE module = load(wide.c_str(), nullptr, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+            if (!module) {
+                ++missing;
+                AppLog("imports: " + owner + " needs " + name + ": not on this system (error " +
+                       std::to_string(GetLastError()) + ")");
+            }
+            const uint64_t names = read(d, 4) ? read(d, 4) : read(d + 16, 4);
+            std::string absent;
+            for (size_t t = offset(names); const uint64_t thunk = read(t, 8); t += 8) {
+                const bool ordinal = thunk >> 63;
+                const std::string symbol = ordinal ? "#" + std::to_string(thunk & 0xffff) : text(offset(thunk) + 2);
+                const char* query = ordinal ? reinterpret_cast<const char*>(uintptr_t(thunk & 0xffff)) : symbol.c_str();
+                if (!module || !GetProcAddress(module, query)) absent += " " + symbol;
+            }
+            if (!absent.empty()) {
+                if (module) ++missing;
+                AppLog("imports: " + owner + " <- " + name + ", missing functions:" + absent);
+            }
+        }
+    }
+    AppLog("imports: " + std::to_string(missing) + " problem(s) in the packaged DLLs");
+    return missing;
+}
 
 // One controller button press per edge, with auto-repeat for the d-pad.
 struct PadNav {
@@ -922,11 +986,13 @@ private:
             return;
         }
         if (receiver) receiver->Stop();
+        LogMissingImports(install_dir);
         AppLog("play: loading gow3-runtime.dll");
         runtime = LoadPackagedLibrary(L"gow3-runtime.dll", 0);
         if (!runtime) {
-            AppLog("play: LoadPackagedLibrary failed, error " + std::to_string(GetLastError()));
-            Fail(L"gow3-runtime.dll could not be loaded (error " + std::to_wstring(GetLastError()) +
+            const DWORD error = GetLastError();
+            AppLog("play: LoadPackagedLibrary failed, error " + std::to_string(error));
+            Fail(L"gow3-runtime.dll could not be loaded (error " + std::to_wstring(error) +
                  L"; 126 = one of its DLLs is missing or refused on this system).");
             return;
         }
