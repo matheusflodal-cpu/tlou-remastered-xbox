@@ -74,6 +74,12 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx) {
     const u32 lanes = Shader::Optimization::LaneCoarsening(pgm_hash);
     // gow3 12 Nov 2026: and The Last of Us' quarter-size depth written at the ambient shadows'
     // pixels (quarter_depth_pass.cpp), "_qd2".
+#ifdef GOW3_UWP
+    // Cached before UniformBarrierPass was on for the console.
+    if (pgm_hash == 0xcf1b98a8) {
+        return fmt::format("{:#018x}_{}_ub1", pgm_hash, perm_idx);
+    }
+#endif
     return fmt::format("{:#018x}_{}{}{}{}", pgm_hash, perm_idx,
                        Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "",
                        lanes > 1 ? fmt::format("_lanes{}", lanes) : std::string{},

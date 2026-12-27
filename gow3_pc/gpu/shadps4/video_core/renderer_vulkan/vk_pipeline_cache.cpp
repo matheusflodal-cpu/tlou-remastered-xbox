@@ -461,7 +461,13 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     {
         const char* env = std::getenv("GOW3_UNIFORM_BARRIERS");
         Shader::Optimization::UniformBarriersOn() =
+#ifdef GOW3_UWP
+            // The Xbox's GPU waits forever at such a barrier too, and the whole console with it
+            // (cs cf1b98a8, the first flashlight scene).
+            !(env && env[0] == '0');
+#else
             env ? env[0] == '1' : instance.GetDriverID() == vk::DriverId::eIntelProprietaryWindows;
+#endif
     }
     {
         const char* env = std::getenv("GOW3_WORKGROUP_SPLIT");
