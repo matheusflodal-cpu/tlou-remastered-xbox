@@ -231,6 +231,17 @@ function GetBuild($Release) {
 if ($env:OS -eq 'Windows_NT') {
     $power = Add-Type -PassThru -Name Power -Namespace Autotest -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
     [void]$power::SetThreadExecutionState([uint32]2147483649)
+    # A click in the window starts a text selection, and that freezes the script until a key is pressed.
+    try {
+        $console = Add-Type -PassThru -Name Window -Namespace Autotest -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int which);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr handle, uint mode);
+'@
+        $handle = $console::GetStdHandle(-10)
+        $mode = [uint32]0
+        if ($console::GetConsoleMode($handle, [ref]$mode)) { [void]$console::SetConsoleMode($handle, (($mode -bor 0x80) -band 0xFFFFFFBF)) }
+    } catch { Write-Host 'Do not click inside this window: it pauses the script.' }
 }
 if (!$NoLogin) {
     $user = Read-Host 'Device Portal user name (Enter if it has no login)'
