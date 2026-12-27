@@ -127,6 +127,17 @@ function TrySend([string[]]$Files) {
     return $false
 }
 
+# Right after an installation the portal can still list the previous version for a while.
+function InstalledVersion([string]$FileName) {
+    $version = if ($FileName -match '_(\d+\.\d+\.\d+\.\d+)_') { $Matches[1] } else { '' }
+    foreach ($try in 1..30) {
+        $package = Installed
+        if ($package -and (!$version -or ([string]$package.PackageFullName).Split('_')[1] -eq $version)) { return $package }
+        Start-Sleep -Seconds 2
+    }
+    throw "version $version does not show up as installed"
+}
+
 function InstallBuild([string]$Folder) {
     $main = Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Name -match '^TLOU.*\.(msix|appx)$' } | Select-Object -First 1
     if (!$main) { throw 'the build has no package' }
@@ -134,14 +145,14 @@ function InstallBuild([string]$Folder) {
     $files = @($main.FullName) + @($others | ForEach-Object { $_.FullName })
     $before = Installed
     if ($before) { StopApp $before }
-    if (TrySend $files) { return (Installed) }
+    if (TrySend $files) { return (InstalledVersion $main.Name) }
     if ($before) {
         # Another signature is the usual reason. This also drops the app's saved data, and the console may
         # go back to treating it as an App instead of a Game: "memory ... of N MiB" in app.log shows it.
         Say '  removing the installed version and trying again (check that its type is still Game)'
         [void](Portal DELETE "$script:Base/package" @{ package = $before.PackageFullName })
         Start-Sleep -Seconds 5
-        if (TrySend $files) { return (Installed) }
+        if (TrySend $files) { return (InstalledVersion $main.Name) }
     }
     throw 'the build could not be installed'
 }
