@@ -132,7 +132,7 @@ function TrySend([string[]]$Files) {
 # Right after an installation the portal can still list the previous version for a while.
 function InstalledVersion([string]$FileName) {
     $version = if ($FileName -match '_(\d+\.\d+\.\d+\.\d+)_') { $Matches[1] } else { '' }
-    foreach ($try in 1..30) {
+    foreach ($try in 1..150) {
         $package = Installed
         if ($package -and (!$version -or ([string]$package.PackageFullName).Split('_')[1] -eq $version)) { return $package }
         Start-Sleep -Seconds 2
