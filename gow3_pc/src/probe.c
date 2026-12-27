@@ -582,7 +582,23 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
         /* OutputDebugString: Direct3D's own messages. */
         static int shown;
         const char *text=(const char *)record->ExceptionInformation[1];
-        if (text && __atomic_add_fetch(&shown,1,__ATOMIC_RELAXED)<=200) printf("Windows: %.*s\n",(int)record->ExceptionInformation[0],text);
+        /* The app repeats its own log lines there ("TLOU.Uwp:"). */
+        if (text && strncmp(text,"TLOU.Uwp",8) && __atomic_add_fetch(&shown,1,__ATOMIC_RELAXED)<=200)
+            printf("Windows: %.*s\n",(int)record->ExceptionInformation[0],text);
+        if (text && strstr(text,"Removing Device")) {
+            /* Said by the thread whose call Direct3D refused, inside that call. */
+            CONTEXT c=*info->ContextRecord;
+            for (unsigned depth=0; depth<40 && c.Rip; ++depth) {
+                DWORD64 base=0, establisher=0, previous=c.Rsp; void *handler_data=NULL;
+                char where[256];
+                describe_address(where,sizeof(where),(uintptr_t)c.Rip);
+                printf("  caller #%u %s\n",depth,where);
+                PRUNTIME_FUNCTION function=RtlLookupFunctionEntry(c.Rip,&base,NULL);
+                if (function) RtlVirtualUnwind(UNW_FLAG_NHANDLER,base,c.Rip,function,&c,&handler_data,&establisher,NULL);
+                else { c.Rip=*(const DWORD64 *)(uintptr_t)c.Rsp; c.Rsp+=8; }
+                if (c.Rsp<=previous) break;
+            }
+        }
     }
 #endif
     if (code==EXCEPTION_SINGLE_STEP && (info->ContextRecord->Dr6&0xf)) return watch_hit(info);

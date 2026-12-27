@@ -288,8 +288,8 @@ jobs:
           [built-in options]
           c_args = ['/DWINAPI_FAMILY=WINAPI_FAMILY_APP', '/D_XBOX_UWP']
           cpp_args = ['/DWINAPI_FAMILY=WINAPI_FAMILY_APP', '/D_XBOX_UWP']
-          c_link_args = ['/APPCONTAINER', 'WindowsApp.lib', '/LIBPATH:$store']
-          cpp_link_args = ['/APPCONTAINER', 'WindowsApp.lib', '/LIBPATH:$store']
+          c_link_args = ['/MAP', '/APPCONTAINER', 'WindowsApp.lib', '/LIBPATH:$store']
+          cpp_link_args = ['/MAP', '/APPCONTAINER', 'WindowsApp.lib', '/LIBPATH:$store']
           "@ | Out-File -Encoding ascii uwp-cross.ini
           python -m mesonbuild.mesonmain setup build mesa-src/externals/mesa-uwp --cross-file uwp-cross.ini `
             -Dbuildtype=release -Ddefault_library=static -Duwp=true `
@@ -317,6 +317,7 @@ jobs:
           $dll = Get-ChildItem -Recurse build -Filter vulkan_dzn.dll | Select-Object -First 1
           if (-not $dll) { Write-Error "vulkan_dzn.dll was not built"; exit 1 }
           Copy-Item $dll.FullName out
+          Get-ChildItem -Recurse build -Filter vulkan_dzn*.map | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName out\vulkan_dzn.map }
           gh release download --repo microsoft/DirectXShaderCompiler --pattern "dxc_*.zip" --dir dxc
           if ($LASTEXITCODE -eq 0) {
             Expand-Archive (Get-ChildItem dxc -Filter "dxc_*.zip" | Select-Object -First 1).FullName dxc\x
@@ -437,13 +438,18 @@ jobs:
         with:
           name: tlou-uwp-package
           path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-dozen
+          path: dozen
       - name: Publish xbox-<run number>
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: xbox-${{ github.run_number }}
         run: |
           (cd release && zip -qr "../tlou-uwp-$TAG.zip" .)
-          gh release create "$TAG" "tlou-uwp-$TAG.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+          (cd dozen && if [ -f vulkan_dzn.map ]; then zip -q "../vulkan_dzn-map-$TAG.zip" vulkan_dzn.map; fi)
+          gh release create "$TAG" "tlou-uwp-$TAG.zip" $(ls vulkan_dzn-map-*.zip 2>/dev/null) --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Test build $TAG" --notes "Automatic experimental build for Xbox Developer Mode; may not start. Contains no game files."
 
   release:
