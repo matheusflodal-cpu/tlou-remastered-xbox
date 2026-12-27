@@ -487,7 +487,7 @@ index 23fa521..cdb07e4 100644
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..9164dd1 100644
+index 548393b..a7f884e 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -500,7 +500,223 @@ index 548393b..9164dd1 100644
  #include "util/u_debug.h"
  #include "vk_common_entrypoints.h"
  #ifdef _XBOX_UWP
-@@ -2145,13 +2147,18 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -1322,6 +1324,193 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
+    return VK_SUCCESS;
+ }
+ 
++#ifdef _XBOX_UWP
++/* Finished DXIL by the NIR it came from, in one file that only grows: the same shader was translated and
++ * validated again for every pipeline that uses it, and all of them again in every session. */
++#define DZN_DXIL_FILE_MAGIC 0x315a4c44u
++#define DZN_DXIL_FILE_VERSION 1u /* another number whenever nir_to_dxil or its options change */
++#define DZN_DXIL_FILE_MAX (512ll << 20)
++struct dzn_dxil_record {
++   uint32_t magic, size;
++   uint8_t key[BLAKE3_KEY_LEN];
++   uint8_t check[8];
++};
++struct dzn_dxil_entry {
++   uint8_t key[BLAKE3_KEY_LEN];
++   int64_t offset;
++   uint32_t size;
++   uint8_t check[8];
++};
++static struct {
++   once_flag once;
++   simple_mtx_t lock;
++   FILE *file;
++   int64_t end;
++   struct dzn_dxil_entry *entries; /* open addressing, a power of two */
++   uint32_t capacity, count, hits, misses;
++} dxil_file = { .once = ONCE_FLAG_INIT };
++
++static FILE *
++dzn_pso_lib_open(const char *path, const wchar_t *mode);
++
++static struct dzn_dxil_entry *
++dzn_dxil_file_slot(const uint8_t *key)
++{
++   uint32_t at;
++   memcpy(&at, key, sizeof(at));
++   for (;; ++at) {
++      struct dzn_dxil_entry *entry = &dxil_file.entries[at & (dxil_file.capacity - 1)];
++      if (!entry->size || !memcmp(entry->key, key, BLAKE3_KEY_LEN))
++         return entry;
++   }
++}
++
++static bool
++dzn_dxil_file_insert(const struct dzn_dxil_record *record, int64_t offset)
++{
++   if ((dxil_file.count + 1) * 2 > dxil_file.capacity) {
++      struct dzn_dxil_entry *old = dxil_file.entries;
++      const uint32_t old_capacity = dxil_file.capacity;
++      const uint32_t capacity = old_capacity ? old_capacity * 2 : 8192;
++      struct dzn_dxil_entry *entries = calloc(capacity, sizeof(*entries));
++      if (!entries)
++         return false;
++      dxil_file.entries = entries;
++      dxil_file.capacity = capacity;
++      for (uint32_t i = 0; i < old_capacity; i++) {
++         if (old[i].size)
++            *dzn_dxil_file_slot(old[i].key) = old[i];
++      }
++      free(old);
++   }
++   struct dzn_dxil_entry *entry = dzn_dxil_file_slot(record->key);
++   if (!entry->size)
++      dxil_file.count++;
++   memcpy(entry->key, record->key, sizeof(entry->key));
++   memcpy(entry->check, record->check, sizeof(entry->check));
++   entry->offset = offset;
++   entry->size = record->size;
++   return true;
++}
++
++static void
++dzn_dxil_file_open(void)
++{
++   simple_mtx_init(&dxil_file.lock, mtx_plain);
++   char directory[MAX_PATH * 2], path[MAX_PATH * 2 + 32];
++   if (!uwp_get_cache_directory(directory, sizeof(directory)))
++      return;
++   snprintf(path, sizeof(path), "%s/dozen-dxil-v%u.bin", directory, DZN_DXIL_FILE_VERSION);
++   FILE *file = dzn_pso_lib_open(path, L"r+b");
++   if (!file)
++      file = dzn_pso_lib_open(path, L"w+b");
++   if (!file) {
++      debug_printf("DZN: no DXIL file, shaders are translated every time\n");
++      return;
++   }
++   int64_t length = _fseeki64(file, 0, SEEK_END) == 0 ? _ftelli64(file) : 0;
++   int64_t at = 0;
++   struct dzn_dxil_record record;
++   /* A record cut off by a crash ends the file: the next one goes over it. */
++   while (at + (int64_t)sizeof(record) <= length && _fseeki64(file, at, SEEK_SET) == 0 &&
++          fread(&record, sizeof(record), 1, file) == 1 && record.magic == DZN_DXIL_FILE_MAGIC &&
++          record.size && at + (int64_t)sizeof(record) + record.size <= length &&
++          dzn_dxil_file_insert(&record, at + sizeof(record)))
++      at += sizeof(record) + record.size;
++   dxil_file.end = at;
++   dxil_file.file = file;
++   debug_printf("DZN: DXIL file: %u shaders, %u MiB\n", dxil_file.count, (unsigned)(at >> 20));
++}
++
++static void
++dzn_dxil_check(const void *data, size_t size, uint8_t *check)
++{
++   uint8_t hash[BLAKE3_KEY_LEN];
++   _mesa_blake3_compute(data, size, hash);
++   memcpy(check, hash, 8);
++}
++
++static bool
++dzn_dxil_file_key(struct dzn_device *device, nir_shader *nir, uint32_t input_clip_size, uint8_t *key)
++{
++   struct dzn_instance *instance =
++      container_of(device->vk.physical->instance, struct dzn_instance, vk);
++   struct dzn_physical_device *pdev =
++      container_of(device->vk.physical, struct dzn_physical_device, vk);
++   call_once(&dxil_file.once, dzn_dxil_file_open);
++   if (!dxil_file.file)
++      return false;
++   const uint32_t options[] = {
++      DZN_DXIL_FILE_VERSION, nir->info.stage, input_clip_size, dzn_device_lowers_16bit(device),
++      dzn_pipeline_get_shader_model(pdev, nir->info.stage), pdev->options14.AdvancedTextureOpsSupported,
++      dxil_get_validator_version(instance->dxil_validator),
++   };
++   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   struct blob blob;
++   blob_init(&blob);
++   nir_serialize(&blob, nir, true);
++   if (!blob.out_of_memory) {
++      blake3_hasher ctx;
++      _mesa_blake3_init(&ctx);
++      _mesa_blake3_update(&ctx, options, sizeof(options));
++      _mesa_blake3_update(&ctx, blob.data, blob.size);
++      _mesa_blake3_final(&ctx, key);
++   }
++   const bool made = !blob.out_of_memory;
++   blob_finish(&blob);
++   return made;
++}
++
++static bool
++dzn_dxil_file_load(const uint8_t *key, D3D12_SHADER_BYTECODE *slot)
++{
++   bool loaded = false;
++   simple_mtx_lock(&dxil_file.lock);
++   const struct dzn_dxil_entry *entry = dxil_file.capacity ? dzn_dxil_file_slot(key) : NULL;
++   if (entry && entry->size) {
++      void *code = malloc(entry->size);
++      uint8_t check[8];
++      if (code && _fseeki64(dxil_file.file, entry->offset, SEEK_SET) == 0 &&
++          fread(code, 1, entry->size, dxil_file.file) == entry->size) {
++         dzn_dxil_check(code, entry->size, check);
++         loaded = !memcmp(check, entry->check, sizeof(check));
++      }
++      if (loaded) {
++         slot->pShaderBytecode = code;
++         slot->BytecodeLength = entry->size;
++      } else {
++         free(code);
++      }
++   }
++   const uint32_t total = loaded ? ++dxil_file.hits + dxil_file.misses : dxil_file.hits + ++dxil_file.misses;
++   const uint32_t hits = dxil_file.hits;
++   simple_mtx_unlock(&dxil_file.lock);
++   if (total % 1000 == 0)
++      debug_printf("DZN: %u of %u shaders came translated from the DXIL file\n", hits, total);
++   return loaded;
++}
++
++static void
++dzn_dxil_file_store(const uint8_t *key, const D3D12_SHADER_BYTECODE *slot)
++{
++   struct dzn_dxil_record record = { .magic = DZN_DXIL_FILE_MAGIC, .size = slot->BytecodeLength };
++   if (!record.size)
++      return;
++   memcpy(record.key, key, sizeof(record.key));
++   dzn_dxil_check(slot->pShaderBytecode, record.size, record.check);
++   simple_mtx_lock(&dxil_file.lock);
++   if (dxil_file.end < DZN_DXIL_FILE_MAX &&
++       !(dxil_file.capacity && dzn_dxil_file_slot(key)->size) &&
++       _fseeki64(dxil_file.file, dxil_file.end, SEEK_SET) == 0 &&
++       fwrite(&record, sizeof(record), 1, dxil_file.file) == 1 &&
++       fwrite(slot->pShaderBytecode, 1, record.size, dxil_file.file) == record.size &&
++       fflush(dxil_file.file) == 0 &&
++       dzn_dxil_file_insert(&record, dxil_file.end + sizeof(record)))
++      dxil_file.end += sizeof(record) + record.size;
++   simple_mtx_unlock(&dxil_file.lock);
++}
++#endif
++
+ static VkResult
+ dzn_pipeline_compile_shader(struct dzn_device *device,
+                             nir_shader *nir,
+@@ -1330,6 +1519,12 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
+ {
+    const uint64_t diagnostic = DZN_COMPILE_BEGIN("shader");
+ #ifdef _XBOX_UWP
++   uint8_t file_key[BLAKE3_KEY_LEN];
++   const bool in_file = dzn_dxil_file_key(device, nir, input_clip_size, file_key);
++   if (in_file && dzn_dxil_file_load(file_key, slot)) {
++      DZN_COMPILE_END(diagnostic, VK_SUCCESS);
++      return VK_SUCCESS;
++   }
+    const bool gated = uwp_shader_compile_begin();
+ #endif
+    DZN_COMPILE_PHASE("nir_prepare", nir->info.stage);
+@@ -1337,6 +1532,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
+ #ifdef _XBOX_UWP
+    if (gated)
+       uwp_shader_compile_end();
++   if (in_file && result == VK_SUCCESS && !nir->allocation_failed)
++      dzn_dxil_file_store(file_key, slot);
+ #endif
+    if (nir->allocation_failed)
+       mesa_loge("[DozenShaderMemory] NIR worklist allocation failed stage=%u", nir->info.stage);
+@@ -2145,13 +2342,18 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              (uintptr_t)slot - (uintptr_t)out->pPipelineStateSubobjectStream;
        if (stage == MESA_SHADER_VERTEX &&
            (pipeline->extended_dynamic & DZN_DYNAMIC_VERTEX_INPUT)) {
@@ -524,7 +740,7 @@ index 548393b..9164dd1 100644
        }
  
        ret = dzn_pipeline_compile_shader(device, pipeline->templates.shaders[stage].nir, prev_stage_output_clip_size, slot);
-@@ -3175,7 +3182,7 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3175,7 +3377,7 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     dzn_graphics_pipeline_cleanup_dxil_shaders(pipeline);
@@ -533,7 +749,7 @@ index 548393b..9164dd1 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
        if (pipeline->indirect_cmd_sigs[i])
-@@ -3188,6 +3195,12 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3188,6 +3390,12 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
     vk_free2(&pipeline->base.base.device->alloc, alloc, pipeline);
  }
  
@@ -546,7 +762,7 @@ index 548393b..9164dd1 100644
  static VkResult
  dzn_graphics_pipeline_create(struct dzn_device *device,
                               VkPipelineCache cache,
-@@ -3658,6 +3671,9 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+@@ -3658,6 +3866,9 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     ret = VK_SUCCESS;
@@ -556,7 +772,7 @@ index 548393b..9164dd1 100644
  
  out:
     if (ret != VK_SUCCESS) {
-@@ -3862,9 +3878,47 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+@@ -3862,9 +4073,47 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
        ds->StencilEnable = false;
  }
  
@@ -605,7 +821,7 @@ index 548393b..9164dd1 100644
  {
     if (!pipeline->variants)
        return pipeline->base.state;
-@@ -3913,6 +3967,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3913,6 +4162,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        }
     }
  
@@ -614,7 +830,7 @@ index 548393b..9164dd1 100644
     struct hash_entry *he =
        _mesa_hash_table_search(pipeline->variants, &masked_key);
  
-@@ -4054,7 +4110,9 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4054,7 +4305,9 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -625,7 +841,7 @@ index 548393b..9164dd1 100644
              if (!nir) {
                 ralloc_free(variant);
                 return NULL;
-@@ -4101,7 +4159,21 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4101,7 +4354,21 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           }
        }
  
@@ -648,7 +864,7 @@ index 548393b..9164dd1 100644
        free((void *)dynamic_vs.pShaderBytecode);
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
-@@ -4128,11 +4200,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4128,11 +4395,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
     if (!pipeline->variants)
        return pipeline->base.state;
     mtx_lock(&pipeline->variants_lock);
@@ -906,12 +1122,33 @@ index 011abb7..41a0d30 100644
 diff --git a/src/util/uwp_util.cpp b/src/util/uwp_util.cpp
 --- a/src/util/uwp_util.cpp
 +++ b/src/util/uwp_util.cpp
-@@ -246,7 +246,7 @@
+@@ -241,14 +241,17 @@
+ static unsigned active_shader_compiles;
+ static thread_local unsigned shader_compile_depth;
+ 
+-static bool shader_compile_memory_pressure()
++/* How many at once: each takes memory while it runs, and the game ends when none is left. One at a time
++ * below 900 MiB, as before, meant always, and a new area waited many seconds for its materials. */
++static unsigned shader_compiles_allowed()
+ {
     try {
        const auto used = winrt::Windows::System::MemoryManager::AppMemoryUsage();
        const auto limit = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit();
 -      return limit && (used >= limit || limit - used < (512ull << 20));
-+      return limit && (used >= limit || limit - used < (900ull << 20));
++      const auto free = limit > used ? limit - used : 0;
++      return !limit || free >= (900ull << 20) ? 8 : free >= (380ull << 20) ? 3 : free >= (260ull << 20) ? 2 : 1;
     } catch (...) {
-       return true;
+-      return true;
++      return 1;
     }
+ }
+ 
+@@ -265,7 +268,7 @@
+    std::unique_lock lock(shader_compile_mutex);
+    uwp_compile_diagnostic_phase("gate_memory", -1);
+    shader_compile_cv.wait(lock, [] {
+-      return !active_shader_compiles || !shader_compile_memory_pressure();
++      return !active_shader_compiles || active_shader_compiles < shader_compiles_allowed();
+    });
+    ++active_shader_compiles;
+    uwp_compile_diagnostic_phase("gate_admitted", -1);
