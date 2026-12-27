@@ -10,6 +10,7 @@ name: Build TLOU UWP (Xbox Dev Mode)
 on:
   push:
     branches: [main, 'xbox/njb-base']
+    paths-ignore: ['tools/xbox-autotest/**', '.github/workflows/xbox-autotest.yml']
     tags: ['tlou-v*', 'v*-uwp']
   workflow_dispatch:
     inputs:
@@ -54,7 +55,23 @@ jobs:
             mingw-w64-clang-x86_64-xxhash mingw-w64-clang-x86_64-zydis mingw-w64-clang-x86_64-zlib
             mingw-w64-clang-x86_64-spirv-tools mingw-w64-clang-x86_64-spirv-headers
             mingw-w64-clang-x86_64-spirv-cross mingw-w64-clang-x86_64-ntldd
-            mingw-w64-clang-x86_64-nasm make diffutils tar xz
+            mingw-w64-clang-x86_64-nasm mingw-w64-clang-x86_64-ccache make diffutils tar xz
+
+      - name: Cached FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ffmpeg-uwp
+            ffmpeg-7.1.1/COPYING.LGPLv2.1
+          key: ffmpeg-uwp-7.1.1-${{ hashFiles('port/.github/ffmpeg-uwp.version') }}
+
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
 
       - name: Apply the FSR-Vulkan patches (as build.sh does)
         run: |
@@ -66,6 +83,7 @@ jobs:
       # MSYS2's FFmpeg brings many desktop DLLs that an Xbox app cannot load (error 126). This one is
       # static and has only what the game and the port decode (as Cosmo/gow3_xbox does).
       - name: FFmpeg (static, minimal, LGPL)
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: |
           curl -sfL --retry 3 -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
           echo "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1  ffmpeg.tar.xz" | sha256sum -c
@@ -86,13 +104,17 @@ jobs:
 
       - name: Configure
         run: |
+          # The cached copy may come from another path of the runner.
+          sed -i "s|^prefix=.*|prefix=$PWD/ffmpeg-uwp|" ffmpeg-uwp/lib/pkgconfig/*.pc
           export PKG_CONFIG_PATH="$PWD/ffmpeg-uwp/lib/pkgconfig"
           cd port/gow3_pc
           cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DGOW3_UWP=ON \
-            -DGOW3_PGO=off -DGOW3_LTO=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+            -DGOW3_PGO=off -DGOW3_LTO=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build gow3-runtime.dll
         run: |
+          export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=1500M CCACHE_COMPILERCHECK=content CCACHE_SLOPPINESS=pch_defines,time_macros
           cd port/gow3_pc
           if ! ninja -C out/gpu gow3-runtime > out/build.log 2>&1; then
             grep -E "error|Error|undefined" out/build.log | head -150
@@ -100,6 +122,7 @@ jobs:
             exit 1
           fi
           tail -3 out/build.log
+          ccache -s | head -8
 
       - name: Collect the DLLs it loads
         run: |
@@ -187,7 +210,15 @@ jobs:
         with:
           path: self
 
+      - name: Cached driver
+        id: dozen
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: dozen-${{ env.MESA_UWP_COMMIT }}-${{ hashFiles('self/uwp-app/mesa/**') }}
+
       - name: Mesa for Xbox UWP (externals/mesa-uwp only)
+        if: steps.dozen.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           git init -q mesa-src
@@ -205,10 +236,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "compat patch failed"; exit 1 }
 
       - uses: actions/setup-python@v5
+        if: steps.dozen.outputs.cache-hit != 'true'
         with:
           python-version: '3.12'
 
       - name: Tools (meson, ninja, mako, win_flex_bison)
+        if: steps.dozen.outputs.cache-hit != 'true'
         shell: cmd
         run: |
           pip install meson ninja mako pyyaml packaging || exit /b 1
@@ -219,10 +252,12 @@ jobs:
           echo %CD%>> %GITHUB_PATH%
 
       - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.dozen.outputs.cache-hit != 'true'
         with:
           arch: x64
 
       - name: Build vulkan_dzn.dll (UWP app container)
+        if: steps.dozen.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $store = (Join-Path $env:VCToolsInstallDir 'lib\x64\store').Replace('\', '/')
@@ -266,6 +301,7 @@ jobs:
           if ($failed -ne 0 -or -not (Get-ChildItem -Recurse build -Filter vulkan_dzn.dll)) { exit 1 }
 
       - name: Collect the driver and dxil.dll
+        if: steps.dozen.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

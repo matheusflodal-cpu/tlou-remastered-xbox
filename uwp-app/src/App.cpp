@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.9 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.10 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -516,21 +516,24 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         }
     }
 
-    // The game needs fixed addresses (64 GiB to about 1 TiB). Taken here, before Direct3D and its driver
-    // can put anything there; the launcher itself uses Direct3D 12.
-    void ReserveGuestMemory() {
-        const HMODULE module = LoadPackagedLibrary(L"gow3-runtime.dll", 0);
-        if (!module) {
-            AppLog("address range: the runtime did not load, error " + std::to_string(GetLastError()));
-            return;
-        }
-        const auto reserve = reinterpret_cast<gow3_uwp_reserve_fn>(GetProcAddress(module, "gow3_uwp_reserve"));
-        if (!reserve) return;
+    // The game needs fixed addresses (64 GiB to 1008 GiB). Held here from the start, before Direct3D and
+    // its driver can put anything there, and handed to the runtime when it loads. (Loading the runtime
+    // itself this early failed with error 1114 on a Series S.)
+    static constexpr uintptr_t GuestFirst = 0x1000000000, GuestEnd = 0xfc00000000;
+    void HoldGuestRange() {
+        guest_range = VirtualAlloc2FromApp(GetCurrentProcess(), reinterpret_cast<void*>(GuestFirst), GuestEnd - GuestFirst,
+                                           MEM_RESERVE, PAGE_NOACCESS, nullptr, 0);
+        AppLog(guest_range ? std::string("address range: held")
+                           : "address range: not free at start, error " + std::to_string(GetLastError()));
+    }
+    void HandOverGuestRange() {
+        const auto reserve = reinterpret_cast<gow3_uwp_reserve_fn>(GetProcAddress(runtime, "gow3_uwp_reserve"));
         char blockers[2048] = "";
-        AppLog("address range: reserving");
-        const int32_t error = reserve(blockers, sizeof(blockers));
+        if (guest_range) VirtualFree(guest_range, 0, MEM_RELEASE);
+        guest_range = nullptr;
+        const int32_t error = reserve ? reserve(blockers, sizeof(blockers)) : -1;
         AppLog(error ? "address range: not free, error " + std::to_string(error) + ", used by" + blockers
-                     : std::string("address range: reserved"));
+                     : std::string("address range: reserved by the runtime"));
     }
 
     // A startup step: on the TV and in app.log before it runs, so a stall shows where it is.
@@ -553,7 +556,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
 
     void RunLauncher() {
         AppLog(std::string("start, build ") + tlou::Utf8(AppBuild));
-        ReserveGuestMemory();
+        HoldGuestRange();
         // Something on the TV first: every later step is shown before it runs.
         startup_step = L"Direct3D";
         if (launcher.Create(core_window)) AppLog("first frame ready");
@@ -1060,6 +1063,8 @@ private:
                  L"; 126 = one of its DLLs is missing or refused on this system).");
             return;
         }
+        AppLog("play: runtime loaded");
+        HandOverGuestRange();
         auto version = reinterpret_cast<gow3_uwp_api_version_fn>(GetProcAddress(runtime, "gow3_uwp_api_version"));
         set_host = reinterpret_cast<gow3_uwp_set_host_fn>(GetProcAddress(runtime, "gow3_uwp_set_host"));
         set_env = reinterpret_cast<gow3_uwp_setenv_fn>(GetProcAddress(runtime, "gow3_uwp_setenv"));
@@ -1149,6 +1154,7 @@ private:
     tlou::StageInfo stage;
 
     HMODULE runtime = nullptr;
+    void* guest_range = nullptr;
     std::chrono::steady_clock::time_point quit_since{};
     winrt::Windows::UI::Composition::Compositor compositor{nullptr};
     winrt::Windows::UI::Composition::CompositionTarget target{nullptr};
