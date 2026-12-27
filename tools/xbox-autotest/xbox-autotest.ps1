@@ -7,6 +7,8 @@ and screenshots in "results" next to this script. Windows PowerShell 5.1 or newe
 It downloads only the pre-releases named xbox-<number> of -Repo, checks each file against the digest
 GitHub publishes, and talks only to GitHub and to the console. Ctrl+C stops it. A file called
 test-again.txt in this folder repeats the last build; stop.txt ends the script after the current run.
+With -Play it installs the newest build if there is one, opens the game and leaves it open: the logs are
+copied when the game closes, by itself or by the player, and the script ends.
 With -LogsOnly it copies the logs of the last time the game was played, starts nothing, and ends.
 The Device Portal login, if there is one, is asked for here and is not saved.
 #>
@@ -19,9 +21,12 @@ param(
     [string]$Api = 'https://api.github.com',
     [switch]$NoLogin,
     [switch]$LogsOnly,
+    [switch]$Play,
     [switch]$Once
 )
 $ErrorActionPreference = 'Stop'
+$ShotSeconds = 20
+if ($Play) { $RunSeconds = 8 * 3600; $ShotSeconds = 60; $Once = $true }
 $ProgressPreference = 'SilentlyContinue'
 $App = 'TLOU.UwpPort'
 $Root = $PSScriptRoot
@@ -192,7 +197,7 @@ function TestBuild([string]$Tag, [string]$Folder) {
                 if (@($processes).Count) { $seen = $true }
                 elseif ($seen -or $elapsed -gt 30) { $summary.outcome = 'closed by itself'; break }
             }
-            if ($elapsed -ge $shot * 20) {
+            if ($elapsed -ge $shot * $ShotSeconds) {
                 [void](Portal GET '/ext/screenshot' @{ download = 'true' } (Join-Path $out ('screen-{0:000}s.png' -f $elapsed)))
                 $shot++
             }
@@ -319,8 +324,8 @@ while ($true) {
             $folder = GetBuild $release
             [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8)
             TestBuild $release.tag_name $folder
-        } elseif (Test-Path -LiteralPath $again) {
-            Remove-Item -LiteralPath $again
+        } elseif ($Play -or (Test-Path -LiteralPath $again)) {
+            Remove-Item -LiteralPath $again -ErrorAction SilentlyContinue
             TestBuild $(if ($last) { $last } else { 'installed' }) ''
         }
     } catch { Say "error: $($_.Exception.Message)" }
