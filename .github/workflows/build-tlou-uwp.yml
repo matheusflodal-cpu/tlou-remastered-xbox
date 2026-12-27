@@ -230,6 +230,7 @@ jobs:
           git init -q mesa-src
           cd mesa-src
           git remote add origin "https://github.com/$env:MESA_UWP_REPO"
+          git config core.autocrlf false
           git config core.sparseCheckout true
           "externals/mesa-uwp/`n" | Out-File -Encoding ascii .git/info/sparse-checkout
           git fetch -q --depth 1 --filter=blob:limit=20m origin $env:MESA_UWP_COMMIT
@@ -238,8 +239,8 @@ jobs:
           if (-not (Test-Path externals/mesa-uwp/meson.build)) { Write-Error "no mesa-uwp tree"; exit 1 }
           Get-Content externals/mesa-uwp/VERSION
           # Four definitions its newer compiler code expects from newer Mesa (uwp-app/mesa).
-          git apply --whitespace=nowarn --directory=externals/mesa-uwp ../self/uwp-app/mesa/mesa-uwp-compat.patch
-          if ($LASTEXITCODE -ne 0) { Write-Error "compat patch failed"; exit 1 }
+          $said = git apply --whitespace=nowarn --directory=externals/mesa-uwp ../self/uwp-app/mesa/mesa-uwp-compat.patch 2>&1
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error title=Compat patch::$($said -join ' | ')"; exit 1 }
 
       - uses: actions/setup-python@v5
         if: steps.dozen.outputs.cache-hit != 'true'
