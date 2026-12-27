@@ -8,7 +8,7 @@
  * UWP host mappings. Physical pages are backed only when touched. Single mappings
  * use private memory; a live physical alias promotes that page to a small section.
  * Unmapped direct-page contents survive in a bounded-to-touched-pages snapshot. */
-typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns; } UwpPhysical;
+typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct; } UwpPhysical;
 typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed; unsigned view_mask; int protection[4]; } UwpPage;
 static UwpPhysical *uwp_physical;
 static UwpPage *uwp_pages;
@@ -144,7 +144,10 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
     UwpPage *page=uwp_page(address);
     int handled=0;
     if(page && page->mapped && (page->kind==1||page->kind==3||page->kind==4)) {
+        // Somebody else brings the page in: this fault is theirs too.
+        const int shared=page->kind!=1 && uwp_swap_wait(&uwp_physical[page->physical/PAGE],guest_code);
         if(guest_code) uwp_physical[page->physical/PAGE].pinned=1;
+        if(page->kind!=1) uwp_swap_touched(&uwp_physical[page->physical/PAGE]);
         unsigned index=(unsigned)((address-page->address)/4096);
         int wanted=page->protection[index];
         int permitted=access==1 ? (wanted&PROT_WRITE) : access==8 ? (wanted&PROT_EXEC) : (wanted&(PROT_READ|PROT_WRITE|PROT_EXEC));
@@ -154,6 +157,10 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
                     uwp_fail("pinned page promotion",page->address);
                 handled=1;
             } else if((handled=uwp_commit(page))) uwp_commit_around(address);
+            // The lock was free while the page came in: its protection may be another by now.
+            wanted=page->protection[index];
+            if(!handled && shared && (page->view_mask&(1u<<index)) &&
+               (access==1 ? (wanted&PROT_WRITE) : (wanted&(PROT_READ|PROT_WRITE)))) handled=1;
             if(!handled && (wanted&(PROT_EXEC|PROT_WRITE))==(PROT_EXEC|PROT_WRITE)) {
                 MEMORY_BASIC_INFORMATION info; DWORD old;
                 uintptr_t subpage=address&~(uintptr_t)4095;
@@ -318,7 +325,7 @@ static void host_discard(uint64_t offset,uint64_t size) {
         if(physical->section) { CloseHandle(physical->section); physical->section=NULL; }
         physical->owner=0; physical->references=0;
         if(physical->disk) { physical->disk=0; --uwp_swap_disk_pages; }
-        physical->pinned=physical->hash_valid=physical->returns=0; physical->evicted=0;
+        physical->pinned=physical->hash_valid=physical->returns=physical->direct=0; physical->evicted=0;
     }
 }
 /* Reads guest memory whatever its page protections (a page a GPU readback holds); untouched pages are zero. */
@@ -343,7 +350,8 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
         const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         if(physical->disk && !physical->section) {
             if(!physical->frame) {
-                if(size<4096 || done) break;
+                // A page whose small ranges are read again and again (streamed every frame) belongs in the window.
+                if(size<4096 || done || (size<=PAGE && __atomic_load_n(&physical->direct,__ATOMIC_RELAXED)>=2)) break;
                 unsigned char *bounce=uwp_read_bounce();
                 if(!bounce) break;
                 uint64_t pages=1;
@@ -359,6 +367,7 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
                 memcpy(dest,bounce+offset,n);
                 done=n;
                 __atomic_fetch_add(&uwp_swap_direct,n,__ATOMIC_RELAXED);
+                if(size<=PAGE) __atomic_fetch_add((unsigned char *)&physical->direct,1,__ATOMIC_RELAXED);
                 break;
             }
             memcpy(dest+done,uwp_swap_alias+(physical->frame-1)*PAGE+offset,n);

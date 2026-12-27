@@ -41,16 +41,44 @@ diff --git a/src/compiler/spirv/nir_spirv.h b/src/compiler/spirv/nir_spirv.h
 index 8f604e5..dae12d3 100644
 --- a/src/compiler/spirv/nir_spirv.h
 +++ b/src/compiler/spirv/nir_spirv.h
-@@ -44,6 +44,9 @@ enum nir_spirv_execution_environment {
+@@ -44,6 +44,12 @@ enum nir_spirv_execution_environment {
  struct spirv_to_nir_options {
     enum nir_spirv_execution_environment environment;
  
 +   /* TLOU UWP compat: an option of newer Mesa, unused by this tree's spirv_to_nir. */
 +   bool lower_amd_gcn_shader_clock;
 +
++   /* Xbox: NaN, infinity and signed zero as the shader wrote them. */
++   bool preserve_sz_inf_nan;
++
     /* Create a nir library. */
     bool create_library;
  
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -5607,7 +5607,7 @@
+    memcpy(b->interface_ids, &w[start], b->interface_ids_count * 4);
+    qsort(b->interface_ids, b->interface_ids_count, 4, cmp_uint32_t);
+ 
+-   if (stage == MESA_SHADER_KERNEL) {
++   if (stage == MESA_SHADER_KERNEL || b->options->preserve_sz_inf_nan) {
+       *vtn_fp_math_ctrl_for_base_type(b, GLSL_TYPE_FLOAT16) |= nir_fp_preserve_sz_inf_nan;
+       *vtn_fp_math_ctrl_for_base_type(b, GLSL_TYPE_FLOAT) |= nir_fp_preserve_sz_inf_nan;
+       *vtn_fp_math_ctrl_for_base_type(b, GLSL_TYPE_DOUBLE) |= nir_fp_preserve_sz_inf_nan;
+diff --git a/src/microsoft/compiler/nir_to_dxil.c b/src/microsoft/compiler/nir_to_dxil.c
+--- a/src/microsoft/compiler/nir_to_dxil.c
++++ b/src/microsoft/compiler/nir_to_dxil.c
+@@ -2341,7 +2341,8 @@
+    bool is_float_op = nir_alu_type_get_base_type(nir_op_infos[alu->op].output_type) == nir_type_float;
+ 
+    enum dxil_opt_flags flags = 0;
+-   if (is_float_op && !nir_alu_instr_is_exact(alu))
++   if (is_float_op && !nir_alu_instr_is_exact(alu) &&
++       !(alu->fp_math_ctrl & nir_fp_preserve_sz_inf_nan))
+       flags |= DXIL_UNSAFE_ALGEBRA;
+ 
+    const struct dxil_value *v = dxil_emit_binop(&ctx->mod, opcode, op0, op1, flags);
 diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cmd_buffer.c
 index 5a92ba0..a31fd98 100644
 --- a/src/microsoft/vulkan/dzn_cmd_buffer.c
@@ -487,7 +515,7 @@ index 23fa521..cdb07e4 100644
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..83d6ba6 100644
+index 548393b..9acf502 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -500,7 +528,19 @@ index 548393b..83d6ba6 100644
  #include "util/u_debug.h"
  #include "vk_common_entrypoints.h"
  #ifdef _XBOX_UWP
-@@ -1322,14 +1324,221 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
+@@ -958,6 +960,11 @@ dzn_pipeline_get_nir_shader(struct dzn_device *device,
+       container_of(device->vk.physical, struct dzn_physical_device, vk);
+    struct spirv_to_nir_options spirv_opts =
+       *dxil_spirv_nir_get_spirv_options();
++#ifdef _XBOX_UWP
++   /* The PS4's GPU has no fast math: its shaders count on what NaN and infinity do. As SignedZeroInfNanPreserve
++    * on a PC, which this driver does not offer (offering it would change every cached SPIR-V). */
++   spirv_opts.preserve_sz_inf_nan = true;
++#endif
+    spirv_opts.amd_gcn_shader = device->vk.enabled_extensions.AMD_gcn_shader;
+    spirv_opts.amd_trinary_minmax =
+       device->vk.enabled_extensions.AMD_shader_trinary_minmax;
+@@ -1322,14 +1329,225 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
     return VK_SUCCESS;
  }
  
@@ -508,7 +548,7 @@ index 548393b..83d6ba6 100644
 +/* Finished DXIL by the NIR it came from, in one file that only grows: the same shader was translated and
 + * validated again for every pipeline that uses it, and all of them again in every session. */
 +#define DZN_DXIL_FILE_MAGIC 0x315a4c44u
-+#define DZN_DXIL_FILE_VERSION 1u /* another number whenever nir_to_dxil or its options change */
++#define DZN_DXIL_FILE_VERSION 2u /* another number whenever nir_to_dxil or its options change */
 +#define DZN_DXIL_FILE_MAX (512ll << 20)
 +struct dzn_dxil_record {
 +   uint32_t magic, size;
@@ -580,6 +620,10 @@ index 548393b..83d6ba6 100644
 +   char directory[MAX_PATH * 2], path[MAX_PATH * 2 + 32];
 +   if (!uwp_get_cache_directory(directory, sizeof(directory)))
 +      return;
++   for (unsigned old = 1; old < DZN_DXIL_FILE_VERSION; ++old) {
++      snprintf(path, sizeof(path), "%s/dozen-dxil-v%u.bin", directory, old);
++      remove(path);
++   }
 +   snprintf(path, sizeof(path), "%s/dozen-dxil-v%u.bin", directory, DZN_DXIL_FILE_VERSION);
 +   FILE *file = dzn_pso_lib_open(path, L"r+b");
 +   if (!file)
@@ -723,7 +767,7 @@ index 548393b..83d6ba6 100644
     const bool gated = uwp_shader_compile_begin();
  #endif
     DZN_COMPILE_PHASE("nir_prepare", nir->info.stage);
-@@ -1337,6 +1546,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
+@@ -1337,6 +1555,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
  #ifdef _XBOX_UWP
     if (gated)
        uwp_shader_compile_end();
@@ -732,7 +776,7 @@ index 548393b..83d6ba6 100644
  #endif
     if (nir->allocation_failed)
        mesa_loge("[DozenShaderMemory] NIR worklist allocation failed stage=%u", nir->info.stage);
-@@ -2145,16 +2356,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2145,16 +2365,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              (uintptr_t)slot - (uintptr_t)out->pPipelineStateSubobjectStream;
        if (stage == MESA_SHADER_VERTEX &&
            (pipeline->extended_dynamic & DZN_DYNAMIC_VERTEX_INPUT)) {
@@ -764,7 +808,7 @@ index 548393b..83d6ba6 100644
        if (ret != VK_SUCCESS)
           return ret;
  
-@@ -2181,6 +2401,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2181,6 +2410,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
     }
     if (last_nir && last_nir->xfb_info && last_nir->xfb_info->output_count) {
        const nir_xfb_info *xfb = last_nir->xfb_info;
@@ -775,7 +819,7 @@ index 548393b..83d6ba6 100644
        uint32_t next_offset[D3D12_SO_BUFFER_SLOT_COUNT] = {0};
        uint32_t count = 0;
        for (uint32_t i = 0; i < xfb->output_count; i++) {
-@@ -2191,7 +2415,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2191,7 +2424,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           while (next_offset[buffer] < output->offset) {
              uint32_t gap = MIN2((output->offset - next_offset[buffer]) / 4, 4);
@@ -784,7 +828,7 @@ index 548393b..83d6ba6 100644
                 return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
              pipeline->so_entries[count++] = (D3D12_SO_DECLARATION_ENTRY) {
                 .Stream = 0, .ComponentCount = gap, .OutputSlot = buffer,
-@@ -2206,7 +2430,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2206,7 +2439,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
                 break;
              }
           }
@@ -793,7 +837,7 @@ index 548393b..83d6ba6 100644
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           const char *semantic = "TEXCOORD";
           uint32_t index = var->data.driver_location;
-@@ -3175,7 +3399,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3175,7 +3408,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     dzn_graphics_pipeline_cleanup_dxil_shaders(pipeline);
@@ -803,7 +847,7 @@ index 548393b..83d6ba6 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
        if (pipeline->indirect_cmd_sigs[i])
-@@ -3188,6 +3413,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3188,6 +3422,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
     vk_free2(&pipeline->base.base.device->alloc, alloc, pipeline);
  }
  
@@ -818,7 +862,7 @@ index 548393b..83d6ba6 100644
  static VkResult
  dzn_graphics_pipeline_create(struct dzn_device *device,
                               VkPipelineCache cache,
-@@ -3658,6 +3891,10 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+@@ -3658,6 +3900,10 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     ret = VK_SUCCESS;
@@ -829,7 +873,7 @@ index 548393b..83d6ba6 100644
  
  out:
     if (ret != VK_SUCCESS) {
-@@ -3862,9 +4099,107 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+@@ -3862,9 +4108,107 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
        ds->StencilEnable = false;
  }
  
@@ -938,7 +982,7 @@ index 548393b..83d6ba6 100644
  {
     if (!pipeline->variants)
        return pipeline->base.state;
-@@ -3913,6 +4248,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3913,6 +4257,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        }
     }
  
@@ -947,7 +991,7 @@ index 548393b..83d6ba6 100644
     struct hash_entry *he =
        _mesa_hash_table_search(pipeline->variants, &masked_key);
  
-@@ -3931,6 +4268,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3931,6 +4277,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        };
  
        memcpy(stream_buf, pipeline->templates.stream_buf, stream_desc.SizeInBytes);
@@ -962,7 +1006,7 @@ index 548393b..83d6ba6 100644
  
        D3D12_INDEX_BUFFER_STRIP_CUT_VALUE *ib_strip_cut =
           dzn_graphics_pipeline_get_desc(pipeline, stream_buf, ib_strip_cut);
-@@ -4054,16 +4399,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4054,16 +4408,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -994,7 +1038,7 @@ index 548393b..83d6ba6 100644
                 ralloc_free(variant);
                 return NULL;
              }
-@@ -4101,8 +4459,23 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4101,8 +4468,23 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           }
        }
  
@@ -1019,7 +1063,7 @@ index 548393b..83d6ba6 100644
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
           ralloc_free(variant);
-@@ -4128,11 +4501,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4128,11 +4510,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
     if (!pipeline->variants)
        return pipeline->base.state;
     mtx_lock(&pipeline->variants_lock);
@@ -1112,7 +1156,7 @@ index 548393b..83d6ba6 100644
  #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
  
  ID3D12CommandSignature *
-@@ -4529,7 +4982,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
+@@ -4529,7 +4991,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
        }
     }
  

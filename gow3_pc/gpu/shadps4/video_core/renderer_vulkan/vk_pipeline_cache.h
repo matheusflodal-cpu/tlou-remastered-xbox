@@ -53,7 +53,11 @@ struct Program {
         vk::ShaderModule module;
         Shader::StageSpecialization spec;
     };
+#ifdef GOW3_UWP
+    static constexpr size_t MaxPermutations = 1; ///< nearly all have one; 8 in place took 12 KiB of every program
+#else
     static constexpr size_t MaxPermutations = 8;
+#endif
     using ModuleList = boost::container::small_vector<Module, MaxPermutations>;
 
     Shader::Info info;

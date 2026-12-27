@@ -11,6 +11,62 @@ static void *uwp_swap_test_reader(void *opaque) {
     }
     return NULL;
 }
+/* Threads that count up their own word of every page while pages are written ahead and leave: no count
+ * may be lost, whether made through the view or behind the page protections. */
+typedef struct { uintptr_t base; unsigned slot,pages; int error; uint64_t rounds; } UwpSwapCounter;
+static int uwp_swap_test_stop;
+static void *uwp_swap_test_counter(void *opaque) {
+    UwpSwapCounter *c=opaque;
+    uint32_t *counts=calloc(c->pages,sizeof(*counts)); uint32_t seed=c->slot*7919+1;
+    if(!counts) { c->error=1; return NULL; }
+    while(!__atomic_load_n(&uwp_swap_test_stop,__ATOMIC_ACQUIRE) && !c->error) {
+        seed=seed*1664525+1013904223;
+        const unsigned n=(seed>>8)%c->pages;
+        const uintptr_t at=c->base+(uint64_t)n*PAGE+4096*(c->slot==3 ? 3 : c->slot%3)+64+4*c->slot;
+        uint32_t seen;
+        if(seed>>28==0) { if(!runtime_memory_read_backing(at,&seen,4)) c->error=2; }
+        else seen=*(volatile uint32_t *)at;
+        if(seen!=counts[n]) { c->error=3; break; }
+        ++counts[n];
+        if(((seed>>24)&15)==1) { if(!runtime_memory_write_backing(at,&counts[n],4)) c->error=4; }
+        else *(volatile uint32_t *)at=counts[n];
+        if(((seed>>20)&63)==1 && c->slot==3) { // the only one in that quarter of the page
+            const uintptr_t sub=at&~(uintptr_t)4095;
+            read_lock(); const int bad=host_protect(sub,4096,PROT_READ)||host_protect(sub,4096,PROT_READ|PROT_WRITE); read_unlock();
+            if(bad) c->error=5;
+        }
+        ++c->rounds;
+    }
+    for(unsigned n=0;n<c->pages && !c->error;++n)
+        if(*(volatile uint32_t *)(c->base+(uint64_t)n*PAGE+4096*(c->slot==3 ? 3 : c->slot%3)+64+4*c->slot)!=counts[n]) c->error=6;
+    free(counts);
+    return NULL;
+}
+static int uwp_swap_test_counters(void) {
+    const uint64_t size=UINT64_C(24)<<20;
+    int64_t physical=0; void *mapping=NULL;
+    const uint64_t mapped=UINT64_C(256)<<20;
+    if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
+       direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
+    for(uint64_t n=0;n<size;n+=4096) *(volatile uint32_t *)((uintptr_t)mapping+n)=0;
+    uwp_swap_reclaim(size,1);
+    UwpSwapCounter counters[8]; pthread_t threads[8];
+    __atomic_store_n(&uwp_swap_test_stop,0,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<8;++i) {
+        counters[i]=(UwpSwapCounter){.base=(uintptr_t)mapping,.slot=i,.pages=(unsigned)(size/PAGE)};
+        if(pthread_create(&threads[i],NULL,uwp_swap_test_counter,&counters[i])) return 2;
+    }
+    const uint64_t left=uwp_swap_left,kept=uwp_swap_kept,waits=uwp_swap_waits,until=GetTickCount64()+4000;
+    while(GetTickCount64()<until) { unsigned looked; uwp_swap_view_write_out(&looked); if(!looked) Sleep(1); }
+    __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
+    int error=0; uint64_t rounds=0;
+    for(unsigned i=0;i<8;++i) { if(pthread_join(threads[i],NULL)) error=9; if(counters[i].error) error=10+counters[i].error; rounds+=counters[i].rounds; }
+    printf("UWP swap counters: %" PRIu64 " rounds, %" PRIu64 " pages written ahead, %" PRIu64 " kept, %" PRIu64 " shared reads, result %d\n",
+           rounds,uwp_swap_left-left,uwp_swap_kept-kept,uwp_swap_waits-waits,error);
+    if(!error && (uwp_swap_left==left || !rounds)) error=20;
+    if(direct_release((uint64_t)physical,mapped)) return 3;
+    return error;
+}
 static int uwp_swap_selftest(void) {
     const uint64_t mapped_size=UINT64_C(256)<<20,touched_size=UINT64_C(64)<<20;
     int64_t physical=0; void *mapping=NULL,*alias=NULL;
@@ -83,12 +139,15 @@ static int uwp_swap_selftest(void) {
     if(*(volatile uint64_t *)((uintptr_t)mapping+PAGE+8192)!=replacement ||
        *(volatile uint64_t *)((uintptr_t)mapping+4*PAGE)!=replacement) return 80;
     if(direct_release((uint64_t)physical,mapped_size)) return 81;
+    const int counted=uwp_swap_test_counters();
+    if(counted) { printf("STOP: swap counters %d\n",counted); return 89; }
     if(uwp_swap_views || uwp_swap_disk_pages || uwp_swap_frame_count) return 82;
     uwp_swap_view_limit=old_limit;
     puts("PASS: disk eviction releases private commit and restores all 64 MiB byte patterns");
     puts("PASS: bounded mapped window, checksummed page-in, concurrent readers during eviction");
     puts("PASS: guest file I/O spans a paged range larger than the resident window");
     puts("PASS: late guest-code pins exceed the shared cache without occupying its slots");
+    puts("PASS: pages written ahead lose no write of eight threads");
     puts("PASS: guest-code pins, GPU no-access protections, protected writes, remaps and aliases survive swap");
     return 0;
 }
