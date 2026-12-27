@@ -884,7 +884,8 @@ void SignalEop(const PM4CmdEventWriteEop& eop) {
 
 // Results the guest waits for go to the GPU at once: ~200 submissions a frame in The Last of Us, and
 // at each the draw recording thread waited for the Vulkan recording thread to catch up (a fifth of its
-// time on the Xbox, where that thread is the limit). There, results within a millisecond share one.
+// time on the Xbox, where that thread is the limit). There, results within three milliseconds share one
+// (one millisecond still left ~155 a frame).
 // What was held back goes with the next event after that, from Process (SendHeldResults), or at once
 // when the command thread runs out of work.
 static std::atomic<s64> g_results_held{0}; ///< when the oldest unsent results were queued, 0: none
@@ -893,7 +894,7 @@ static s64 ResultsClockNs() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-static constexpr s64 ResultsHoldNs = 1'000'000;
+static constexpr s64 ResultsHoldNs = 3'000'000;
 static bool FlushResultsNow(Vulkan::Rasterizer&) {
 #ifdef GOW3_UWP
     static s64 last_flush = 0; // the draw recording thread

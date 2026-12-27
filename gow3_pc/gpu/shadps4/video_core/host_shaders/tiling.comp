@@ -104,6 +104,8 @@ layout (set = 0, binding = 2, scalar) uniform TilingInfo {
     uint num_slices;
     uint num_mips;
     MipInfo mips[16];
+    // Where a mip's linear rows go, 256 bytes apart (in blocks; 0: packed, in the mip's own place).
+    uint aligned_start[16];
 } info;
 
 uint32_t ComputePixelIndexWithinMicroTile(uint32_t x, uint32_t y, uint32_t z) {
@@ -449,6 +451,9 @@ void main() {
     if (IS_TILER != 0) {
         tiled_data[tiled_offset / BYTES_PER_PIXEL] = linear_data[index];
     } else {
-        linear_data[index] = tiled_data[tiled_offset / BYTES_PER_PIXEL];
+        const uint start = info.aligned_start[mip];
+        const uint target = start == 0 ? index
+                                       : start + (slice * height + y) * (256 / BYTES_PER_PIXEL) + x;
+        linear_data[target] = tiled_data[tiled_offset / BYTES_PER_PIXEL];
     }
 }

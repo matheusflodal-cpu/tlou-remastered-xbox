@@ -280,7 +280,7 @@ index 9d96f3a..fb51650 100644
     alloc_info.descriptorPool = pool;
     result = dzn_AllocateDescriptorSets(dzn_device_to_handle(device), &alloc_info, &set);
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..cdb07e4 100644
+index 23fa521..17ee511 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
 @@ -1398,6 +1398,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
@@ -514,6 +514,25 @@ index 23fa521..cdb07e4 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
+@@ -4846,8 +4997,18 @@ bool
+ dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
+                                 const D3D12_TEXTURE_COPY_LOCATION *loc)
+ {
++#ifdef _XBOX_UWP
++   /* Rows closer than 256 bytes came out wrong on the console: line by line instead, whatever it reports. */
++   static bool noted;
++   if (!noted) {
++      noted = true;
++      _debug_printf("DZN: unrestricted buffer to texture pitch reported: %d (not used)\n",
++                   pdev->options13.UnrestrictedBufferTextureCopyPitchSupported);
++   }
++#else
+    if (pdev->options13.UnrestrictedBufferTextureCopyPitchSupported)
+       return true;
++#endif
+    return !(loc->PlacedFootprint.Offset & (D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1)) &&
+           !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
+ }
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
 index 548393b..9acf502 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c

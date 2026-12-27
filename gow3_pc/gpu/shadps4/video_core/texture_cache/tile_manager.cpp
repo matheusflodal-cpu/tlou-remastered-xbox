@@ -33,6 +33,7 @@ struct TilingInfo {
     u32 num_slices;
     u32 num_mips;
     std::array<ImageInfo::MipInfo, 16> mips;
+    std::array<u32, 16> aligned_start;
 };
 
 TileManager::TileManager(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
@@ -263,8 +264,12 @@ void TileManager::RecordTilingDispatch(vk::Pipeline pipeline, const vk::Descript
 }
 
 std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* in_buffer,
-                                                       u64 in_offset, const ImageInfo& info) {
+                                                       u64 in_offset, const ImageInfo& info,
+                                                       std::span<vk::BufferImageCopy> copies) {
     if (!info.props.is_tiled) {
+        for (auto& copy : copies) {
+            copy.bufferOffset += in_offset;
+        }
         return {in_buffer, in_offset};
     }
 
@@ -281,13 +286,47 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
         }
     }
 
+    // Direct3D 12 copies rows 256 bytes apart from 512-byte aligned places. Rows of small mips are
+    // closer: on the Xbox what lies between them (the tools' leftovers in a tile, any colour) ended up
+    // in the smallest mips of reflection maps, as rainbow noise on every rough surface. Such mips get
+    // their rows apart, after the packed ones.
+    u64 linear_size = info.guest_size;
+#ifdef GOW3_UWP
+    const u32 block_bytes = info.num_bits / 8;
+    if (block_bytes && 256 % block_bytes == 0) {
+        for (u32 mip = 0; mip < params.num_mips; ++mip) {
+            const auto& mip_info = params.mips[mip];
+            if (u64(mip_info.pitch) * block_bytes >= 256) {
+                continue;
+            }
+            const u32 slices = std::max(
+                1u, u32(mip_info.size / (u64(mip_info.pitch) * mip_info.height * block_bytes)));
+            linear_size = Common::AlignUp(linear_size, u64{512});
+            params.aligned_start[mip] = static_cast<u32>(linear_size / block_bytes);
+            linear_size += u64{256} * mip_info.height * slices;
+        }
+    }
+    constexpr u64 StagingAlignment = 512;
+#else
+    constexpr u64 StagingAlignment = 0;
+#endif
+
     const vk::DescriptorBufferInfo params_buffer_info{
         .buffer = stream_buffer.Handle(),
         .offset = stream_buffer.Copy(&params, sizeof(params), instance.UniformMinAlignment()),
         .range = sizeof(params),
     };
 
-    const auto staging = runtime.GetStagingPool().Request(info.guest_size, MemoryType::DeviceLocal);
+    const auto staging =
+        runtime.GetStagingPool().Request(linear_size, MemoryType::DeviceLocal, StagingAlignment);
+    for (auto& copy : copies) {
+        const u32 start = params.aligned_start[copy.imageSubresource.mipLevel];
+        if (start) {
+            copy.bufferOffset = u64(start) * (info.num_bits / 8);
+            copy.bufferRowLength = 256 / (info.num_bits / 8) * (info.props.is_block ? 4 : 1);
+        }
+        copy.bufferOffset += staging.offset;
+    }
 
     scheduler.EndRendering();
     runtime.FlushBarriers();
@@ -300,14 +339,14 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
     const vk::DescriptorBufferInfo linear_buffer_info{
         .buffer = staging.buffer->Handle(),
         .offset = staging.offset,
-        .range = info.guest_size,
+        .range = linear_size,
     };
     const auto dim_x = static_cast<u32>((info.guest_size / (info.num_bits / 8)) / 64);
     // gow3: recorded with copies of the descriptor infos (threaded recording).
     RecordTilingDispatch(GetTilingPipeline(info, false), tiled_buffer_info, linear_buffer_info,
                          params_buffer_info, dim_x);
 
-    runtime.AccessBuffer(staging.buffer, staging.offset, info.guest_size,
+    runtime.AccessBuffer(staging.buffer, staging.offset, linear_size,
                          vk::PipelineStageFlagBits2::eComputeShader,
                          vk::AccessFlagBits2::eShaderWrite);
 
