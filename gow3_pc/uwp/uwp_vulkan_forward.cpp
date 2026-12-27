@@ -6,6 +6,8 @@
 #include "video_core/renderer_vulkan/vk_common.h"
 
 #define GOW3_FORWARDED(X) \
+    X(vkGetPhysicalDeviceFormatProperties) \
+    X(vkResetDescriptorPool) \
     X(vkAllocateCommandBuffers) \
     X(vkAllocateDescriptorSets) \
     X(vkAllocateMemory) \
