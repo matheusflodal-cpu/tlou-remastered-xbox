@@ -222,6 +222,30 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         const auto props = physical_devices[i].getProperties();
         std::printf("GPU %zu: %s (%s)\n", i, props.deviceName.data(),
                     vk::to_string(props.deviceType).c_str());
+#ifdef GOW3_UWP
+        const auto chain = physical_devices[i].getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan11Features,
+            vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceRobustness2FeaturesEXT>();
+        const auto& f10 = chain.get<vk::PhysicalDeviceFeatures2>().features;
+        const auto& f12 = chain.get<vk::PhysicalDeviceVulkan12Features>();
+        const auto& f13 = chain.get<vk::PhysicalDeviceVulkan13Features>();
+        const auto& robust = chain.get<vk::PhysicalDeviceRobustness2FeaturesEXT>();
+        std::printf("GPU %zu: Vulkan %u.%u.%u, sparse %u/%u/%u, buffer address %u, int64 %u, float16 %u, int8 %u, "
+                    "scalar layout %u, timeline %u, dynamic rendering %u, sync2 %u, maintenance4 %u, subgroup size "
+                    "control %u, robustness2 %u/%u/%u, max buffer %u MiB\n",
+                    i, VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+                    VK_VERSION_PATCH(props.apiVersion), f10.sparseBinding, f10.sparseResidencyBuffer,
+                    f10.sparseResidencyAliased, f12.bufferDeviceAddress, f10.shaderInt64, f12.shaderFloat16, f12.shaderInt8,
+                    f12.scalarBlockLayout, f12.timelineSemaphore, f13.dynamicRendering, f13.synchronization2,
+                    f13.maintenance4, f13.subgroupSizeControl, robust.robustBufferAccess2, robust.robustImageAccess2,
+                    robust.nullDescriptor, props.limits.maxStorageBufferRange >> 20);
+        const auto memory = physical_devices[i].getMemoryProperties();
+        for (u32 type = 0; type < memory.memoryTypeCount; ++type) {
+            const auto& t = memory.memoryTypes[type];
+            std::printf("GPU %zu: memory type %u, heap %u (%llu MiB), %s\n", i, type, t.heapIndex,
+                        (unsigned long long)(memory.memoryHeaps[t.heapIndex].size >> 20),
+                        vk::to_string(t.propertyFlags).c_str());
+        }
+#endif
     }
     // gow3: a saved choice can outlive its GPU (removed card, new driver order).
     if (physical_device_index >= static_cast<s32>(num_physical_devices)) {
@@ -241,6 +265,14 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         std::sort(properties2.begin(), properties2.end(), [](const auto& left, const auto& right) {
             const vk::PhysicalDeviceProperties& left_prop = std::get<1>(left).properties;
             const vk::PhysicalDeviceProperties& right_prop = std::get<1>(right).properties;
+#ifdef GOW3_UWP
+            // The console also lists Windows' software adapter, and with a newer Vulkan version.
+            const bool left_software = left_prop.deviceType == vk::PhysicalDeviceType::eCpu;
+            const bool right_software = right_prop.deviceType == vk::PhysicalDeviceType::eCpu;
+            if (left_software != right_software) {
+                return right_software;
+            }
+#endif
             const bool left_supports_api = left_prop.apiVersion >= TargetVulkanApiVersion;
             const bool right_supports_api = right_prop.apiVersion >= TargetVulkanApiVersion;
             if (left_supports_api != right_supports_api) {
