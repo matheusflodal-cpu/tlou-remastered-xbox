@@ -133,6 +133,12 @@ void FsrPass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) 
 vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                               vk::Extent2D input_size, vk::Extent2D output_size, Settings settings,
                               bool hdr, vk::Extent2D input_image_size) {
+#ifdef GOW3_UWP
+    // Direct3D on the console refuses the storage view of this pass and removes the device; the
+    // post-process pass scales to the window without it.
+    DebugState.is_using_fsr = false;
+    return input;
+#endif
     // gow3: FSR 1 upscales when the window is larger; RCAS alone also runs at the same size.
     if (!Gow3Graphics::FsrPassRuns(settings.enable, settings.use_rcas, int(input_size.width),
                                    int(input_size.height), int(output_size.width),
