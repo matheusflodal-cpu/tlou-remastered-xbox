@@ -197,6 +197,11 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
         env["VK_DRIVER_FILES"] = Utf8((install_dir / L"vulkan_icd.json").wstring());
         env["VK_ICD_FILENAMES"] = env["VK_DRIVER_FILES"];
     }
+    // GPU memory is part of the app's 5 GiB on the console: smaller upload rings than the PC's 512 MiB
+    // each, and no temporal upscaler (its images and passes) until the game itself runs.
+    env.emplace("GOW3_STREAM_MB", "128");
+    env.emplace("GOW3_STAGING_KEEP_MB", "64");
+    env.emplace("GOW3_UPSCALER", "off");
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;
 }

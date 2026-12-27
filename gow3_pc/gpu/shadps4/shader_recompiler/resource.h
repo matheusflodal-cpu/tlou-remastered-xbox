@@ -67,6 +67,9 @@ enum class SharpFetchPostOp : u8 {
     ClearAnisoRatioAndThreshold,
 };
 
+/// UWP: ordinary buffer ranges a shader can reach through the page table (BufferCache::GetDmaViews).
+static constexpr u32 NUM_DMA_BUFFERS = 128;
+
 enum class BufferType : u8 {
     Guest,
     Flatbuf,
@@ -75,6 +78,7 @@ enum class BufferType : u8 {
     GdsBuffer,
     SharedMemory,
     ClipPlanes,
+    DmaBuffers, ///< UWP: the guest buffers the page table points into (no buffer device addresses)
 };
 
 /// gow3 20 Oct 2026: set by the renderer: the bytes of [address, address + size) that are mapped

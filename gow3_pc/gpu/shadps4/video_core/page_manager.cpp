@@ -373,7 +373,37 @@ struct PageManager::Impl {
         release_pending();
     }
 
+#ifdef GOW3_UWP
+    /// Allocated per lock region (4 MiB of address space) when first used: the flat array is 512 MiB for
+    /// the whole 40-bit space, a tenth of the app's memory. (From Cosmo/gow3_xbox.)
+    class PageStates {
+    public:
+        ~PageStates() {
+            for (auto& slot : chunks) {
+                delete[] slot.load(std::memory_order_relaxed);
+            }
+        }
+        PageState& operator[](size_t page) {
+            auto& slot = chunks[page / PAGES_PER_LOCK];
+            PageState* chunk = slot.load(std::memory_order_acquire);
+            if (!chunk) [[unlikely]] {
+                auto* fresh = new PageState[PAGES_PER_LOCK]{};
+                if (slot.compare_exchange_strong(chunk, fresh, std::memory_order_acq_rel)) {
+                    chunk = fresh;
+                } else {
+                    delete[] fresh;
+                }
+            }
+            return chunk[page % PAGES_PER_LOCK];
+        }
+
+    private:
+        std::array<std::atomic<PageState*>, NUM_ADDRESS_LOCKS> chunks{};
+    };
+    PageStates cached_pages;
+#else
     std::array<PageState, NUM_ADDRESS_PAGES> cached_pages{};
+#endif
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
     using LockType = Common::AdaptiveMutex;
 #else

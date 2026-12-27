@@ -499,6 +499,10 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     AmdGpu::g_read_wait_label = [](uintptr_t address) {
         return wait_label_cache->ReadWaitLabel(static_cast<VAddr>(address));
     };
+#ifdef GOW3_UWP
+    InitializeDenseBuffers();
+    return;
+#endif
     while (arena_page_bits > MIN_ARENA_PAGE_BITS &&
            (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
         --arena_page_bits;
@@ -5430,6 +5434,13 @@ void BufferCache::ProcessFaultBuffer() {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+#ifdef GOW3_UWP
+    // A resident range can cross from one small arena into the next.
+    for (const auto& range : resident_ranges) {
+        SynchronizeDmaRange(range.start << block_shift, (range.end - range.start) << block_shift);
+    }
+    return;
+#endif
     for (const auto& range : resident_ranges) {
         const u64 page = range.start >> (arena_page_bits - block_shift);
         const VAddr device_addr = range.start << block_shift;
@@ -5465,6 +5476,9 @@ void BufferCache::SynchronizeDmaRange(VAddr address, u64 size) {
 }
 
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+#ifdef GOW3_UWP
+    return GetDenseArena(first_block, last_block);
+#endif
     TouchArenaWindows(first_block, last_block);
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
@@ -5520,6 +5534,10 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
+#ifdef GOW3_UWP
+    EnsureDenseResident(arena, first_block, last_block);
+    return;
+#endif
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
@@ -5721,6 +5739,10 @@ u64 BufferCache::ReleaseArenaBlocks(u64 first_block, u64 end_block) {
 }
 
 void BufferCache::ReclaimArenaMemory() {
+#ifdef GOW3_UWP
+    ReleaseRetiredArenas();
+    return;
+#endif
     // gow3 20 Oct 2026 (GitHub #95): the arenas only grew. Every range the GPU ever used stayed
     // bound to video memory: a laptop, 16 min, one level change: 320 ->
     // 1,920 MiB, never less, while images were collected (1,401 -> 502 MiB). Through a long

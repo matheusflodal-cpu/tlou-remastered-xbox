@@ -598,7 +598,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             bindings.push_back({
                 .binding = binding++,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .descriptorCount = 1,
+                .descriptorCount = buffer.buffer_type == Shader::BufferType::DmaBuffers ? Shader::NUM_DMA_BUFFERS : 1u,
                 .stageFlags = stage_bit,
             });
         }
@@ -622,7 +622,12 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    // Counted by descriptor: one binding can be an array (DmaBuffers, cube faces as 2D views).
+    u32 num_descriptors = 0;
+    for (const auto& layout_binding : bindings) {
+        num_descriptors += layout_binding.descriptorCount;
+    }
+    uses_push_descriptors = num_descriptors < instance.MaxPushDescriptors();
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

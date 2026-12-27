@@ -20,6 +20,7 @@
 #include <memory>
 #include <unordered_map>
 #include <functional>
+#include <list>
 #include <unordered_set>
 #include <utility>
 #include <boost/container/small_vector.hpp>
@@ -29,6 +30,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/range_set.h"
+#include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 namespace AmdGpu {
@@ -110,8 +112,14 @@ class BufferCache {
     static constexpr u64 ADDRESS_SPACE_BITS = 40;
     // gow3: arena pages are 4 GiB unless the driver's buffer size limit is lower (AMD's
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
+#ifdef GOW3_UWP
+    // Ordinary buffers, fully backed: small pages, joined when a request spans several.
+    static constexpr u64 MAX_ARENA_PAGE_BITS = 24;
+    static constexpr u64 MIN_ARENA_PAGE_BITS = 24;
+#else
     static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
+#endif
     static constexpr u64 MAX_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - MIN_ARENA_PAGE_BITS);
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
 
@@ -134,6 +142,18 @@ public:
     [[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept {
         return bda_pagetable_buffer.get();
     }
+
+#ifdef GOW3_UWP
+    /// The buffers the page table's entries point into, for BufferType::DmaBuffers.
+    std::array<vk::DescriptorBufferInfo, Shader::NUM_DMA_BUFFERS> GetDmaViews() const;
+    /// Frees the arenas a bigger one replaced once the GPU no longer reads them. Only between draws.
+    void ReleaseRetiredArenas();
+    [[nodiscard]] bool HasRetiredArenas() const noexcept {
+        return !retired_arenas.empty();
+    }
+    /// If the buffer is a replaced arena: the one in use now, with buffer and offset changed to it.
+    const Buffer* CurrentArena(vk::Buffer& buffer, u64& offset) const;
+#endif
 
     /// Retrieves the fault buffer.
     [[nodiscard]] Buffer* GetFaultBuffer() noexcept {
@@ -568,7 +588,23 @@ private:
     u64 arena_page_bits{MAX_ARENA_PAGE_BITS};
     u64 arena_page_size{u64{1} << MAX_ARENA_PAGE_BITS};
     u64 num_arena_pages{u64{1} << (ADDRESS_SPACE_BITS - MAX_ARENA_PAGE_BITS)};
+#ifdef GOW3_UWP
+    std::list<Buffer> arenas; ///< a list: a replaced arena is freed in place
+    void InitializeDenseBuffers();
+    const Buffer* GetDenseArena(u64 first_block, u64 last_block);
+    void EnsureDenseResident(const Buffer* arena, u64 first_block, u64 last_block);
+    struct DenseView {
+        const Buffer* arena{};
+        u64 offset{};
+    };
+    std::array<DenseView, Shader::NUM_DMA_BUFFERS> dense_views{};
+    std::unordered_map<u64, u32> dense_slots; ///< arena page -> index in dense_views
+    std::unique_ptr<Buffer> null_buffer;
+    /// Replaced arenas and the tick after which the GPU no longer reads them (0: not known yet).
+    std::vector<std::pair<const Buffer*, u64>> retired_arenas;
+#else
     std::deque<Buffer> arenas;
+#endif
     std::vector<ArenaBinds> pending_binds;
     Vulkan::Semaphore memory_semaphore;
 

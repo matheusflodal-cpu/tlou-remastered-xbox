@@ -76,7 +76,11 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
                          Bindings& binding_)
     : Sirit::Module(profile_.supported_spirv), info{info_}, runtime_info{runtime_info_},
       profile{profile_}, hw_stage{info.hw_stage}, sw_stage{info.sw_stage}, binding{binding_} {
+#ifdef GOW3_UWP
+    if (VertexMotion()) {
+#else
     if (info.uses_dma || VertexMotion()) {
+#endif
         SetMemoryModel(spv::AddressingModel::PhysicalStorageBuffer64, spv::MemoryModel::GLSL450);
     } else {
         SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
@@ -176,9 +180,11 @@ void EmitContext::DefineArithmeticTypes() {
     if (info.uses_fp64) {
         frexp_result_f64 = Name(TypeStruct(F64[1], S32[1]), "frexp_result_f64");
     }
+#ifndef GOW3_UWP
     if (info.uses_dma) {
         physical_pointer_type_u32 = TypePointer(spv::StorageClass::PhysicalStorageBuffer, U32[1]);
     }
+#endif
 }
 
 void EmitContext::DefineInterfaces() {
@@ -863,7 +869,10 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     }
     // Define buffer binding interface.
     constexpr auto storage_class = spv::StorageClass::StorageBuffer;
-    const Id struct_pointer_type{TypePointer(storage_class, struct_type)};
+    const Id interface_type = buffer_type == BufferType::DmaBuffers
+                                  ? TypeArray(struct_type, ConstU32(NUM_DMA_BUFFERS))
+                                  : struct_type;
+    const Id struct_pointer_type{TypePointer(storage_class, interface_type)};
     const Id pointer_type = TypePointer(storage_class, data_type);
     const Id id{AddGlobalVariable(struct_pointer_type, storage_class)};
     Decorate(id, spv::Decoration::Binding, binding.unified);
@@ -891,6 +900,9 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     case BufferType::FaultBuffer:
         Name(id, "fault_buffer");
         break;
+    case BufferType::DmaBuffers:
+        Name(id, "dma_buffers");
+        break;
     case BufferType::SharedMemory:
         Name(id, "ssbo_shmem");
         break;
@@ -917,6 +929,8 @@ void EmitContext::DefineBuffers() {
             bda_pagetable_index = buffers.size();
         } else if (desc.buffer_type == BufferType::FaultBuffer) {
             fault_buffer_index = buffers.size();
+        } else if (desc.buffer_type == BufferType::DmaBuffers) {
+            dma_buffers_index = buffers.size();
         }
 
         // Define aliases depending on the shader usage.

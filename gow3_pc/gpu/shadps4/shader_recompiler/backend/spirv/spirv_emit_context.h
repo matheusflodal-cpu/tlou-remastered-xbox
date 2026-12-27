@@ -156,8 +156,18 @@ public:
 
         // Available
         AddLabel(available_label);
+#ifdef GOW3_UWP
+        // A page table entry is (buffer number + 1) << 32 | offset in that buffer, not an address.
+        const auto [dma_id, dma_pointer] = buffers[dma_buffers_index].aliases[u32(PointerType::U32)];
+        const Id number = OpISub(
+            U32[1], OpUConvert(U32[1], OpShiftRightLogical(U64, addr, ConstU32(32u))), u32_one_value);
+        const Id dword = OpShiftRightLogical(U32[1], OpUConvert(U32[1], addr), ConstU32(2u));
+        const Id addr_ptr = OpAccessChain(dma_pointer, dma_id, number, u32_zero_value, dword);
+        const Id result = OpLoad(U32[1], addr_ptr);
+#else
         const Id addr_ptr = OpConvertUToPtr(physical_pointer_type_u32, addr);
         const Id result = OpLoad(U32[1], addr_ptr, spv::MemoryAccessMask::Aligned, 4u);
+#endif
         OpBranch(merge_label);
 
         // Fallback
@@ -380,6 +390,7 @@ public:
 
     size_t flatbuf_index{};
     size_t bda_pagetable_index{};
+    size_t dma_buffers_index{};
     size_t fault_buffer_index{};
     Id physical_pointer_type_u32;
 

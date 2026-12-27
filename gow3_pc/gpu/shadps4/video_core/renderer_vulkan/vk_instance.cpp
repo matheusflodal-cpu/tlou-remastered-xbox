@@ -1083,9 +1083,16 @@ void Instance::CreateAllocator() {
     };
 
     const VmaAllocatorCreateInfo allocator_info = {
+#ifdef GOW3_UWP
+        .flags = 0,
+#else
         .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+#endif
         .physicalDevice = physical_device,
         .device = *device,
+#ifdef GOW3_UWP
+        .preferredLargeHeapBlockSize = 32_MB, // GPU memory is the app's own memory there
+#endif
         .pVulkanFunctions = &functions,
         .instance = *instance,
         .vulkanApiVersion = TargetVulkanApiVersion,

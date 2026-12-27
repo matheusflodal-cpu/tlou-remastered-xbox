@@ -51,6 +51,10 @@ bool CreateBuffer(const Instance& instance, vk::DeviceSize size, bool host, vk::
 
 ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
+#ifdef GOW3_UWP
+    std::puts("Object motion: off (needs buffer device addresses)");
+    return;
+#endif
     // Pipeline selection limits the extra attachment and vertex stores to likely
     // animated draws. A setting or environment override can still disable the path.
     if (!Gow3Settings::Get().object_motion ||

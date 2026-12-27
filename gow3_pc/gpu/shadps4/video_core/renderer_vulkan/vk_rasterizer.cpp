@@ -4706,6 +4706,27 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         fault_process_pending = true;
     }
 
+#ifdef GOW3_UWP
+    // A buffer bound above can have made an arena grow after an earlier one was resolved in it. The
+    // contents were copied then, so writes of this draw have to go to the new arena.
+    if (buffer_cache.HasRetiredArenas()) {
+        for (auto& info : buffer_infos) {
+            if (buffer_cache.CurrentArena(info.buffer, info.offset)) {
+                needs_barrier = true;
+            }
+        }
+        for (auto& bound : bound_buffers) {
+            vk::Buffer handle = bound.buffer->Handle();
+            u64 offset = bound.offset;
+            if (const auto* current = buffer_cache.CurrentArena(handle, offset)) {
+                bound.buffer = current;
+                bound.offset = static_cast<decltype(bound.offset)>(offset);
+                needs_barrier = true;
+            }
+        }
+    }
+#endif
+
     return true;
 }
 
@@ -5598,6 +5619,12 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     const u64 offset = vk_buffer.Copy(planes.data(), ubo_size, alignment);
                     buffer_infos.emplace_back(vk_buffer.Handle(), offset, ubo_size);
                 }
+#ifdef GOW3_UWP
+            } else if (desc.buffer_type == Shader::BufferType::DmaBuffers) {
+                for (const auto& view : buffer_cache.GetDmaViews()) {
+                    buffer_infos.push_back(view);
+                }
+#endif
             } else if (desc.buffer_type == Shader::BufferType::BdaPagetable) {
                 const auto* bda_buffer = buffer_cache.GetBdaPageTableBuffer();
                 buffer_infos.emplace_back(bda_buffer->Handle(), 0, bda_buffer->SizeBytes());
@@ -6182,9 +6209,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         set_write.dstSet = VK_NULL_HANDLE;
         set_write.dstBinding = binding.unified++;
         set_write.dstArrayElement = 0;
-        set_write.descriptorCount = 1;
+        set_write.descriptorCount =
+            desc.buffer_type == Shader::BufferType::DmaBuffers ? Shader::NUM_DMA_BUFFERS : 1u;
         set_write.descriptorType = vk::DescriptorType::eStorageBuffer;
-        set_write.pBufferInfo = &buffer_infos.back();
+        set_write.pBufferInfo = buffer_infos.data() + buffer_infos.size() - set_write.descriptorCount;
         ++binding.buffer;
     }
 }

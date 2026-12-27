@@ -886,7 +886,15 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     } else if (stage == SwStage::Geometry && info.stores.GetAny(IR::Attribute::ViewportIndex)) {
         ctx.AddCapability(spv::Capability::MultiViewport);
     }
+#ifdef GOW3_UWP
+    // No buffer device addresses on the console's GPU: guest memory is read from an array of buffers.
+    if (info.uses_dma) {
+        ctx.AddCapability(spv::Capability::StorageBufferArrayDynamicIndexing);
+    }
+    if (ctx.VertexMotion()) {
+#else
     if (info.uses_dma || ctx.VertexMotion()) {
+#endif
         ctx.AddCapability(spv::Capability::PhysicalStorageBufferAddresses);
         ctx.AddExtension("SPV_KHR_physical_storage_buffer");
     }
