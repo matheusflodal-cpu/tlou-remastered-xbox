@@ -26,6 +26,11 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_prompts.h"
 #include "video_core/texture_cache/tile_manager.h"
+#ifdef GOW3_UWP
+#include "texture_probe.h"
+extern "C" uint64_t gow3_uwp_app_memory_usage();
+extern "C" uint64_t gow3_uwp_app_memory_limit();
+#endif
 
 // src/runtime_videodec.c: the last decoded video frame buffer (diagnostics).
 extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
@@ -42,6 +47,25 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
       buffer_cache{buffer_cache_}, tracker{tracker_}, blit_helper{instance, scheduler},
       tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
       readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled()} {
+#ifdef GOW3_UWP
+    null_image=UniqueImage(instance.GetDevice(),instance.GetAllocator());
+    null_image.Create({.imageType=vk::ImageType::e2D,.format=vk::Format::eR8G8B8A8Unorm,
+        .extent={1,1,1},.mipLevels=1,.arrayLayers=1,.samples=vk::SampleCountFlagBits::e1,
+        .tiling=vk::ImageTiling::eOptimal,.usage=vk::ImageUsageFlagBits::eSampled|vk::ImageUsageFlagBits::eStorage|vk::ImageUsageFlagBits::eTransferDst,
+        .sharingMode=vk::SharingMode::eExclusive});
+    null_view=Vulkan::Check(instance.GetDevice().createImageViewUnique({.image=null_image.image,.viewType=vk::ImageViewType::e2D,
+        .format=vk::Format::eR8G8B8A8Unorm,.subresourceRange={vk::ImageAspectFlagBits::eColor,0,1,0,1}}));
+    scheduler.Record([image=null_image.image](vk::CommandBuffer cmd) {
+        vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor,0,1,0,1};
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,vk::PipelineStageFlagBits::eTransfer,{}, {}, {},
+            vk::ImageMemoryBarrier{.dstAccessMask=vk::AccessFlagBits::eTransferWrite,.oldLayout=vk::ImageLayout::eUndefined,
+                .newLayout=vk::ImageLayout::eGeneral,.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+                .image=image,.subresourceRange=range});
+        cmd.clearColorImage(image,vk::ImageLayout::eGeneral,vk::ClearColorValue{std::array<float,4>{0,0,0,0}},range);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eAllCommands,{},
+            vk::MemoryBarrier{.srcAccessMask=vk::AccessFlagBits::eTransferWrite,.dstAccessMask=vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eShaderWrite},{},{});
+    });
+#endif
 
     std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s\n",
                 deferred_readbacks ? "enabled" : "disabled",
@@ -265,14 +289,31 @@ void TextureCache::ProcessTinyReadbacks() {
 void TextureCache::ProcessDownloadImages() {
     ProcessTinyReadbacks();
     if (deferred_readbacks) {
-        // Upload workers must finish reading RAM before these pages become inaccessible.
-        scheduler.WaitHostCopies();
+        // Upload workers must finish reading RAM before these pages become inaccessible. Only a
+        // read-back image protects pages: an end-of-pipe event without one (most) does not wait
+        // for the recording thread (toggle EopCopyWaitForReadbacks: always, as before).
+        bool waited = Gow3Toggle::Disabled(Gow3Toggle::EopCopyWaitForReadbacks);
+        if (!waited) {
+            std::unique_lock lock{download_images_mutex};
+            waited = std::ranges::any_of(download_images, [this](ImageId id) {
+                return True(slot_images[id].flags & ImageFlagBits::GpuModified);
+            });
+        }
+        if (waited) {
+            scheduler.WaitHostCopies();
+        }
         std::scoped_lock readback_lock{readback_mutex};
         RetireReadbacks();
         std::unique_lock lock{download_images_mutex};
+        bool late = false;
         for (const ImageId image_id : download_images) {
             const auto& image = slot_images[image_id];
             if (False(image.flags & ImageFlagBits::GpuModified)) continue;
+            if (!waited) {
+                // Added after the check (another thread): read back at the next event.
+                late = true;
+                break;
+            }
             const u64 size = u64{image.info.pitch} * image.info.size.height *
                 image.info.size.depth * image.info.resources.layers * (image.info.num_bits / 8);
             if (!pending_readbacks.CanFit(size)) {
@@ -291,7 +332,7 @@ void TextureCache::ProcessDownloadImages() {
                     WatchReadback<true>(copy->guest_address, copy->size);
                     if (Vulkan::WaitDiagnostics::Enabled()) {
                         // Which images go back to RAM each frame (the report lists the busiest).
-                        auto* slot = std::ranges::find(readback_images, image.info.guest_address,
+                        auto slot = std::ranges::find(readback_images, image.info.guest_address,
                                                        &ReadbackImageStat::address);
                         if (slot == readback_images.end()) {
                             slot = std::ranges::find(readback_images, VAddr{0}, &ReadbackImageStat::address);
@@ -310,7 +351,9 @@ void TextureCache::ProcessDownloadImages() {
                 }
             }
         }
-        download_images.clear();
+        if (!late) {
+            download_images.clear();
+        }
         if (Vulkan::WaitDiagnostics::Enabled()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - readback_report >= std::chrono::seconds(5)) {
@@ -1171,6 +1214,15 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         return cached.image_id;
     }
 
+    // gow3: an image created here that does not fit evicts textures other than the ones
+    // this lookup works on (MakeRoomForImage; the mutex is held).
+    const ImageRoom room{[](const ImageRoom& self, u32 round) {
+                             return static_cast<TextureCache*>(self.context)
+                                 ->MakeRoomForImage(self, round);
+                         },
+                         this, info.guest_address, info.guest_address + info.guest_size};
+    const ImageRoomScope room_scope{room};
+
     ImageIds image_ids;
     ForEachImageInRegion(info.guest_address, info.guest_size,
                          [&](ImageId image_id, Image& image) { image_ids.push_back(image_id); });
@@ -1445,6 +1497,15 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
             info.guest_address = desc.info.stencil_addr;
             info.guest_size = desc.info.stencil_size;
             info.size = desc.info.size;
+            // gow3: as in FindImage, but the mutex is not held here. The depth image was
+            // touched in this GC period (UpdateImage), so it stays.
+            const ImageRoom room{[](const ImageRoom& self, u32 round) {
+                                     auto& cache = *static_cast<TextureCache*>(self.context);
+                                     std::scoped_lock lock{cache.mutex};
+                                     return cache.MakeRoomForImage(self, round);
+                                 },
+                                 this, info.guest_address, info.guest_address + info.guest_size};
+            const ImageRoomScope room_scope{room};
             stencil_id = slot_images.insert(instance, runtime, slot_image_views, info);
             RegisterImage(stencil_id);
         }
@@ -1575,6 +1636,9 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     runtime.UploadImage(&image, buffer, image_copies);
+#ifdef GOW3_UWP
+    Gow3Uwp::InspectTexture(runtime,image,buffer,offset,in_buffer,in_offset);
+#endif
 }
 
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
@@ -1604,6 +1668,9 @@ void TextureCache::RegisterImage(ImageId image_id) {
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
+    registered_images.fetch_add(1, std::memory_order_relaxed);
+    registered_image_bytes.fetch_add(Common::AlignUp(image.info.guest_size, 1024),
+                                     std::memory_order_relaxed);
     ++registry_generation;
     total_used_memory += Common::AlignUp(image.MemoryBytes(), 1024);
     Gow3Stats::image_bytes += Common::AlignUp(image.MemoryBytes(), 1024);
@@ -1640,6 +1707,9 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     Image& image = slot_images[image_id];
     ASSERT_MSG(True(image.flags & ImageFlagBits::Registered),
                "Trying to unregister an already unregistered image");
+    registered_images.fetch_sub(1, std::memory_order_relaxed);
+    registered_image_bytes.fetch_sub(Common::AlignUp(image.info.guest_size, 1024),
+                                     std::memory_order_relaxed);
     image.flags &= ~ImageFlagBits::Registered;
     ++registry_generation;
     lru_cache.Free(image.lru_id);
@@ -1766,6 +1836,24 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
         // but the image itself was not directly affected.
         // Cehck its hash later.
         MarkAsMaybeDirty(image_id, image);
+#ifdef GOW3_UWP
+    // CPU guest pages and GPU heaps share the UWP app limit. DXGI's GPU budget alone
+    // does not leave room for scene loads and transient driver allocations.
+    total_used_memory = gow3_uwp_app_memory_usage();
+    static const u64 test_budget = [] {
+        const char* env = std::getenv("GOW3_GC_BUDGET_MB");
+        const u64 mb = env ? std::strtoull(env, nullptr, 10) : 0;
+        return mb >= 1024 && mb <= 65536 ? mb << 20 : 0;
+    }();
+    const u64 app_budget = test_budget ? std::min(test_budget, gow3_uwp_app_memory_limit())
+                                      : gow3_uwp_app_memory_limit();
+    // The game's own memory and the driver's grow in bursts (area loads: +570 MiB within 5 s on
+    // the Series X), and a commit beyond the limit stops the game: the cache stays this far below.
+    // The marks were 512 MiB higher until the page manager stopped committing 512 MiB up front.
+    trigger_gc_memory = app_budget > 2560_MB ? app_budget - 1280_MB : app_budget / 2;
+    pressure_gc_memory = app_budget > 2560_MB ? app_budget - 1024_MB : app_budget * 3 / 5;
+    critical_gc_memory = app_budget > 2560_MB ? app_budget - 768_MB : app_budget * 7 / 10;
+#else
     }
     tracker.UpdatePageWatchers<false>(addr, size);
 }
@@ -1838,12 +1926,14 @@ void TextureCache::GarbageCollectImages() {
                       total_used_memory < critical_gc_memory
                           ? critical_gc_memory - total_used_memory
                           : 0);
+#endif
     if (total_used_memory < trigger_gc_memory) {
         return;
     }
     std::scoped_lock lock{mutex};
     bool pressured = false;
     bool aggresive = false;
+    [[maybe_unused]] bool evicted_images = false;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
 
@@ -1851,6 +1941,9 @@ void TextureCache::GarbageCollectImages() {
         pressured = total_used_memory >= pressure_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
         ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+#ifdef GOW3_UWP
+        ticks_to_destroy = aggresive ? 16 : pressured ? 32 : 64;
+#endif
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
     };
@@ -1859,27 +1952,10 @@ void TextureCache::GarbageCollectImages() {
             return true;
         }
         --num_deletions;
-        auto& image = slot_images[image_id];
-        ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
-                         ReadbackSource::CacheCleanup);
-        const bool download = image.SafeToDownload();
-        const bool tiled = image.info.IsTiled();
-        if (tiled && download) {
-            // This is a workaround for now. We can't handle non-linear image downloads.
+        if (!EvictImage(image_id, pressured)) {
             return false;
         }
-        if (download && !pressured) {
-            return false;
-        }
-        if (download) {
-            // gow3: synchronously, while the image still protects its pages. A deferred
-            // write-back landed after FreeImage had unprotected them, over whatever the game
-            // had meanwhile stored there (e.g. its heap after unloading an area).
-            DownloadImageMemory(image_id, true);
-            ++gc_downloads;
-        }
-        ++gc_evictions;
-        FreeImage(image_id);
+        evicted_images = true;
         if (total_used_memory < critical_gc_memory) {
             if (aggresive) {
                 num_deletions >>= 2;
@@ -1904,7 +1980,11 @@ void TextureCache::GarbageCollectImages() {
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
     }
     // gow3: evictions under memory pressure, at most every 5 s (GOW3_FRAME_STATS or not).
-    if (pressured || gc_downloads != 0) {
+    if (pressured || gc_downloads != 0
+#ifdef GOW3_UWP
+        || evicted_images
+#endif
+    ) {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {
             std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
@@ -1929,6 +2009,83 @@ void TextureCache::GarbageCollectImages() {
             depth_array_report_time = now;
         }
     }
+#ifdef GOW3_UWP
+    // Deletion is fence deferred. Reclaim completed images now when headroom is low,
+    // rather than letting another frame allocate over the app limit first.
+    if (evicted_images && gow3_uwp_app_memory_usage() >= pressure_gc_memory) {
+        scheduler.Finish();
+        scheduler.PopPendingOperations();
+    }
+#endif
+}
+
+bool TextureCache::EvictImage(ImageId image_id, bool write_back) {
+    auto& image = slot_images[image_id];
+    ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
+                     ReadbackSource::CacheCleanup);
+    const bool download = image.SafeToDownload();
+    // Tiled: a workaround for now, non-linear image downloads are not handled.
+    if (download && (image.info.IsTiled() || !write_back)) {
+#ifdef GOW3_UWP
+        // Keep protected images from exhausting every subsequent bounded scan.
+        lru_cache.Touch(image.lru_id, gc_tick);
+#endif
+        return false;
+    }
+    if (download) {
+        // gow3: synchronously, while the image still protects its pages. A deferred
+        // write-back landed after FreeImage had unprotected them, over whatever the game
+        // had meanwhile stored there (e.g. its heap after unloading an area).
+        DownloadImageMemory(image_id, true);
+        ++gc_downloads;
+    }
+    ++gc_evictions;
+    FreeImage(image_id);
+    return true;
+}
+
+bool TextureCache::MakeRoomForImage(const ImageRoom& room, u32 round) {
+#ifdef GOW3_UWP
+    // The images of the current GC period (the draw being prepared) stay in every round.
+    static constexpr u64 unused_periods[] = {16, 4, 2};
+    if (round >= std::size(unused_periods)) {
+        return false;
+    }
+    const u64 before = gow3_uwp_app_memory_usage();
+    const u64 limit = gow3_uwp_app_memory_limit();
+    const u64 target = critical_gc_memory ? critical_gc_memory : limit * 7 / 10;
+    const u64 periods = std::min(unused_periods[round], gc_tick);
+    const u64 evictions = gc_evictions, downloads = gc_downloads;
+    total_used_memory = before;
+    u64 freed = 0;
+    lru_cache.ForEachItemBelow(gc_tick - periods, [&](ImageId image_id) {
+        if (freed >= 64_MB && total_used_memory < target) {
+            return true;
+        }
+        const auto& info = slot_images[image_id].info;
+        if (info.guest_address < room.keep_end &&
+            room.keep_begin < info.guest_address + info.guest_size) {
+            return false;
+        }
+        const u64 size = Common::AlignUp(info.guest_size, 1024);
+        if (EvictImage(image_id, true)) {
+            freed += size;
+        }
+        return false;
+    });
+    // Deletion is fence deferred: submit, wait for the GPU and free them now.
+    scheduler.Finish();
+    scheduler.PopPendingOperations();
+    const u64 after = gow3_uwp_app_memory_usage();
+    std::printf("Texture cache: no room for a new image, round %u: evicted %llu textures unused for "
+                "%llu periods (%llu written back); app %llu -> %llu MiB\n",
+                round + 1, (unsigned long long)(gc_evictions - evictions),
+                (unsigned long long)periods, (unsigned long long)(gc_downloads - downloads),
+                (unsigned long long)(before >> 20), (unsigned long long)(after >> 20));
+    return gc_evictions != evictions || after < before;
+#else
+    return false;
+#endif
 }
 
 void TextureCache::GarbageCollectSamplers() {

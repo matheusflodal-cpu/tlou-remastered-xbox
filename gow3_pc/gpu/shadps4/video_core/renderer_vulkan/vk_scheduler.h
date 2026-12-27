@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <condition_variable>
 #include <deque>
@@ -624,9 +626,21 @@ public:
     }
 
     void Execute(vk::CommandBuffer cmdbuf) {
+        static const bool trace = [] {
+            const char* env = std::getenv("GOW3_RECORDER_TIMINGS");
+            return env && env[0] == '1';
+        }();
         for (CommandBase* command = first; command;) {
             CommandBase* const next = command->next;
-            command->Execute(cmdbuf);
+            if (trace) {
+                const auto started = std::chrono::steady_clock::now();
+                command->Execute(cmdbuf);
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - started).count();
+                if (ms >= 10.0) std::printf("Recorder command: %.3f ms; %s\n", ms, command->Name());
+            } else {
+                command->Execute(cmdbuf);
+            }
             command->~CommandBase();
             command = next;
         }
@@ -656,6 +670,7 @@ private:
     struct CommandBase {
         virtual ~CommandBase() = default;
         virtual void Execute(vk::CommandBuffer cmdbuf) = 0;
+        virtual const char* Name() const = 0;
         CommandBase* next{};
     };
     template <typename Func>
@@ -665,6 +680,7 @@ private:
         void Execute(vk::CommandBuffer cmdbuf) override {
             func(cmdbuf);
         }
+        const char* Name() const override { return __PRETTY_FUNCTION__; }
         Func func;
     };
 
@@ -682,11 +698,11 @@ public:
 
     /// Sends the current execution context to the GPU
     /// and increments the scheduler timeline semaphore.
-    void Flush(SubmitInfo& info);
+    void Flush(SubmitInfo& info, std::source_location caller = std::source_location::current());
 
     /// Sends the current execution context to the GPU
     /// and increments the scheduler timeline semaphore.
-    void Flush();
+    void Flush(std::source_location caller = std::source_location::current());
     void Checkpoint(const char* operation,u64 first,u64 second=0);
     void ReportCheckpoints() const;
 
@@ -845,6 +861,14 @@ public:
         return guest_write_epoch.load(std::memory_order_relaxed);
     }
 
+    /// gow3: this scheduler's submissions read no guest memory copies (the present
+    /// thread's): they neither wait for the copy threads nor run their work. That thread is not a
+    /// GPU-side thread: a copy it ran could reach memory the GPU wrote and wait for the GPU
+    /// thread, which may be waiting for that copy (a freeze in combat).
+    void IgnoreGuestCopies() {
+        guest_copies = false;
+    }
+
     /// Runs `copy` on the recording thread in order with the commands (the thread spins for
     /// work anyway, so small copies cost no wakeup); WaitHostCopies() covers it.
     template <typename Func>
@@ -962,7 +986,13 @@ private:
 
     void RecorderThread(std::stop_token stoken);
 
-    void SubmitExecution(SubmitInfo& info);
+    void SubmitExecution(SubmitInfo& info, std::source_location caller);
+
+public:
+    /// gow3 (GOW3_FRAME_STATS): the call sites that submitted most since the last call.
+    static std::string TakeSubmitSites();
+
+private:
 
     void PriorityPendingOpsThread(std::stop_token stoken);
 
@@ -1002,6 +1032,7 @@ private:
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
     std::mutex recorder_mutex;
     std::condition_variable_any recorder_cv;
+    bool guest_copies = true; ///< false: IgnoreGuestCopies()
     std::condition_variable_any recorder_idle_cv;
     std::deque<std::unique_ptr<RecordChunk>> recorder_queue;
     std::vector<std::unique_ptr<RecordChunk>> free_chunks;

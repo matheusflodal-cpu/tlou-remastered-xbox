@@ -1,0 +1,13 @@
+--- gow3_pc/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp
++++ gow3_pc/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp
+@@ -14,7 +14,10 @@
+ #include "common/path_util.h"
+ #include "video_core/renderer_vulkan/vk_wave_stats.h"
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <x86intrin.h>
++#include <xxhash.h>
+ #include <filesystem>
+ #include <fstream>
+ #include <mutex>

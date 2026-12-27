@@ -20,6 +20,7 @@ enum class BlobType : u32 {
     ShaderBinary,
     PipelineKey,
     ShaderProfile,
+    DriverCache, ///< gow3: vkGetPipelineCacheData after the warm-up
 };
 
 class DataBase {

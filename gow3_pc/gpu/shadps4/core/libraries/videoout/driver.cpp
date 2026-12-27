@@ -469,11 +469,17 @@ void VideoOutDriver::Flip(const Request& req) {
         }
         std::copy(std::begin(kind_ns), std::end(kind_ns), std::begin(last_kind_ns));
         std::copy(std::begin(kind_count), std::end(kind_count), std::begin(last_kind_count));
+        static u64 last_inv[3];
+        const u64 inv[3] = {Gow3Stats::t_inv_readbacks.load(), Gow3Stats::t_inv_buffers.load(),
+                            Gow3Stats::t_inv_textures.load()};
         if (stall) {
-            std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
+            std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms; "
+                        "invalidation: readbacks %.1f ms, buffers %.1f ms, textures %.1f ms\n",
                         static_cast<unsigned long long>(rf - last_rf), (trf - last_trf) / 1e6,
-                        (twf - last_twf) / 1e6);
+                        (twf - last_twf) / 1e6, (inv[0] - last_inv[0]) / 1e6,
+                        (inv[1] - last_inv[1]) / 1e6, (inv[2] - last_inv[2]) / 1e6);
         }
+        std::copy(std::begin(inv), std::end(inv), std::begin(last_inv));
         last_rf = rf;
         last_trf = trf;
         last_twf = twf;
@@ -695,10 +701,17 @@ void VideoOutDriver::Flip(const Request& req) {
                     spikes += ms > 1.5 * median;
                 }
                 const double mean = sum / intervals.size();
+                // Flip intervals in vblank-sized bins (judder: a late flip and an early one).
+                u32 bins[5]{};
+                for (const double ms : intervals) {
+                    ++bins[ms < 8.0 ? 0 : ms < 25.0 ? 1 : ms < 41.7 ? 2 : ms < 58.3 ? 3 : 4];
+                }
                 std::printf("Frame pacing: median %.2f ms, stddev %.2f ms, p99 %.2f ms, "
-                            "%u frames over 1.5x median\n",
+                            "%u frames over 1.5x median; intervals <8 ms %u, ~1 vblank %u, "
+                            "~2 %u, ~3 %u, more %u\n",
                             median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
-                            sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+                            sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes,
+                            bins[0], bins[1], bins[2], bins[3], bins[4]);
             }
             intervals.clear();
             window_start = now;
@@ -868,6 +881,24 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // gow3 16 Oct: with multithreaded rendering (draw pipeline) end-of-pipe fences are written by
     // the Vulkan recording thread after the copies before them (RunEventWriteEop, RecorderFences),
     // later than this point on the GPU command thread. Queued at once, the flip overtook its
+        // gow3 (GOW3_FRAME_STATS): spread of the vblank ticks themselves.
+        static const bool tick_stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+        if (tick_stats) {
+            static auto last_tick = std::chrono::steady_clock::now();
+            static auto report = last_tick;
+            static std::vector<double> ticks;
+            const auto tick = std::chrono::steady_clock::now();
+            ticks.push_back(std::chrono::duration<double, std::milli>(tick - last_tick).count());
+            last_tick = tick;
+            if (tick - report >= std::chrono::seconds(5) && ticks.size() > 2) {
+                std::sort(ticks.begin(), ticks.end());
+                std::printf("Vblank ticks: %zu, min %.2f ms, median %.2f ms, p99 %.2f ms, max %.2f ms\n",
+                            ticks.size(), ticks.front(), ticks[ticks.size() / 2],
+                            ticks[ticks.size() * 99 / 100], ticks.back());
+                ticks.clear();
+                report = tick;
+            }
+        }
     // frame's fence, the guest went on (a finished flip means its frame is done) and the game
     // asserted m_gfxEopTick of frame N-3 in FrameBegin within a minute. The flip now goes through
     // the draw pipeline in stream order and is queued after the fences recorded before it.

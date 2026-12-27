@@ -1,0 +1,115 @@
+--- gow3_pc/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ gow3_pc/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -333,15 +349,111 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
+         free_queue.push(&frame);
+     }
+ 
++#ifndef GOW3_UWP
+     fsr_pass.Create(device, instance.GetAllocator(), num_images);
++#else
++    std::puts("UWP presentation: native resolution; FSR1 and RCAS disabled");
++#endif
+     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+     Gow3Overlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images);
+ 
++    // gow3: the launcher's "Start game without loading shaders" (StartOnDemand below).
++    [[maybe_unused]] bool on_demand = false;
++#ifdef GOW3_UWP
++    if (const char* launcher=std::getenv("GOW3_UWP_LAUNCHER"); launcher && *launcher=='1') {
++        std::string title="God of War III Remastered";
++        char folder_line[600]{};
++        gow3_uwp_game_folder_line(folder_line,sizeof folder_line);
++        const char* current=std::getenv("GOW3_PRECOMPILE_DUMP");
++        const auto choose=[&](const std::string& heading,const std::vector<std::string>& items) {
++            Gow3Overlay::BeginChoice(heading,items,{},0);
++            int choice=-1;
++            while(choice==-1) {
++                // The dedicated UWP window thread already polls controller input.
++                PresentLoadingFrame();
++                choice=Gow3Overlay::PollChoice();
++                std::this_thread::sleep_for(std::chrono::milliseconds(25));
++            }
++            return choice;
++        };
++        const char* automatic=std::getenv("GOW3_PRECOMPILE_AUTORUN");
++        bool compile_once=automatic&&*automatic=='1';
++        for (;;) {
++            int action=2;
++            if (!compile_once) {
++                action=choose(*folder_line ? title+"\n"+folder_line : title,
++                              {"Start game","Start game without loading shaders","Precompile shaders",
++                               "Choose game folder"});
++                if(action==0) break;
++                if(action==1) {
++                    // No warm-up: each pipeline is built when a draw first needs it (async shaders), and
++                    // saved to the cache as usual. Objects appear a moment late instead of a long wait.
++                    on_demand=true;
++                    break;
++                }
++                if(action==3) {
++                    // Every dump the app finds by itself, then the picker. A different folder closes the app
++                    // (xbox/platform/main.cpp); otherwise the menu shows why not.
++                    std::vector<char> found(16384);
++                    gow3_uwp_find_game_folders(found.data(),found.size());
++                    std::vector<std::string> paths,items;
++                    std::istringstream lines(found.data());
++                    for(std::string line;std::getline(lines,line);) {
++                        const auto tab=line.find('\t');
++                        if(tab==std::string::npos) continue;
++                        paths.push_back(line.substr(0,tab));
++                        const bool now=current&&_stricmp(paths.back().c_str(),current)==0;
++                        items.push_back(paths.back()+" ("+line.substr(tab+1)+(now ? ", current" : "")+")");
++                    }
++                    items.push_back("Browse USB drive...");
++                    items.push_back("Back");
++                    const int picked=choose("Choose the game folder\n"
++                        "Internal storage: put the dump anywhere under D:\\DevelopmentFiles.\n"
++                        "USB drive: any folder; choose it with Browse USB drive.",items);
++                    char message[512]{};
++                    if(picked>=0&&picked<int(paths.size()))
++                        gow3_uwp_use_game_folder(paths[picked].c_str(),message,sizeof message);
++                    else if(picked==int(paths.size()))
++                        gow3_uwp_choose_game_folder(message,sizeof message);
++                    if(*message) title=message;
++                    continue;
++                }
++                if(action!=2) continue;
++            }
++            compile_once=false;
++            try {
++                const char* dump=std::getenv("GOW3_PRECOMPILE_DUMP");
++                if(!dump||!*dump) throw std::runtime_error("Game folder is not configured");
++                auto last=std::chrono::steady_clock::time_point{};
++                const auto result=Gow3Precompile::Prepare(dump,Gow3Precompile::CacheDirectory(),
++                    rasterizer->GetPipelineCache().GetProfile(),[&](const auto& progress) {
++                        const auto now=std::chrono::steady_clock::now();
++                        if(now-last<std::chrono::milliseconds(100)&&progress.done!=progress.total) return;
++                        last=now;
++                        Gow3Overlay::SetLoadingLabel(progress.scanning ? "Scanning game files..." :
++                            progress.vertex ? "Precompiling vertex shaders..." : "Precompiling fragment shaders...");
++                        Gow3Overlay::SetLoading(true,progress.done,progress.total);
++                        PresentLoadingFrame();
++                    });
++                title=fmt::format("{} shader entries prepared. Others compile during gameplay.{}",
++                    result.prepared_entries,result.failed ? " Some variants could not be prepared." : "");
++                std::printf("Launcher precompile: %u entries, %u variants ready\n",result.prepared_entries,result.compiled+result.already_cached);
++            } catch(const std::exception& error) {
++                title=std::string("Precompilation could not finish: ")+error.what();
++                std::printf("Launcher precompile failed: %s\n",error.what());
++            }
++            Gow3Overlay::SetLoading(false,0,0);
++            Gow3Overlay::SetLoadingLabel({});
++        }
++    }
++#endif
++
+     const bool binary_cache = EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARIES", true) &&
+                               EmulatorSettings.IsPipelineCacheEnabled();
+     const bool capture_only = EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARY_ISOLATED", false) &&
+                               EmulatorSettingsImpl::Flag("GOW3_PIPELINE_CAPTURE_ONLY", false);
+-    if (UseOnDemandPipelines(binary_cache, instance.GetPipelineBinaryGlobalKey().keySize != 0,
++    if (on_demand ||
++        UseOnDemandPipelines(binary_cache, instance.GetPipelineBinaryGlobalKey().keySize != 0,
+                             capture_only)) {
+         rasterizer->GetPipelineCache().StartOnDemand();
+         return;

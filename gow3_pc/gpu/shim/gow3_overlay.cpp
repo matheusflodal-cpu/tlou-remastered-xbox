@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "gow3_overlay.h"
+#ifdef GOW3_UWP
+#include "../../xbox/graphics/overlay.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -146,6 +149,7 @@ std::string ShortcutText() {
     return text;
 }
 std::atomic<bool> loading{false};
+std::string loading_label;
 std::atomic<u32> loading_done{0}, loading_total{0};
 std::atomic<u32> background_done{0}, background_total{0};
 bool dirty = false; // settings changed while open: saved on close
@@ -193,7 +197,9 @@ void SetOpen(bool value) {
     if (menu_open.exchange(value) == value) {
         return;
     }
+#ifndef GOW3_UWP // the Xbox has no mouse pointer to draw
     ImGui::GetIO().MouseDrawCursor = value;
+#endif
     CancelCapture();
     if (value) {
         requested_tab = std::clamp(Gow3Settings::Get().menu_tab.load(), 0, 4);
@@ -283,6 +289,16 @@ void Choice(const char* label, std::atomic<int>& target, const char* const* labe
     if (ImGui::Combo(label, &current, labels, count)) {
         Store(target, values ? values[current] : current, true);
     }
+}
+
+// Settings that only take effect when the game starts: the PC restarts it, the Xbox app cannot restart itself.
+#ifdef GOW3_UWP
+constexpr const char* RestartNote = "applied at the next start";
+#else
+constexpr const char* RestartNote = "applied on restart";
+#endif
+std::string RestartSection(const char* name) {
+    return std::string(name) + " (" + RestartNote + ")";
 }
 
 // The note for the item under the mouse or the gamepad/keyboard focus, shown in the footer.
@@ -428,6 +444,7 @@ void ImageTab() {
             CheckRow("Anti-aliasing sharpening", s.sharpen,
                      "Sharpens the anti-aliased image (FSR and DLAA; TAA has none).");
             ImGui::BeginDisabled(!s.sharpen);
+#ifndef GOW3_UWP // the Xbox has no mouse
             Row("Anti-aliasing sharpness");
             int sharpness = int(std::lround(s.sharpness.load() * 100.0f));
             const bool moved =
@@ -439,6 +456,7 @@ void ImageTab() {
             ImGui::EndDisabled();
             ImGui::EndTable();
         }
+#endif
     }
     ImGui::SeparatorText("Scaling and sharpening");
     if (BeginRows("##scaling")) {
@@ -489,6 +507,7 @@ void ImageTab() {
         std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
         InfoRow("Window", text);
         // The launcher's Upscaling draws the game below the output size (GOW3_RENDER_RES): FSR 1
+#ifndef GOW3_UWP // the Xbox shows the game full screen in step with the TV, without sharpening
         // upscales it before the HUD (TemporalUpscaler::OnComposite) unless an upscaler runs.
         const char* scaled = std::getenv("GOW3_RENDER_RES");
         InfoRow("FSR 1", !s.fsr1 ? "off"
@@ -538,6 +557,12 @@ void PerformanceTab() {
         CheckRow("Game reads GPU data without waiting", s.stale_readback,
                  "Big FPS gain. Switch it off if lighting or objects look wrong.");
         CheckRow("Deferred GPU readbacks", s.deferred_readback,
+#ifdef GOW3_UWP
+        // The Xbox runs the engine at 60 FPS: higher limits mean no limit.
+        static const char* const fps_labels[] = {"30", "60 (no limit)"};
+        static constexpr int fps_values[] = {30, 0};
+        ChoiceRow("Frame rate limit", s.fps_limit, fps_labels, fps_values, 2, "Caps the frame rate.");
+#else
                  "Fewer waits for the GPU. Switch it off if textures or shadows look wrong.");
         ImGui::EndTable();
     }
@@ -555,6 +580,7 @@ void OverlayTab() {
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
+#endif
                                             "RAM (game / total)", "VRAM (used / available)"};
         for (unsigned item = 0; item < 7; ++item) {
             const unsigned bit = 1u << item;
@@ -587,6 +613,7 @@ void OverlayTab() {
     ImGui::EndDisabled();
     ImGui::SeparatorText("About");
     if (BeginRows("##about")) {
+#endif
         const auto& elf = Common::ElfInfo::Instance();
         char text[160];
         std::snprintf(text, sizeof(text), "%.*s v%.*s", int(elf.GameSerial().size()), elf.GameSerial().data(),
@@ -609,6 +636,11 @@ void OverlayTab() {
 // Kept in the settings file with the rest (the launcher's Controls tab edits the same keys); the
 // pad applies a change at once (Gow3Settings::ControlsChanged). Guarded by imgui_mutex.
 
+#ifdef GOW3_UWP
+            if (item == 2 || item == 3) {
+                continue; // the Xbox build has no upscaler and cannot read the GPU's use
+            }
+#endif
 struct ControlAction {
     const char* id;    // the maps' name
     const char* label;
@@ -1399,6 +1431,7 @@ void Menu() {
     } else {
         ImGui::NewLine();
     }
+#endif
     const float close_width = ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - close_width);
     if (ImGui::Button("Close")) {
@@ -1499,7 +1532,9 @@ void LoadingScreen() {
                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
     const u32 done = loading_done, total = loading_total;
     ImGui::SetWindowFontScale(1.6f);
-    ImGui::TextUnformatted(total ? "Loading shader cache..." : "Preparing graphics...");
+    ImGui::TextUnformatted(loading_label.empty()
+                              ? (total ? "Loading shader cache..." : "Preparing graphics...")
+                              : loading_label.c_str());
     ImGui::SetWindowFontScale(1.0f);
     if (total) {
         char count[64];
@@ -1507,7 +1542,8 @@ void LoadingScreen() {
                       u32(u64(done) * 100 / total));
         ImGui::ProgressBar(float(done) / float(total), ImVec2(-1.0f, 0.0f), count);
     }
-    ImGui::TextDisabled("The first start after an update takes longer.");
+    ImGui::TextDisabled(loading_label.empty() ? "The first start after an update takes longer." :
+                       "Other shaders will be prepared during gameplay.");
     ImGui::End();
 }
 
@@ -1642,17 +1678,33 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
                                    int(gow3_font_ttf_end - gow3_font_ttf), 18.0f, &font_config);
 
     const vk::Instance vk_instance = instance.GetInstance();
-    ImGui_ImplVulkan_LoadFunctions(
-        instance.ApiVersion(),
+    struct LoaderContext {VkInstance instance;VkDevice device;};
+    LoaderContext loader{vk_instance,static_cast<VkDevice>(instance.GetDevice())};
+    const bool functions_loaded=ImGui_ImplVulkan_LoadFunctions(
+        std::min(instance.ApiVersion(),Vulkan::TargetVulkanApiVersion),
         [](const char* name, void* user) {
-            return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(
-                *static_cast<const vk::Instance*>(user), name);
+            auto& loader=*static_cast<LoaderContext*>(user);
+            auto proc=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(loader.device,name);
+            if(!proc) proc=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(loader.instance,name);
+#ifdef GOW3_UWP
+            // Dozen's UWP build has no surface or swapchain functions. The overlay draws into the presenter's
+            // images and never uses imgui's window helpers, but imgui refuses to start with any function missing.
+            if(!proc&&(std::strstr(name,"Surface")||std::strstr(name,"Swapchain")))
+                return reinterpret_cast<PFN_vkVoidFunction>(+[] {
+                    std::fputs("Overlay: imgui called a Vulkan window helper, which UWP lacks\n",stderr); std::abort(); });
+#endif
+            if(!proc) std::fprintf(stderr,"Overlay: Vulkan function unavailable: %s\n",name);
+            return proc;
         },
-        const_cast<vk::Instance*>(&vk_instance));
+        &loader);
+    if(!functions_loaded) {
+        std::puts("Overlay: required functions unavailable, disabled");
+        ImGui::DestroyContext();return;
+    }
 
     const VkFormat color_format = static_cast<VkFormat>(format);
     ImGui_ImplVulkan_InitInfo info{};
-    info.ApiVersion = instance.ApiVersion();
+    info.ApiVersion = std::min(instance.ApiVersion(),Vulkan::TargetVulkanApiVersion);
     info.Instance = vk_instance;
     info.PhysicalDevice = instance.GetPhysicalDevice();
     info.Device = instance.GetDevice();
@@ -1951,10 +2003,17 @@ void SetLoading(bool active, u32 done, u32 total) {
     loading_total = total;
     loading = active;
 }
+void SetLoadingLabel(const std::string& label) {
+    std::scoped_lock lock{imgui_mutex};
+    loading_label = label;
+}
 
 bool Visible() {
     const auto& s = Gow3Settings::Get();
     return initialized && (loading || background_total || menu_open || text_entry_active || choice_active ||
+#ifdef GOW3_UWP
+                           Gow3Uwp::Overlay::Visible() ||
+#endif
                            choice_retiring || s.show_fps || trophy_showing);
 }
 
@@ -2066,6 +2125,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     UpdateTrophyTextures();
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
+#ifdef GOW3_UWP
+    Gow3Uwp::Overlay::Render(*overlay_instance);
+#endif
     if (loading) {
         LoadingScreen();
     }

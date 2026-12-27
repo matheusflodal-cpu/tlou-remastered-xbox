@@ -31,6 +31,12 @@ extern Frontend::WindowSDL* g_window;
 std::unique_ptr<Vulkan::Presenter> presenter;
 std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
+#ifdef GOW3_UWP
+extern "C" void runtime_wait_begin(const char* kind, const char* object, const void* address,
+                                   const void* holder, uintptr_t caller);
+extern "C" void runtime_wait_end(void);
+#endif
+
 namespace Libraries::GnmDriver {
 
 using namespace AmdGpu;
@@ -118,7 +124,15 @@ static void WaitGpuIdle() {
         return env && env[0] == '1';
     }();
     const auto start = std::chrono::steady_clock::now();
+#ifdef GOW3_UWP
+    // gow3: noted for the thread report (src/runtime_thread.c).
+    runtime_wait_begin("GPU idle", "submission done", &submission_lock, nullptr,
+                       reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+#endif
     cv_lock.wait(lock, [] { return submission_lock == 0; });
+#ifdef GOW3_UWP
+    runtime_wait_end();
+#endif
     if (stats) {
         using Clock = std::chrono::steady_clock;
         static Clock::time_point window = start;

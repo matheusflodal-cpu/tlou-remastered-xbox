@@ -7,6 +7,8 @@
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
+#include <atomic>
+
 #include <boost/container/small_vector.hpp>
 
 namespace Shader {
@@ -62,6 +64,15 @@ public:
 
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
+
+    /// gow3 (statistics): cycles spent allocating and writing descriptor sets on the
+    /// draw's thread [0] and on the recording thread [1].
+    static inline std::atomic<u64> descriptor_cycles[2]{};
+    /// gow3 (statistics): sets written, and their buffer, image and sampler descriptors.
+    static inline std::atomic<u64> descriptor_counts[4]{};
+    /// gow3 (statistics, GOW3_FRAME_STATS): sets whose contents were written recently,
+    /// exactly [0] and apart from the buffer offsets [1].
+    static inline std::atomic<u64> descriptor_repeats[2]{};
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;

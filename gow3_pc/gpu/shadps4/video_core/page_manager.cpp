@@ -8,7 +8,10 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <array>
+#include <atomic>
 #include <boost/container/small_vector.hpp>
+#include "gow3_copy.h"
 #include "gow3_toggles.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -189,6 +192,13 @@ struct PageManager::Impl {
         const auto addr = reinterpret_cast<VAddr>(fault_address);
         // gow3: the draw recording thread handles its faults inline too (vk_draw_pipe.h).
         const auto is_gpu_thread = rasterizer->IsGpuSideThread();
+        // gow3: a copy thread must not wait for the GPU thread to read GPU-written memory
+        // back: the draw recording thread may be waiting for that copy, the GPU thread for it
+        // (a hang on loading screens). Under its recovery point the copy stops here instead, and a
+        // GPU-side thread runs it again (Gow3Copy::RunDeferred), handling the fault inline.
+        if (!is_gpu_thread && Gow3Copy::InCopyThread() && runtime_fault_recover) {
+            return false;
+        }
         if (is_gpu_thread) {
             Gow3Stats::gpu_signal_faults.fetch_add(1, std::memory_order_relaxed);
         }
@@ -373,7 +383,39 @@ struct PageManager::Impl {
         release_pending();
     }
 
-    std::array<PageState, NUM_ADDRESS_PAGES> cached_pages{};
+    /// gow3: the watcher counts, allocated per lock region (4 MiB of address space) on first
+    /// use. A flat array for the 40-bit address space was 512 MiB, all committed when the renderer
+    /// started: on the Xbox a tenth of the app's memory limit, mostly for addresses the game never
+    /// uses. Each chunk is created under its region's lock; the exchange only guards against misuse.
+    class PageStates {
+    public:
+        ~PageStates() {
+            for (auto& slot : chunks) {
+                delete[] slot.load(std::memory_order_relaxed);
+            }
+        }
+        PageState& operator[](size_t page) {
+            std::atomic<PageState*>& slot = chunks[page / PAGES_PER_LOCK];
+            PageState* chunk = slot.load(std::memory_order_acquire);
+            if (!chunk) [[unlikely]] {
+                chunk = Allocate(slot);
+            }
+            return chunk[page % PAGES_PER_LOCK];
+        }
+
+    private:
+        static PageState* Allocate(std::atomic<PageState*>& slot) {
+            PageState* fresh = new PageState[PAGES_PER_LOCK]{};
+            PageState* existing = nullptr;
+            if (slot.compare_exchange_strong(existing, fresh, std::memory_order_acq_rel)) {
+                return fresh;
+            }
+            delete[] fresh;
+            return existing;
+        }
+        std::array<std::atomic<PageState*>, NUM_ADDRESS_LOCKS> chunks{};
+    };
+    PageStates cached_pages;
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
     using LockType = Common::AdaptiveMutex;
 #else

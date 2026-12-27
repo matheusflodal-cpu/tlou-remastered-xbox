@@ -1,0 +1,14 @@
+--- gow3_pc/gpu/shim/gow3_settings.h
++++ gow3_pc/gpu/shim/gow3_settings.h
+@@ -98,7 +110,11 @@ struct Values {
+     /// L2 aim sensitivity in percent, 10 to 200: lower needs more mouse for the same stick. Live.
+     std::atomic<int> mouse_aim_sensitivity{100};
+     // Startup: run.py turns them into patches and environment variables; "Apply and restart".
++#ifdef GOW3_UWP // index of 720p in Gow3Graphics::Resolutions, the Xbox default
++    std::atomic<int> render_resolution{2};
++#else
+     std::atomic<int> render_resolution{0};
++#endif
+     std::atomic<int> engine_fps{120};
+     std::atomic<bool> deferred_readback{true};
+     std::atomic<bool> stale_readback{true};

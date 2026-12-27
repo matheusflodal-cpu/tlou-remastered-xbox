@@ -117,6 +117,9 @@ void UniqueBuffer::Destroy() {
 
 void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                           VmaAllocationInfo* out_alloc_info) {
+#ifdef GOW3_UWP
+    buffer_ci.usage &= ~vk::BufferUsageFlagBits::eShaderDeviceAddress;
+#endif
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
@@ -188,6 +191,15 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
             mapped_data = std::span<u8>{std::bit_cast<u8*>(alloc_info.pMappedData), size_bytes};
         }
         is_coherent = property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    }
+    // gow3: large buffers by address, to match the memory report (LocalState\memory.txt).
+    if (size_bytes >= 32_MB) {
+        static constexpr const char* types[] = {"device local", "upload", "readback", "stream",
+                                                "sparse"};
+        std::printf("Buffer: %s, %llu MiB, CPU address %p%s%.*s\n", types[u32(mem_type)],
+                    static_cast<unsigned long long>(size_bytes >> 20),
+                    static_cast<void*>(mapped_data.data()), debug_name.empty() ? "" : ", ",
+                    static_cast<int>(debug_name.size()), debug_name.data());
     }
 }
 

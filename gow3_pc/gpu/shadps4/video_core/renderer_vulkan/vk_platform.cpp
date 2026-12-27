@@ -23,6 +23,9 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
+#ifdef GOW3_UWP
+#include "present_bridge.h"
+#endif
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -295,9 +298,13 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
     gow3_uwp_update_vulkan_forwards();
 #else
+#ifdef GOW3_UWP
+    Gow3Uwp::InitializeDriver();
+#else
     static vk::detail::DynamicLoader dl;
     VULKAN_HPP_DEFAULT_DISPATCHER.init(
         dl.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"));
+#endif
 #endif
 
     const auto [available_version_result, available_version] =

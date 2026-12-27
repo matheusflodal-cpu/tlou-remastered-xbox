@@ -158,6 +158,7 @@ public:
 
     /// Statistics (stage A): packets, drains that had to wait, cycles waited, cycles stage B
     /// spent running packets.
+        Gow3Threads::RegisterCpu("draw");
     u64 packets = 0, drains = 0, drain_cycles = 0;
     std::atomic<u64> busy_cycles{0};
 

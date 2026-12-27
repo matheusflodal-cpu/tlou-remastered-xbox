@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -71,6 +72,14 @@ void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
         LOG_ERROR(Common, "Could not set thread to real-time with period {} ns: {}",
                   period_ns.count(), ret);
     }
+}
+
+#elif defined(_WIN32)
+
+// gow3: the vblank thread (the only caller) wakes 60 times a second for very little work;
+// at normal priority the busy GPU threads delayed its ticks by up to a frame on the Xbox.
+void SetCurrentThreadRealtime(const std::chrono::nanoseconds period_ns) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 }
 
 #else

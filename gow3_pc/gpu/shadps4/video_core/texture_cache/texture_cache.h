@@ -67,6 +67,11 @@ class TextureCache {
     using PageTable = MultiLevelPageTable<Traits>;
 
 public:
+#ifdef GOW3_UWP
+    vk::ImageView NullView() const { return *null_view; }
+    UniqueImage null_image;
+    vk::UniqueImageView null_view;
+#endif
     enum class BindingType : u32 {
         Texture,
         Storage,
@@ -312,6 +317,14 @@ public:
         return image;
     }
 
+    /// gow3: registered images and their guest sizes (the memory report, LocalState\memory.txt).
+    u64 RegisteredImages() const {
+        return registered_images.load(std::memory_order_relaxed);
+    }
+    u64 RegisteredImageBytes() const {
+        return registered_image_bytes.load(std::memory_order_relaxed);
+    }
+
     /// Retrieves the image view with the specified id.
     [[nodiscard]] ImageView& GetImageView(ImageId id) {
         return slot_image_views[id];
@@ -525,6 +538,17 @@ private:
     void GarbageCollectImages();
     void GarbageCollectSamplers();
 
+    /// Evicts an image, written back first if the GPU wrote it and `write_back`. False when it
+    /// stays: GPU-written and tiled (no non-linear write-back yet), or GPU-written without
+    /// `write_back`.
+    bool EvictImage(ImageId image_id, bool write_back);
+
+    /// gow3 (UWP): a new image does not fit in the app's memory (UniqueImage::Create through
+    /// ImageRoom). Evicts textures unused for 16, 4 or 2 GC periods (by round) except those
+    /// overlapping the caller's range, waits for the GPU and frees them. Needs `mutex`. False
+    /// when nothing was freed.
+    bool MakeRoomForImage(const ImageRoom& room, u32 round);
+
 private:
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;
@@ -611,6 +635,7 @@ private:
     tsl::robin_map<VAddr, AliasState> alias_states;
     std::atomic<u64> alias_generation{};
     [[nodiscard]] bool IsLiveImage(ImageId image_id, u64 image_uid) const {
+    std::atomic<u64> registered_images{0}, registered_image_bytes{0};
         return image_id && slot_images.is_allocated(image_id) &&
                slot_images[image_id].image_uid == image_uid;
     }

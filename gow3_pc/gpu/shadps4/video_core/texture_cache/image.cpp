@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "gow3_toggles.h"
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <ranges>
 #include "common/assert.h"
 #include "common/thread.h"
@@ -101,10 +104,40 @@ void DescribeGpuMemory(u64 memory, u64 offset) {
 }
 } // namespace VideoCore
 
+#ifdef GOW3_UWP
+extern "C" uint64_t gow3_uwp_app_memory_usage();
+extern "C" uint64_t gow3_uwp_app_memory_limit();
+extern "C" uint64_t runtime_memory_page_out(uint64_t bytes);
+#endif
 
 namespace VideoCore {
 
 using namespace Vulkan;
+
+#ifdef GOW3_UWP
+namespace {
+/// GOW3_IMAGE_LIMIT_MB=N (tests): while the app uses more than N MiB, an image allocation fails
+/// as if memory were full, at most once every 2 s, so that the texture cache's eviction
+/// (UniqueImage::Create) can be tried on demand.
+bool SimulateOutOfMemory() {
+    static const u64 limit = [] {
+        const char* env = std::getenv("GOW3_IMAGE_LIMIT_MB");
+        return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
+    }();
+    static std::atomic<s64> next{0};
+    if (!limit || gow3_uwp_app_memory_usage() <= limit) {
+        return false;
+    }
+    const s64 now = std::chrono::steady_clock::now().time_since_epoch().count();
+    s64 due = next.load(std::memory_order_relaxed);
+    return now >= due &&
+           next.compare_exchange_strong(
+               due, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                              std::chrono::seconds(2))
+                              .count());
+}
+} // namespace
+#endif
 
 Common::IncrementalIdProvider<u64> Image::global_image_uid{};
 
@@ -655,6 +688,11 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     }
 
     usage_flags = ImageUsageFlags(instance, info);
+#ifdef GOW3_UWP
+    if(info.props.is_block&&!instance.IsBlockTexelViewSupported()) {
+        usage_flags &= ~vk::ImageUsageFlagBits::eStorage;
+    }
+#endif
     format_features = FormatFeatureFlags(usage_flags);
     if (info.props.is_depth) {
         aspect_mask = vk::ImageAspectFlagBits::eDepth;

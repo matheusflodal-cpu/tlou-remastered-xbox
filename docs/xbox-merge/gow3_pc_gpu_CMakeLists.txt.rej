@@ -1,0 +1,64 @@
+--- gow3_pc/gpu/CMakeLists.txt
++++ gow3_pc/gpu/CMakeLists.txt
+@@ -178,8 +215,18 @@ set(COMMON
+     shadps4/common/string_util.cpp shadps4/common/thread.cpp shadps4/common/signal_context.cpp
+     shim/common/logging/log.cpp)
+ file(GLOB AVPLAYER CONFIGURE_DEPENDS shadps4/core/libraries/avplayer/*.cpp)
+-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
++if(NOT GOW3_UWP)
++    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
++endif()
+ file(GLOB SHIM_SOURCES CONFIGURE_DEPENDS shim/*.cpp shim/*/*.cpp)
++if(GOW3_UWP)
++    list(FILTER VIDEO_CORE EXCLUDE REGEX "vk_temporal_upscaler\\.cpp$")
++    list(FILTER VIDEO_CORE EXCLUDE REGEX "vk_fsr4\\.cpp$|/fsr411/")
++    list(FILTER VIDEO_CORE EXCLUDE REGEX "vk_swapchain\\.cpp$")
++    list(FILTER SHIM_SOURCES EXCLUDE REGEX "shim/window\\.cpp$")
++    list(APPEND VIDEO_CORE ../xbox/graphics/native_resolution.cpp ../xbox/graphics/swapchain.cpp ../xbox/graphics/dense_buffers.cpp)
++    list(APPEND SHIM_SOURCES ../xbox/graphics/window.cpp)
++endif()
+ # Windows: a DLL cannot leave the runtime_* symbols for gow3-probe.exe to resolve, so the
+ # library is static there and linked into the executable.
+ if (WIN32)
+@@ -228,15 +285,38 @@ if (WIN32)
+     # Guest code is entered with the System V ABI; NOMINMAX/WIN32_LEAN_AND_MEAN keep
+     # <windows.h> out of the way of std::min/max and the Vulkan/SDL headers.
+     target_compile_definitions(gow3gpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+-    target_compile_options(gow3gpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_win_compat.h)
+-    target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
++    if(GOW3_UWP)
++        target_compile_options(gow3gpu PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/../xbox/graphics/compat.h")
++        target_include_directories(gow3gpu PRIVATE ../xbox/platform ../xbox/platform/compat ../xbox/graphics "${GOW3_PTHREAD}/include")
++        target_compile_definitions(gow3gpu PRIVATE GOW3_UWP _TIMESPEC_DEFINED)
++        target_link_libraries(gow3gpu PUBLIC WindowsApp)
++    else()
++        target_compile_options(gow3gpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_win_compat.h)
++        target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
++    endif()
+ else()
+     target_link_libraries(gow3gpu PUBLIC PkgConfig::X11)
+ endif()
+ 
++if(GOW3_UWP)
++    # Headless desktop research tool, never included in an app/package build.
++    add_executable(gow3-offline-shader EXCLUDE_FROM_ALL
++        ../tools/offline_shaders/compile.cpp
++        ../tools/offline_shaders/native_checks.cpp
++        shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp)
++    target_compile_definitions(gow3-offline-shader PRIVATE GOW3_OFFLINE_COMPILER NDEBUG _CRT_SECURE_NO_WARNINGS)
++    target_compile_options(gow3-offline-shader PRIVATE /EHsc
++        "/FI${CMAKE_CURRENT_SOURCE_DIR}/../xbox/graphics/compat.h")
++    target_include_directories(gow3-offline-shader PRIVATE shim shadps4 third_party/gcn/include
++        third_party/xbyak ../xbox/platform ../xbox/platform/compat
++        "${GOW3_PTHREAD}/include")
++    target_link_libraries(gow3-offline-shader PRIVATE gow3gpu)
++    return()
++endif()
++
+ # gow3 (Windows): gow3gpu is a static library there, so the loader and the HLE runtime are
+ # linked here, where CMake knows its dependencies (build.sh builds them with ninja).
+-if (WIN32)
++if (WIN32 AND NOT GOW3_UWP)
+     enable_language(RC)
+     file(GLOB GOW3_RUNTIME CONFIGURE_DEPENDS ../src/runtime*.c)
+     file(GLOB GOW3_ATRAC9 CONFIGURE_DEPENDS ../third_party/LibAtrac9/C/src/*.c)

@@ -6,6 +6,7 @@
 #include <shared_mutex>
 
 #include <chrono>
+#include <list>
 #include <format>
 #include <mutex>
 #include <string>
@@ -110,8 +111,13 @@ class BufferCache {
     static constexpr u64 ADDRESS_SPACE_BITS = 40;
     // gow3: arena pages are 4 GiB unless the driver's buffer size limit is lower (AMD's
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
+#ifdef GOW3_UWP
+    static constexpr u64 MAX_ARENA_PAGE_BITS = 24;
+    static constexpr u64 MIN_ARENA_PAGE_BITS = 24;
+#else
     static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
+#endif
     static constexpr u64 MAX_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - MIN_ARENA_PAGE_BITS);
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
 
@@ -134,6 +140,11 @@ public:
     [[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept {
         return bda_pagetable_buffer.get();
     }
+#ifdef GOW3_UWP
+    static constexpr u32 DmaViewCount = 128;
+    std::array<vk::DescriptorBufferInfo, DmaViewCount> GetDmaViews() const;
+    const Buffer* GetNullBuffer() const { return null_buffer.get(); }
+#endif
 
     /// Retrieves the fault buffer.
     [[nodiscard]] Buffer* GetFaultBuffer() noexcept {
@@ -341,6 +352,12 @@ public:
     /// gow3: SynchronizeDmaBuffers limited to the resident memory in [address, address + size).
     void SynchronizeDmaRange(VAddr address, u64 size);
 
+#ifdef GOW3_UWP
+    /// gow3: frees the arenas a bigger one replaced (GetDenseArena) once the GPU is past
+    /// every command recorded before this call. Only where no draw is half bound (OnSubmit).
+    void ReleaseRetiredArenas();
+#endif
+
     /// Commits pending sparse buffer memory binds. Must be called before every scheduler submit.
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
 
@@ -364,6 +381,17 @@ private:
     }
 
     const Buffer* GetArena(u64 first_block, u64 last_block);
+#ifdef GOW3_UWP
+    void InitializeDenseBuffers();
+    const Buffer* GetDenseArena(u64 first_block,u64 last_block);
+    void EnsureDenseResident(const Buffer* arena,u64 first_block,u64 last_block);
+    struct DenseView {const Buffer* arena{};u64 offset{};};
+    std::array<DenseView,DmaViewCount> dense_views{};
+    std::unordered_map<u64,u32> dense_slots;
+    std::unique_ptr<Buffer> null_buffer;
+    /// Replaced arenas and the tick after which the GPU no longer reads them (0: not known yet).
+    std::vector<std::pair<const Buffer*,u64>> retired_arenas;
+#endif
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
@@ -568,7 +596,7 @@ private:
     u64 arena_page_bits{MAX_ARENA_PAGE_BITS};
     u64 arena_page_size{u64{1} << MAX_ARENA_PAGE_BITS};
     u64 num_arena_pages{u64{1} << (ADDRESS_SPACE_BITS - MAX_ARENA_PAGE_BITS)};
-    std::deque<Buffer> arenas;
+    std::list<Buffer> arenas; ///< gow3: a list, so a replaced arena can be freed in place
     std::vector<ArenaBinds> pending_binds;
     Vulkan::Semaphore memory_semaphore;
 

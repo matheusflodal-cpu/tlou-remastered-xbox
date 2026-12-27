@@ -1,0 +1,79 @@
+--- gow3_pc/gpu/shim/gow3_overlay.cpp
++++ gow3_pc/gpu/shim/gow3_overlay.cpp
+@@ -441,7 +460,8 @@ void ImageTab() {
+         ImGui::EndDisabled();
+         ImGui::EndTable();
+     }
+-    ImGui::SeparatorText("Textures (applied on restart)");
++#endif
++    ImGui::SeparatorText(RestartSection("Textures").c_str());
+     if (BeginRows("##textures")) {
+         static const char* const anisotropy_labels[] = {"Game default", "2x", "4x", "8x", "16x"};
+         ChoiceRow("Anisotropic filtering", s.anisotropy, anisotropy_labels, G::Anisotropies.data(),
+@@ -449,15 +469,19 @@ void ImageTab() {
+                   "Sharper floors and walls seen at an angle. Little cost on most GPUs.");
+         ImGui::EndTable();
+     }
++#ifndef GOW3_UWP
+     ImGui::TextDisabled("F12 saves a screenshot to the user\\screenshots folder.");
++#endif
+     ImGui::SeparatorText("Information");
+     if (BeginRows("##image_info")) {
+         char text[96];
+-        std::snprintf(text, sizeof(text), "%d x %d", iw, ih);
++        std::snprintf(text, sizeof(text), "%d x %d", int(s.image_width), int(s.image_height));
+         InfoRow("Game image", text);
+-        std::snprintf(text, sizeof(text), "%d x %d", ww, wh);
++#ifndef GOW3_UWP
++        std::snprintf(text, sizeof(text), "%d x %d", int(s.window_width), int(s.window_height));
+         InfoRow("Window", text);
+         InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
++#endif
+         ImGui::EndTable();
+     }
+ }
+@@ -498,8 +529,22 @@ void PerformanceTab() {
+                  "Fewer stutters in new areas; an object or effect may appear a moment later.");
+         ImGui::EndTable();
+     }
++#ifdef GOW3_UWP
++    ImGui::SeparatorText("Applied at the next start");
++#else
+     ImGui::SeparatorText("Applied on restart");
++#endif
+     if (BeginRows("##restart")) {
++#ifdef GOW3_UWP
++        // The resolutions the Xbox app prepares patches for; it reads the choice when it starts.
++        static const char* const resolution_labels[] = {"720p · 1280 × 720", "900p · 1600 × 900",
++                                                        "1080p · 1920 × 1080 (native)", "4K · 3840 × 2160"};
++        static const int resolution_values[] = {G::ParseResolution("720p"), G::ParseResolution("900p"),
++                                                G::ParseResolution("native"), G::ParseResolution("4K")};
++        ChoiceRow("Render resolution", s.render_resolution, resolution_labels, resolution_values, 4,
++                  "The resolution the game draws at. Higher is sharper and slower; 4K may not fit in the "
++                  "Xbox's memory.");
++#else
+         // The built-in sizes, then those of the enabled mods' patch files (ultrawide, for one).
+         // The same labels as the launcher (graphics_options.resolution_label): name, exact size, aspect ratio.
+         static const char* const builtin_labels[] = {
+@@ -682,9 +733,21 @@ void Menu() {
+ 
+     ImGui::Separator();
+     ImGui::PushTextWrapPos(0.0f);
++#ifdef GOW3_UWP // the app keeps its settings in its own storage
++    ImGui::TextDisabled("%s", footer_help ? footer_help : "LB / RB: switch tabs. RS + LT: close.");
++#else
+     ImGui::TextDisabled("%s", footer_help ? footer_help : PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in gow3.ini.", "LB / RB or Q / E: switch tabs. Settings are saved in gow3.ini.", "L / R or Q / E: switch tabs. Settings are saved in gow3.ini."));
++#endif
+     ImGui::PopTextWrapPos();
+     if (const int changes = RestartChanges()) {
++#ifdef GOW3_UWP
++        // The app cannot restart itself; it reads these settings the next time it starts.
++        ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s take%s effect the next time you start the app.",
++                           changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
++    } else {
++        ImGui::NewLine();
++    }
++#else
+         ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s need%s a restart (unsaved progress is lost).",
+                            changes, changes == 1 ? "" : "s", changes == 1 ? "s" : "");
+         ImGui::SameLine();

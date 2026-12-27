@@ -66,7 +66,7 @@ struct NewAllocationTimer {
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
     const char* env = std::getenv("GOW3_STAGING_KEEP_MB");
-    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / BLOCK_SIZE;
+    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : DEFAULT_KEEP_MB) * 1_MB / BLOCK_SIZE;
     // gow3 (SpartanPort 812190a): the VRAM ring (scratch for detiling and copies) keeps far
     // less: blocks kept for a burst of uploads at an area load stayed in VRAM for good.
     const char* vram_env = std::getenv("GOW3_STAGING_KEEP_VRAM_MB");

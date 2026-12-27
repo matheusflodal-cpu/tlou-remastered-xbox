@@ -48,4 +48,20 @@ bool Idle();
 /// Callbacks run in the order they were registered.
 void AfterCopies(std::function<void()> callback);
 
+/// True on a copy thread while it runs a task (and on any thread running copy work inline).
+bool InCopyThread();
+
+/// A copy thread that reads guest memory the GPU wrote must not wait for the GPU thread to read
+/// it back: that thread may be waiting for the copy (a deadlock). Such a task stops at the fault
+/// (page_manager.cpp) and stays pending until a GPU-side thread runs it again with RunDeferred(),
+/// where the fault is handled inline. WaitAsync() does so; `post` (set by the GPU command thread)
+/// asks that thread to call RunDeferred() without waiting for it.
+void SetDeferredPoster(void (*post)());
+void RunDeferred();
+
+/// `check` (set by the GPU command thread) tells whether the calling thread is GPU-side, where
+/// faults on GPU-written memory are handled inline. WaitAsync() on any other thread runs copies
+/// under a recovery point, as a copy thread does, and leaves the stopped ones to GPU-side threads.
+void SetGpuSideCheck(bool (*check)());
+
 } // namespace Gow3Copy
