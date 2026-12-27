@@ -46,8 +46,11 @@ public:
     static void Dispatch(u64 cs_hash);
     /// Reads an image back from the GPU: bytes and a description of their layout.
     using ReadImage = std::function<bool(VideoCore::ImageId, VAddr, std::vector<u8>&, std::string&)>;
+    /// Named blobs of the textures that were compared with guest memory.
+    using CheckImages = std::function<std::vector<std::pair<std::string, std::vector<u8>>>()>;
     /// Once per guest submission, with nothing left to record. True: read all textures again.
-    static bool Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read);
+    static bool Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
+                     const CheckImages& check);
 
 private:
     static inline std::atomic<bool> active{false};

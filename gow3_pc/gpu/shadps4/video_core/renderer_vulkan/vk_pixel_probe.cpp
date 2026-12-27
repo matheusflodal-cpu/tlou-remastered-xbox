@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/sampler.h"
 
 namespace Vulkan {
 
@@ -65,8 +66,9 @@ vk::UniqueQueryPool pool;
 std::chrono::steady_clock::time_point first_draw;
 u64 done_tick;
 std::atomic<int> writer_state{0}; ///< 1 writing, 2 written
-std::chrono::steady_clock::time_point written_at;
-enum { Idle, Recording, Waiting, Writing, Settling } stage = Idle;
+std::chrono::steady_clock::time_point mode_since;
+std::vector<std::pair<VideoCore::ImageId, VAddr>> scene_images;
+enum { Idle, Recording, Waiting, Experiments, Writing } stage = Idle;
 
 std::vector<Constants> Copy(const Shader::Info& info) {
     std::vector<Constants> out;
@@ -259,7 +261,8 @@ void PixelProbe::Dispatch(u64 cs_hash) {
     }
 }
 
-bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read) {
+bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
+                      const CheckImages& check) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::steady_clock::now();
     const auto device = instance.GetDevice();
@@ -319,6 +322,7 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
             // The same images on the GPU: with the bytes above it shows which side is wrong.
             std::set<VAddr> seen;
             u64 total = 0;
+            scene_images.clear();
             for (auto d = session->draws.rbegin(); d != session->draws.rend(); ++d) {
                 for (const auto& [id, address] : d->images) {
                     if (!d->samples || total > (48ull << 20) || !seen.insert(address).second) {
@@ -327,28 +331,48 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
                     Session::Readback r{.name = fmt::format("gpu_{:x}.bin", address)};
                     if (read(id, address, r.bytes, r.layout)) {
                         total += r.bytes.size();
+                        if (r.layout.find("16Sfloat 1920x1080") != std::string::npos) {
+                            scene_images.emplace_back(id, address);
+                        }
                         session->readbacks.push_back(std::move(r));
                     }
                 }
             }
         }
+        for (auto& [name, bytes] : check()) {
+            session->readbacks.push_back({.name = std::move(name), .layout = "checked", .bytes = std::move(bytes)});
+        }
+        VideoCore::sampler_experiment.store(1);
+        mode_since = now;
+        stage = Experiments;
+        return false;
+    case Experiments: {
+        // The same picture with other samplers: which of them makes the defect.
+        if (now - mode_since < 1500ms) {
+            return false;
+        }
+        const int mode = VideoCore::sampler_experiment.load();
+        for (const auto& [id, address] : scene_images) {
+            Session::Readback r{.name = fmt::format("mode{}_{:x}.bin", mode, address)};
+            if (read(id, address, r.bytes, r.layout)) {
+                session->readbacks.push_back(std::move(r));
+            }
+        }
+        VideoCore::sampler_experiment.store(mode < 3 ? (mode ? mode + 1 : 0) : 0);
+        mode_since = now;
+        if (mode != 0) {
+            return false;
+        }
         writer_state.store(1, std::memory_order_relaxed);
         std::thread(Write, std::move(session)).detach();
         stage = Writing;
         return false;
+    }
     case Writing:
         if (writer_state.load(std::memory_order_acquire) == 2) {
-            written_at = now;
-            stage = Settling;
+            stage = Idle;
         }
         return false;
-    case Settling:
-        // A stale copy of a texture on the GPU would be cured by this, a wrong shader would not.
-        if (now - written_at < 10s) {
-            return false;
-        }
-        stage = Idle;
-        return true;
     }
     return false;
 }

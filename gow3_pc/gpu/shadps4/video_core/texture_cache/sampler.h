@@ -18,6 +18,9 @@ namespace VideoCore {
 /// gow3 diagnostic (set live through GOW3_DMA_TRIGGER: "cmp normal|never|always"): replaces the
 /// depth compare of compare samplers (shadow lookups) to test whether a lookup decides a look.
 inline std::atomic<int> sampler_compare_override{0};
+/// Diagnostics (PixelProbe), plain samplers: 1 = no anisotropy, 2 = the three largest mips only, 3 = no
+/// anisotropy and only mip 4 and smaller, 0 = as the game asks.
+inline std::atomic<int> sampler_experiment{0};
 
 class Sampler {
 public:

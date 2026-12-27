@@ -124,6 +124,14 @@ public:
     size_t DebugInvalidateAll();
     /// Diagnostics (PixelProbe): the image as the GPU has it, every mip and layer (rows 256 bytes apart,
     /// mips 512-byte aligned); of a screen-sized one the 256x256 texels in its middle. Waits for the GPU.
+    struct DebugImage {
+        std::string name, layout;
+        std::vector<u8> gpu, guest;
+    };
+    /// Diagnostics: reads the array textures and a sample of the others back from the GPU and compares every
+    /// mip and layer with guest memory (1D thin tiling). Reports to the log; returns the array textures and
+    /// the wrong ones.
+    std::vector<DebugImage> DebugCheckImages();
     bool DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes, std::string& layout);
 
     /// Marks an image as dirty if it exists at the provided address.

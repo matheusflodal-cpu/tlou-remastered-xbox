@@ -615,6 +615,91 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     });
 }
 
+std::vector<TextureCache::DebugImage> TextureCache::DebugCheckImages() {
+    std::vector<ImageId> ids, others;
+    for (u32 index = 0; index < slot_images.capacity(); ++index) {
+        ImageId id{};
+        id.index = index;
+        if (!slot_images.is_allocated(id)) {
+            continue;
+        }
+        const Image& image = slot_images[id];
+        if (False(image.flags & ImageFlagBits::Registered) ||
+            True(image.flags & (ImageFlagBits::GpuModified | ImageFlagBits::Dirty)) ||
+            image.info.tile_mode != AmdGpu::TileMode::Thin1DThin || image.info.props.is_volume ||
+            image.info.guest_size > 8_MB) {
+            continue;
+        }
+        (image.info.resources.layers > 1 ? ids : others).push_back(id);
+    }
+    const size_t arrays = ids.size();
+    for (size_t i = 0; i < others.size() && ids.size() < arrays + 60; i += others.size() / 60 + 1) {
+        ids.push_back(others[i]);
+    }
+    std::vector<DebugImage> out;
+    size_t checked = 0, wrong_images = 0, kept_bytes = 0;
+    for (const ImageId id : ids) {
+        const auto info = slot_images[id].info;
+        DebugImage result;
+        if (!DebugReadImage(id, info.guest_address, result.gpu, result.layout)) {
+            continue;
+        }
+        result.guest.resize(info.guest_size);
+        if (!Core::Memory::Instance()->TryReadBacking(info.guest_address, result.guest.data(),
+                                                      info.guest_size)) {
+            continue;
+        }
+        ++checked;
+        const u32 bytes = info.num_bits / 8, dim = info.props.is_block ? 4 : 1;
+        const bool cropped = info.resources.levels == 1 && info.size.width >= 512 && info.size.height >= 512;
+        std::string wrong;
+        u64 at = 0;
+        for (u32 m = 0; m < info.resources.levels && !cropped; ++m) {
+            const auto& mip = info.mips_layout[m];
+            const u32 bw = (std::max(info.size.width >> m, 1u) + dim - 1) / dim;
+            const u32 bh = (std::max(info.size.height >> m, 1u) + dim - 1) / dim;
+            const u32 tiles = std::max(mip.pitch / dim / 8, 1u);
+            const u32 pitch = Common::AlignUp(bw * bytes, 256u);
+            const u32 slice = mip.size / info.resources.layers;
+            at = Common::AlignUp(at, u64{512});
+            for (u32 layer = 0; layer < info.resources.layers; ++layer, at += u64(pitch) * bh) {
+                u32 bad = 0;
+                for (u32 y = 0; y < bh; ++y) {
+                    for (u32 x = 0; x < bw; ++x) {
+                        const u32 element = (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 |
+                                            (x & 4) << 2 | (y & 4) << 3;
+                        const u64 from = mip.offset + u64(layer) * slice +
+                                         ((u64(y / 8) * tiles + x / 8) * 64 + element) * bytes;
+                        if (from + bytes <= result.guest.size() &&
+                            std::memcmp(&result.guest[from], &result.gpu[at + u64(y) * pitch + x * bytes],
+                                        bytes) != 0) {
+                            ++bad;
+                        }
+                    }
+                }
+                if (bad) {
+                    wrong += fmt::format(" m{}l{}:{}/{}", m, layer, bad, bw * bh);
+                }
+            }
+        }
+        wrong_images += !wrong.empty();
+        if (!wrong.empty() || info.resources.layers > 1) {
+            std::printf("Image check: %#llx %s%s\n", static_cast<unsigned long long>(info.guest_address),
+                        result.layout.substr(0, result.layout.find(';')).c_str(),
+                        wrong.empty() ? ": as in guest memory" : (": WRONG" + wrong.substr(0, 600)).c_str());
+            if (kept_bytes < 16_MB) {
+                kept_bytes += result.gpu.size() + result.guest.size();
+                result.name = fmt::format("check_{:x}", info.guest_address);
+                out.push_back(std::move(result));
+            }
+        }
+    }
+    std::printf("Image check: %zu images (%zu arrays), %zu differ from guest memory\n", checked, arrays,
+                wrong_images);
+    std::fflush(stdout);
+    return out;
+}
+
 bool TextureCache::DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes,
                                   std::string& layout) {
     if (!image_id || !slot_images.is_allocated(image_id)) {
@@ -1643,7 +1728,8 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     const u64 hash = HashCombine(
         HashCombine(HashCombine(XXH3_64bits(&sampler, sizeof(sampler)), is_depth),
                     u64(std::bit_cast<u32>(extra_lod_bias))),
-        u64(is_depth ? sampler_compare_override.load(std::memory_order_relaxed) : 0));
+        u64(is_depth ? sampler_compare_override.load(std::memory_order_relaxed)
+                     : 16 * sampler_experiment.load(std::memory_order_relaxed)));
 
     std::scoped_lock lock{samplers_mutex};
     const auto [it, new_sampler] = samplers.try_emplace(hash, instance, sampler, border_color_base,

@@ -3581,6 +3581,17 @@ void Rasterizer::OnSubmit() {
                          [this](VideoCore::ImageId id, VAddr address, std::vector<u8>& bytes,
                                 std::string& layout) {
                              return texture_cache.DebugReadImage(id, address, bytes, layout);
+                         },
+                         [this] {
+                             std::vector<std::pair<std::string, std::vector<u8>>> blobs;
+                             for (auto& image : texture_cache.DebugCheckImages()) {
+                                 const u8* text = reinterpret_cast<const u8*>(image.layout.data());
+                                 blobs.emplace_back(image.name + "_layout.txt",
+                                                    std::vector<u8>(text, text + image.layout.size()));
+                                 blobs.emplace_back(image.name + "_gpu.bin", std::move(image.gpu));
+                                 blobs.emplace_back(image.name + "_guest.bin", std::move(image.guest));
+                             }
+                             return blobs;
                          })) {
         std::printf("Pixel probe: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
     }
