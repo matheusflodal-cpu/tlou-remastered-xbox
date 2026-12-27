@@ -53,7 +53,7 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
     $arguments = @('-s', '-k', '-K', '-', '-X', $Method, '-m', "$Seconds", '-b', $Cookies, '-c', $Cookies, '-o', $body, '-w', '%{http_code}')
     if (Test-Path -LiteralPath $Cookies) {
         $csrf = Select-String -LiteralPath $Cookies -Pattern '\tCSRF-Token\t(\S+)' | Select-Object -Last 1
-        if ($csrf) { $arguments += @('-H', 'X-CSRF-Token: ' + [uri]::UnescapeDataString($csrf.Matches[0].Groups[1].Value)) }
+        if ($csrf) { $arguments += @('-H', ('X-CSRF-Token: ' + [uri]::UnescapeDataString($csrf.Matches[0].Groups[1].Value))) }
     }
     foreach ($file in $Form) {
         $name = [IO.Path]::GetFileName($file)

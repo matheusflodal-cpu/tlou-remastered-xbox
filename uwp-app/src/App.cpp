@@ -516,6 +516,23 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         }
     }
 
+    // The game needs fixed addresses (64 GiB to about 1 TiB). Taken here, before Direct3D and its driver
+    // can put anything there; the launcher itself uses Direct3D 12.
+    void ReserveGuestMemory() {
+        const HMODULE module = LoadPackagedLibrary(L"gow3-runtime.dll", 0);
+        if (!module) {
+            AppLog("address range: the runtime did not load, error " + std::to_string(GetLastError()));
+            return;
+        }
+        const auto reserve = reinterpret_cast<gow3_uwp_reserve_fn>(GetProcAddress(module, "gow3_uwp_reserve"));
+        if (!reserve) return;
+        char blockers[2048] = "";
+        AppLog("address range: reserving");
+        const int32_t error = reserve(blockers, sizeof(blockers));
+        AppLog(error ? "address range: not free, error " + std::to_string(error) + ", used by" + blockers
+                     : std::string("address range: reserved"));
+    }
+
     // A startup step: on the TV and in app.log before it runs, so a stall shows where it is.
     void StartupStep(const std::wstring& name) {
         startup_step = name;
@@ -536,6 +553,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
 
     void RunLauncher() {
         AppLog(std::string("start, build ") + tlou::Utf8(AppBuild));
+        ReserveGuestMemory();
         // Something on the TV first: every later step is shown before it runs.
         startup_step = L"Direct3D";
         if (launcher.Create(core_window)) AppLog("first frame ready");

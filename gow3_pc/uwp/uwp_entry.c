@@ -16,6 +16,7 @@
 #define EXPORT __declspec(dllexport)
 
 int gow3_probe_main(int argc, char **argv);
+void runtime_memory_reserve(void); /* src/runtime_memory.c */
 extern IMAGE_DOS_HEADER __ImageBase;
 
 static gow3_uwp_host host_table;
@@ -63,6 +64,27 @@ static void __cdecl invalid_parameter(const wchar_t *expression, const wchar_t *
                          (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)module));
     }
     puts(text);
+}
+
+EXPORT int32_t gow3_uwp_reserve(char *blockers, int32_t size) {
+    /* runtime_memory.c's USER_MIN and USER_MAX. */
+    const uintptr_t first = (uintptr_t)0x1000000000, end = (uintptr_t)0xfc00000000;
+    int used = 0;
+    if (blockers && size > 0) blockers[0] = 0;
+    for (uintptr_t at = first; at < end;) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery((void *)at, &m, sizeof(m))) return (int32_t)GetLastError();
+        const uintptr_t next = (uintptr_t)m.BaseAddress + m.RegionSize;
+        if (m.State != MEM_FREE && blockers && used >= 0 && used < size - 64)
+            used += snprintf(blockers + used, (size_t)(size - used), " %llx+%llx(type %lx)",
+                             (unsigned long long)(uintptr_t)m.BaseAddress, (unsigned long long)m.RegionSize, m.Type);
+        if (m.State != MEM_FREE && !blockers) return ERROR_INVALID_ADDRESS;
+        if (next <= at) break;
+        at = next;
+    }
+    if (used) return ERROR_INVALID_ADDRESS;
+    runtime_memory_reserve(); /* ends the process itself when Windows refuses */
+    return 0;
 }
 
 EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *log_path) {

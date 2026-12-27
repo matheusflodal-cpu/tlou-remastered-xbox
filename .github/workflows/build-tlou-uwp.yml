@@ -136,7 +136,7 @@ jobs:
 
       - name: Smoke test (starts and logs without a console)
         run: |
-          clang -O1 -mwindows port/gow3_pc/uwp/smoke.c -o dist/smoke.exe
+          clang -O1 -mwindows -Wl,--disable-high-entropy-va port/gow3_pc/uwp/smoke.c -o dist/smoke.exe
       - name: Run the smoke test
         shell: pwsh
         run: |
