@@ -518,6 +518,11 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                            GetCurrentThreadId());
             DWORD written; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),line,(DWORD)n,&written,NULL);
         }
+#ifdef GOW3_UWP
+        /* Guest memory is committed when touched; only then can GPU tracking judge the access. */
+        if (runtime_memory_handle_commit_fault((uintptr_t)record->ExceptionInformation[1],(int)record->ExceptionInformation[0]))
+            return EXCEPTION_CONTINUE_EXECUTION;
+#endif
         /* GPU page tracking (write-protected guest pages) is resolved first, except during a
          * speculative read (draw preparation workers): resolving a GPU-modified page there waits
          * for the GPU thread, which may be waiting for a lock that worker holds (seen in a
@@ -1079,6 +1084,12 @@ int main(int argc, char **argv) {
     mallopt(M_ARENA_MAX,1);
     mallopt(M_MMAP_THRESHOLD,32*1024*1024);
 #endif
+#ifdef GOW3_UWP
+    if (argc == 2 && !strcmp(argv[1], "--memory-selftest")) {
+        AddVectoredExceptionHandler(1, vectored_fault);
+        return runtime_memory_selftest();
+    }
+#endif
 #ifndef GOW3_UWP
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();
 #endif
@@ -1158,6 +1169,9 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
     AddVectoredExceptionHandler(1, vectored_fault);
+#ifdef GOW3_UWP
+    runtime_memory_start_paging();
+#endif
     SetUnhandledExceptionFilter(unhandled_fault);
     runtime_host_scheduling_init();
     if (getenv("GOW3_STRICT_HANDLES")) {

@@ -168,7 +168,13 @@ jobs:
           $log = if (Test-Path dist\smoke.log) { (Get-Content dist\smoke.log -Raw) } else { '(no log)' }
           Write-Host "exit $code"; Write-Host $log
           Write-Host "::notice title=Smoke test::exit $code; $(("$log" -replace '\r?\n', ' | '))"
-          Remove-Item dist\smoke.exe, dist\smoke.log -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "$PWD\dist\smoke.exe" -ArgumentList '--memory' -WorkingDirectory "$PWD\dist" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); $memory = 'timeout' } else { $memory = $p.ExitCode }
+          $memoryLog = if (Test-Path dist\memory.log) { (Get-Content dist\memory.log -Raw) } else { '(no log)' }
+          Write-Host "memory self-test: $memory"; Write-Host $memoryLog
+          Write-Host "::notice title=Guest memory self-test::exit $memory; $(("$memoryLog" -replace '\r?\n', ' | '))"
+          Remove-Item dist\smoke.exe, dist\smoke.log, dist\memory.log -ErrorAction SilentlyContinue
+          if ("$memory" -ne '0') { Write-Error 'guest memory self-test failed'; exit 1 }
           if ("$log" -notmatch 'cannot open boot file') { Write-Error 'the runtime did not reach its own error message'; exit 1 }
 
       - name: Upload the runtime

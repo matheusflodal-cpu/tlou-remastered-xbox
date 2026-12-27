@@ -518,6 +518,9 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+#ifdef GOW3_UWP
+    runtime_memory_touch(buffer,size);
+#endif
     ssize_t n=host_write(h,buffer,size);
     if (n<0) return -errno;
     __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
@@ -526,6 +529,9 @@ static int64_t do_write(int fd,const void *buffer,uint64_t size) {
 static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+#ifdef GOW3_UWP
+    runtime_memory_touch(buffer,size);
+#endif
     ssize_t n=pwrite(h,buffer,size,offset);
     return n<0 ? -errno : n;
 }

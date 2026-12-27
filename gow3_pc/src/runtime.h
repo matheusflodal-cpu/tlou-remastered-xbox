@@ -27,6 +27,13 @@ void **runtime_thread_fiber_slot(void);
 void runtime_mutex_report(void);
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);
+#ifdef GOW3_UWP
+int runtime_memory_handle_commit_fault(uintptr_t address,int access);
+int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest_code);
+void runtime_memory_start_paging(void);
+void runtime_memory_touch(const void *buffer,uint64_t size);
+int runtime_memory_selftest(void);
+#endif
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);

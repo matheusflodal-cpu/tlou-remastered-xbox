@@ -154,7 +154,9 @@ static Vma *vmas; static size_t vma_count, vma_capacity;
 #ifndef _WIN32
 static int pool_fd=-1;
 #endif
+#ifndef GOW3_UWP
 static unsigned char *backing_base; /* second view of the pool: host writes bypass guest/GPU page protection */
+#endif
 #define FLEX_SPAN (UINT64_C(1024) * 1024 * 1024)
 static uint64_t flex_bitmap[FLEX_SPAN/PAGE/64];
 /* GPU hooks (gow3gpu): notified outside the lock, in order, after each operation. */
@@ -172,7 +174,11 @@ static int host_prot(int prot) {
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
 }
-#ifdef _WIN32
+#ifdef GOW3_UWP
+static uint64_t mono_ns(void);
+#include "uwp/guest_memory.inc"
+static int host_commit(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
+#elif defined(_WIN32)
 /* ---- host mappings (Windows) ----
  * [USER_MIN,USER_MAX) is covered by regions, each one placeholder or one view of the
  * section. Mapping a range carves it out as a single placeholder first: views overlapping
@@ -370,9 +376,6 @@ static void host_discard(uint64_t phys, uint64_t size) { memset(backing_base+phy
  * file fail at start (error 1450) whenever other programs were open. When the commit limit is
  * reached, Windows grows a system-managed page file a moment later: retry for up to 10 s.
  * Committed pages stay committed (a section's pages cannot be decommitted). */
-#ifdef GOW3_UWP
-#include "uwp/memory_probe.inc"
-#endif
 static int host_commit(uint64_t phys, uint64_t size) {
     for (int attempt=0;;++attempt) {
         if (VirtualAlloc(backing_base+phys,size,MEM_COMMIT,PAGE_READWRITE)) {
@@ -384,9 +387,6 @@ static int host_commit(uint64_t phys, uint64_t size) {
             fprintf(stderr,"Runtime: cannot commit %" PRIu64 " MiB of guest memory (error %lu); is the page file large enough?\n",size>>20,error);
             return -1;
         }
-#ifdef GOW3_UWP
-        if (!attempt) { file_probe(); exit(23); }
-#endif
         if (!attempt) printf("Runtime: commit limit reached (%" PRIu64 " MiB of guest memory, error %lu): waiting for the page file to grow\n",size>>20,error);
         /* Not while holding the region table: every GPU upload and tracked-page fault waits on
          * it. The caller's range is claimed already (block or flexible bits). */
@@ -1074,7 +1074,11 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+#ifdef GOW3_UWP
+        if (!uwp_backing_write(at,(const unsigned char *)data+(at-address),n)) { ok=0; break; }
+#else
         memcpy(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
+#endif
         at+=n;
     }
     read_unlock();
@@ -1090,7 +1094,11 @@ int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
+#ifdef GOW3_UWP
+        if (!uwp_backing_read(at,(unsigned char *)data+(at-address),n)) { ok=0; break; }
+#else
         memcpy((unsigned char *)data+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),n);
+#endif
         at+=n;
     }
     read_unlock();
@@ -1112,7 +1120,11 @@ void runtime_memory_copy_backing(uintptr_t address, void *dest, uint64_t size) {
         if (i<vma_count && vmas[i].start<=at) {
             next=vmas[i].end<end ? vmas[i].end : end;
             if (vmas[i].kind==KIND_RESERVED) memset(out+(at-address),0,next-at);
+#ifdef GOW3_UWP
+            else if (uwp_backing_read(at,out+(at-address),next-at)) {}
+#else
             else if (backing_base) memcpy(out+(at-address),backing_base+vmas[i].phys+(at-vmas[i].start),next-at);
+#endif
             else memcpy(out+(at-address),(const void *)at,next-at);
         } else {
             if (i<vma_count && vmas[i].start<end) next=vmas[i].start;
@@ -1138,10 +1150,15 @@ static const CachedRegion *cached_region(uintptr_t address) {
 }
 /* The backing address of [address, address + size) when it lies in one cached, backed mapping. */
 static const void *cached_backing(uintptr_t address, uint64_t size) {
+#ifdef GOW3_UWP
+    (void)address; (void)size;
+    return NULL;
+#else
     if (!backing_base || (runtime_disabled_optimizations & 1)) return NULL;
     const CachedRegion *c=cached_region(address);
     if (!c || c->kind==KIND_RESERVED || size>c->end-address) return NULL;
     return backing_base+c->phys+(address-c->start);
+#endif
 }
 /* Called under the read lock after a lookup of address. */
 static void cache_region(size_t i) {
@@ -1202,9 +1219,21 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     return result;
 }
 void runtime_memory_report(void) {
+#ifdef GOW3_UWP
+    uwp_memory_report();
+#endif
     printf("Runtime: direct memory allocations=%zu, maps=%zu, live=%" PRIu64 ", budget=%" PRIu64 "\n",
            allocations, maps, live_bytes, POOL_SIZE);
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
 }
 
+#ifdef GOW3_UWP
+/* The kernel does not fault untouched pages in: buffers given to it are touched first. */
+void runtime_memory_touch(const void *buffer, uint64_t size) {
+    if (!size) return;
+    const uintptr_t start=(uintptr_t)buffer, end=start+size;
+    for (uintptr_t p=start; p<end; p=(p&~(uintptr_t)4095)+4096) (void)*(const volatile unsigned char *)p;
+}
+#include "uwp/guest_memory_test.inc"
+#endif
