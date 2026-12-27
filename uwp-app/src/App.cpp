@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.32 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.33 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 

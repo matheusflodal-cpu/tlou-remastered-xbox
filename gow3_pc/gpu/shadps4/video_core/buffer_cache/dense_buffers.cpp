@@ -177,6 +177,9 @@ const Buffer* BufferCache::CurrentArena(vk::Buffer& buffer, u64& offset) const {
 
 void BufferCache::ReleaseUnusedArenas() {
     static const auto start = std::chrono::steady_clock::now();
+    // Uses since the last call carry the time of that call: ages count from it, or everything
+    // would look unused after a pause longer than the limit.
+    const u32 stamped = dense_now;
     dense_now = 1 + static_cast<u32>(std::chrono::duration_cast<std::chrono::seconds>(
                                          std::chrono::steady_clock::now() - start)
                                          .count());
@@ -205,7 +208,7 @@ void BufferCache::ReleaseUnusedArenas() {
         for (u64 page = first_page; page < end_page; ++page) {
             last_use = std::max(last_use, dense_last_use[page]);
         }
-        if (dense_now - last_use < max_age) {
+        if (stamped - last_use < max_age) {
             continue;
         }
         bool busy;
