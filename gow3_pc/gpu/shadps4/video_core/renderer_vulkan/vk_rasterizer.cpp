@@ -2006,6 +2006,9 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
 
 void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     auto& self = *static_cast<Rasterizer*>(context);
+#ifdef GOW3_UWP
+    self.buffer_cache.StampRetiredArenas();
+#endif
     if (*reinterpret_cast<const PacketKind*>(data) == PacketKind::Task) {
         const auto& task = *reinterpret_cast<const TaskPacket*>(data);
         g_wait_owner = reinterpret_cast<const void*>(task.task);

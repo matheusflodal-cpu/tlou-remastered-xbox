@@ -150,6 +150,8 @@ public:
     /// Makes resident guest memory reachable for shaders that read it by address. True when the
     /// page table or the views changed.
     bool MapForShaders(VAddr address, u64 size);
+    /// Between draws: every use of the arenas replaced so far is recorded.
+    void StampRetiredArenas();
     /// Frees the arenas a bigger one replaced once the GPU no longer reads them. Only between draws.
     void ReleaseRetiredArenas();
     [[nodiscard]] bool HasRetiredArenas() const noexcept {

@@ -90,6 +90,25 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
         }
     }
 
+    // A big arena that grows page by page (a level's loading) was made again, whole, for each one:
+    // it takes free pages beyond its new end along. Unused ones are split off later.
+    if (const u64 pages = last_page - first_page + 1; !previous.empty() && pages << arena_page_bits >= 32_MB) {
+        u64 old_first = ~u64{0}, old_last = 0;
+        for (const Buffer* old : previous) {
+            old_first = std::min(old_first, old->cpu_addr >> arena_page_bits);
+            old_last = std::max(old_last, (old->cpu_addr + old->size_bytes - 1) >> arena_page_bits);
+        }
+        const u64 spare = std::min<u64>(pages / 4, 16_MB >> arena_page_bits);
+        const bool upward = last_page > old_last, downward = first_page < old_first;
+        for (u64 i = 0; upward && i < spare && last_page + 1 < address_space.size() &&
+                        !address_space[last_page + 1]; ++i) {
+            ++last_page;
+        }
+        for (u64 i = 0; downward && i < spare && first_page > 0 && !address_space[first_page - 1]; ++i) {
+            --first_page;
+        }
+    }
+
     const u64 size = (last_page - first_page + 1) << arena_page_bits;
     MakeRoom(size);
     const Buffer* arena =
@@ -327,19 +346,33 @@ void BufferCache::MakeRoom(u64 size) {
     if (free_bytes >= wanted) {
         return;
     }
-    runtime_memory_page_out(wanted - free_bytes);
-    if (runtime_memory_app_free() >= wanted || retired_arenas.empty()) {
-        return;
-    }
     // Replaced arenas wait for the GPU; those the current draw may still name have no tick yet.
-    scheduler.Finish();
-    std::erase_if(retired_arenas, [&](const auto& retired) {
-        if (!retired.second || !scheduler.IsFree(retired.second)) {
-            return false;
+    u64 waiting = 0;
+    for (const auto& [arena, tick] : retired_arenas) {
+        waiting += tick ? arena->size_bytes : 0;
+    }
+    if (waiting) {
+        scheduler.Finish();
+        std::erase_if(retired_arenas, [&](const auto& retired) {
+            if (!retired.second || !scheduler.IsFree(retired.second)) {
+                return false;
+            }
+            arenas.remove_if([&](const Buffer& candidate) { return &candidate == retired.first; });
+            return true;
+        });
+        free_bytes = runtime_memory_app_free();
+    }
+    if (free_bytes < wanted) {
+        runtime_memory_page_out(wanted - free_bytes);
+    }
+}
+
+void BufferCache::StampRetiredArenas() {
+    for (auto& [arena, tick] : retired_arenas) {
+        if (!tick) {
+            tick = scheduler.CurrentTick();
         }
-        arenas.remove_if([&](const Buffer& candidate) { return &candidate == retired.first; });
-        return true;
-    });
+    }
 }
 
 void BufferCache::ReleaseUnusedArenas() {

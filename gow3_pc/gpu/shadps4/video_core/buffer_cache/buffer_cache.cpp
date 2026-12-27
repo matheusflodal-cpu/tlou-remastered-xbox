@@ -723,6 +723,14 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
 // Small guest copies run on the recording thread (it spins for work: no wakeup, and it is
 // idle most of the time); PoolSmallCopies (toggle 524288) batches them for the copy threads.
 void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+#ifdef GOW3_UWP
+    // The console's recording thread is the busiest one (Dozen), and every guest-visible write
+    // waited for it to reach the copies: 37% of this thread's time. Here nothing is left to wait for.
+    if (item.size <= 256_KB) {
+        item.run(item);
+        return;
+    }
+#endif
     if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
         scheduler.RecordHostCopy([item] { item.run(item); });
         return;

@@ -19,9 +19,9 @@ static HANDLE uwp_swap_file=INVALID_HANDLE_VALUE,uwp_swap_section;
 static unsigned char *uwp_swap_alias,*uwp_swap_frames;
 static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
-static uint64_t uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
+static uint64_t uwp_swap_written,uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(448)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
+static uint64_t uwp_swap_view_limit=UINT64_C(640)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
 static size_t uwp_swap_cursor,uwp_swap_view_cursor;
 static int uwp_swap_disabled,uwp_swap_started;
 static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views);
@@ -95,7 +95,11 @@ static void uwp_swap_unmap_view(UwpPage *page) {
                 uwp_fail("swap frame write protection",page->address);
         unsigned char *data=uwp_swap_alias+(physical->frame-1)*PAGE;
         physical->hash=uwp_swap_hash(data); physical->hash_valid=1;
-        if(!uwp_swap_transfer(page->physical,data,1)) uwp_fail("swap frame write",page->address);
+        // Most pages leave the window as they came: the file has those bytes already.
+        if(physical->stored!=physical->hash) {
+            if(!uwp_swap_transfer(page->physical,data,1)) uwp_fail("swap frame write",page->address);
+            physical->stored=physical->hash; uwp_swap_written+=PAGE;
+        }
     }
     for(unsigned i=0;i<4;++i) if(page->view_mask&(1u<<i))
         if(!UnmapViewOfFile2(GetCurrentProcess(),(void *)(page->address+i*4096),MEM_PRESERVE_PLACEHOLDER))
@@ -130,7 +134,13 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
         while(frame<uwp_swap_view_limit && uwp_swap_frames[frame]) ++frame;
         if(frame==uwp_swap_view_limit) uwp_fail("swap frame bookkeeping",physical->owner);
         unsigned char *data=uwp_swap_alias+frame*PAGE;
-        if(!VirtualAlloc(data,PAGE,MEM_COMMIT,PAGE_READWRITE)) uwp_fail("swap frame commit",physical->owner);
+        if(!VirtualAlloc(data,PAGE,MEM_COMMIT,PAGE_READWRITE)) {
+            // The console allows no more shared memory: the window stays at the size it has.
+            if(uwp_swap_frame_count<64) uwp_fail("swap frame commit",physical->owner);
+            printf("UWP swap: window limited to %" PRIu64 " MiB (error %lu)\n",uwp_swap_frame_count*PAGE>>20,GetLastError());
+            uwp_swap_view_limit=uwp_swap_frame_count;
+            return uwp_swap_bytes(offset);
+        }
         if(!uwp_swap_transfer(offset,data,0)) uwp_fail("swap frame read",physical->owner);
         if(physical->hash_valid) {
             ++uwp_swap_hash_checks;
@@ -151,6 +161,7 @@ static int uwp_swap_write_backing(uint64_t offset,uint64_t within,const void *so
     if(!physical->frame && !uwp_swap_transfer(offset,data,0)) return 0;
     memcpy(data+within,source,(size_t)size);
     physical->hash_valid=0;
+    if(!physical->frame) physical->stored=0; // the file changes, and its hash is not known
     return physical->frame || uwp_swap_transfer(offset,data,1);
 }
 /* Pages come back through the window only: a view shows its frame once the bytes are in it. Private memory
@@ -219,6 +230,7 @@ static uint64_t uwp_swap_page_out_kind(uint64_t bytes,UwpPage *exclude,int inclu
                 uwp_fail("swap write protection",page->address);
         physical->hash=uwp_swap_hash((void *)page->address); physical->hash_valid=1;
         if(!uwp_swap_transfer(page->physical,(void *)page->address,1)) uwp_fail("swap private write",page->address);
+        physical->stored=physical->hash;
         if(!VirtualFree((void *)page->address,PAGE,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER))
             uwp_fail("swap private page release",page->address);
         page->placed=0;
@@ -265,8 +277,8 @@ static void uwp_swap_report(void) {
     static unsigned reports;
     if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
     printf("UWP swap: out=%" PRIu64 " in=%" PRIu64 " disk=%" PRIu64 " views=%" PRIu64
-           " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 "\n",
-           out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions);
+           " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
+           out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
