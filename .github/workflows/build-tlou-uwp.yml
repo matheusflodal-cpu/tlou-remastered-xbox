@@ -122,6 +122,15 @@ jobs:
           # The same list as a run annotation, readable without downloading the package.
           echo "::notice title=Packaged DLLs::$(cd dist; ls *.dll | tr '\n' ' ')"
           echo "::notice title=System DLLs::$(grep -v '^==' dist/runtime-imports.txt | sort -u | tr '\n' ' ')"
+          # Desktop-only DLLs: an Xbox app cannot load them, and the whole runtime fails with error 126.
+          for dll in dist/*.dll; do
+            llvm-objdump -p "$dll" | awk -v o="$(basename "$dll")" '
+              /DLL Name:/ {d=$3; next} d ~ /^(USER32|GDI32|SHELL32|CFGMGR32|WINMM|PSAPI|DBGHELP|IMM32|SETUPAPI|OLE32|COMDLG32|vulkan-1)\.dll$/ && NF>=2 && $NF ~ /^[A-Za-z_]/ && $0 !~ /Hint|lookup|vma/ {print o " <- " d ": " $NF}'
+          done | sort -u > desktop-imports.txt
+          if [ -s desktop-imports.txt ]; then
+            echo "::error title=Desktop-only imports::$(tr '\n' ';' < desktop-imports.txt)"
+            cat desktop-imports.txt; exit 1
+          fi
           ls -la dist
           cat dist/runtime-imports.txt
 

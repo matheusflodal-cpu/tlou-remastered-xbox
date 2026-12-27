@@ -28,7 +28,7 @@ bool Background() {
     return background;
 }
 void SendToBack(SDL_Window* window) {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(GOW3_UWP)
     if (void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window),
                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
         SetWindowPos(static_cast<HWND>(hwnd), HWND_BOTTOM, 0, 0, 0, 0,

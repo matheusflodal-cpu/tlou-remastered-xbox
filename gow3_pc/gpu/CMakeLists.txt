@@ -188,6 +188,9 @@ add_library(gow3gpu ${GOW3GPU_KIND} ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM
 add_dependencies(gow3gpu host_shaders)
 if (GOW3_UWP)
     target_sources(gow3gpu PRIVATE ../uwp/sdl/uwp_sdl.cpp)
+    # No clipboard (USER32) or "open in browser" (SHELL32) in ImGui: those DLLs are desktop-only.
+    target_compile_definitions(gow3gpu PRIVATE IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS
+        IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 endif()
 # In-game settings menu: Dear ImGui (third_party/imgui, MIT) with its Vulkan backend, and an
 # embedded Cyrillic font (third_party/fonts).
@@ -247,7 +250,10 @@ if (WIN32)
     # (../uwp/uwp_entry.c: gow3_uwp_run); probe.c's main becomes gow3_probe_main there.
     if (GOW3_UWP)
         add_library(gow3-runtime SHARED ../src/probe.c ${GOW3_RUNTIME} ../src/compat_win.c ../src/cpu_check.c
-            ../src/red_zone.c ../uwp/uwp_platform.c ../uwp/uwp_entry.c)
+            ../src/red_zone.c ../uwp/uwp_platform.c ../uwp/uwp_entry.c
+            ../uwp/uwp_vulkan_forward.cpp)
+        set_source_files_properties(../uwp/uwp_vulkan_forward.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/shim;${CMAKE_CURRENT_SOURCE_DIR}/shadps4")
         set_target_properties(gow3-runtime PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF PREFIX "")
         set_source_files_properties(../src/probe.c PROPERTIES COMPILE_DEFINITIONS main=gow3_probe_main)
         target_compile_options(gow3-runtime PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)

@@ -19,5 +19,9 @@
 #include <vulkan/vulkan.hpp>
 #pragma clang diagnostic pop
 
+#ifdef GOW3_UWP
+extern "C" void gow3_uwp_update_vulkan_forwards(); // ../uwp/uwp_vulkan_forward.cpp
+#endif
+
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
