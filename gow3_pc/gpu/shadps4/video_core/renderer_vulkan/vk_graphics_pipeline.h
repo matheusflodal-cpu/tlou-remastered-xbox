@@ -9,6 +9,7 @@
 #include <xxhash.h>
 
 #include "shader_recompiler/frontend/fetch_shader.h"
+#include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/regs_primitive.h"
