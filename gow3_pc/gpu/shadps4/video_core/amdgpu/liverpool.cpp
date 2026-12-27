@@ -895,16 +895,16 @@ static s64 ResultsClockNs() {
         .count();
 }
 static constexpr s64 ResultsHoldNs = 3'000'000;
+static std::atomic<s64> g_results_sent{0};
 static bool FlushResultsNow(Vulkan::Rasterizer&) {
 #ifdef GOW3_UWP
-    static s64 last_flush = 0; // the draw recording thread
     const s64 now = ResultsClockNs();
-    if (now - last_flush < ResultsHoldNs) {
+    if (now - g_results_sent.load(std::memory_order_relaxed) < ResultsHoldNs) {
         s64 none = 0;
         g_results_held.compare_exchange_strong(none, now, std::memory_order_relaxed);
         return false;
     }
-    last_flush = now;
+    g_results_sent.store(now, std::memory_order_relaxed);
     g_results_held.store(0, std::memory_order_relaxed);
 #endif
     return true;
@@ -916,6 +916,7 @@ static bool ResultsDue() {
 static void SendHeldResults(Vulkan::Rasterizer& rasterizer, const u8*) {
     if (g_results_held.exchange(0, std::memory_order_relaxed) != 0 &&
         rasterizer.GetBufferCache().HasUnsubmittedReadback()) {
+        g_results_sent.store(ResultsClockNs(), std::memory_order_relaxed);
         rasterizer.Flush();
     }
 }

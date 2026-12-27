@@ -615,6 +615,63 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     });
 }
 
+bool TextureCache::DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes,
+                                  std::string& layout) {
+    if (!image_id || !slot_images.is_allocated(image_id)) {
+        return false;
+    }
+    Image& image = slot_images[image_id];
+    const auto& info = image.info;
+    const u32 block_bytes = info.num_bits / 8;
+    if (info.guest_address != address || info.props.is_depth || info.num_samples > 1 || !block_bytes ||
+        256 % block_bytes != 0) {
+        return false;
+    }
+    const u32 dim = info.props.is_block ? 4 : 1;
+    const bool crop = info.resources.levels == 1 && info.size.width >= 512 && info.size.height >= 512;
+    boost::container::small_vector<vk::BufferImageCopy, 16> copies;
+    u64 size = 0;
+    layout = fmt::format("flags {:#x} {} {}x{} mips {} layers {}", u32(image.flags),
+                         vk::to_string(info.pixel_format), info.size.width, info.size.height,
+                         info.resources.levels, info.resources.layers);
+    for (u32 m = 0; m < info.resources.levels; ++m) {
+        const u32 width = crop ? 256 : std::max(info.size.width >> m, 1u);
+        const u32 height = crop ? 256 : std::max(info.size.height >> m, 1u);
+        const u32 depth = info.props.is_volume ? std::max(info.size.depth >> m, 1u) : 1u;
+        const u32 blocks_x = (width + dim - 1) / dim, blocks_y = (height + dim - 1) / dim;
+        const u32 pitch = Common::AlignUp(blocks_x * block_bytes, 256u);
+        const s32 x = crop ? s32(info.size.width / 2 - 128) & ~7 : 0;
+        const s32 y = crop ? s32(info.size.height / 2 - 128) & ~7 : 0;
+        size = Common::AlignUp(size, u64{512});
+        copies.push_back({
+            .bufferOffset = size,
+            .bufferRowLength = pitch / block_bytes * dim,
+            .bufferImageHeight = blocks_y * dim,
+            .imageSubresource = {.aspectMask = vk::ImageAspectFlagBits::eColor,
+                                 .mipLevel = m,
+                                 .baseArrayLayer = 0,
+                                 .layerCount = info.resources.layers},
+            .imageOffset = {x, y, 0},
+            .imageExtent = {width, height, depth},
+        });
+        layout += fmt::format("; mip {} at {:#x} pitch {} rows {}", m, size, pitch, blocks_y);
+        size += u64(pitch) * blocks_y * depth * info.resources.layers;
+    }
+    if (size > 24_MB) {
+        return false;
+    }
+    const auto download = runtime.GetStagingPool().Request(size, MemoryType::HostCached, 512, true);
+    for (auto& copy : copies) {
+        copy.bufferOffset += download.offset;
+    }
+    runtime.DownloadImage(&image, download.buffer, copies);
+    scheduler.Finish();
+    download.Invalidate();
+    bytes.assign(download.mapped, download.mapped + size);
+    runtime.GetStagingPool().FreeDeferred(download);
+    return true;
+}
+
 size_t TextureCache::DebugInvalidateAll() {
     std::scoped_lock lock{mutex};
     size_t count = 0;

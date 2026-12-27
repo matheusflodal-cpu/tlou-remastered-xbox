@@ -2722,9 +2722,18 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
     if (PixelProbe::Active()) [[unlikely]] {
+        std::vector<std::pair<VideoCore::ImageId, VAddr>> probe_images;
+        for (const VideoCore::ImageId id : bound_images) {
+            probe_images.emplace_back(id, texture_cache.GetImage(id).info.guest_address);
+        }
+        for (u32 i = 0; i < state.num_color_attachments; ++i) {
+            if (const auto id = cb_descs[i].first) {
+                probe_images.emplace_back(id, texture_cache.GetImage(id).info.guest_address);
+            }
+        }
         if (const auto slot = PixelProbe::Draw(
                 instance, state, vs_info, pipeline->GetStages()[u32(Shader::SwStage::Fragment)],
-                num_indices, num_instances)) {
+                num_indices, num_instances, std::move(probe_images))) {
             // The centre of the picture first, counted; the whole draw follows as always.
             scheduler.Record([=, scissors = scheduler.GetDynamicState().scissors](vk::CommandBuffer cmdbuf) {
                 cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
@@ -3568,7 +3577,11 @@ void Rasterizer::OnSubmit() {
         std::filesystem::remove(retexture, ec);
         std::printf("Texture cache: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
     }
-    if (PixelProbe::Poll(instance, scheduler)) {
+    if (PixelProbe::Poll(instance, scheduler,
+                         [this](VideoCore::ImageId id, VAddr address, std::vector<u8>& bytes,
+                                std::string& layout) {
+                             return texture_cache.DebugReadImage(id, address, bytes, layout);
+                         })) {
         std::printf("Pixel probe: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
     }
     texture_cache.RunGarbageCollector();

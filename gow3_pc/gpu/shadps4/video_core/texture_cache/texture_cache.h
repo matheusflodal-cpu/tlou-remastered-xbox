@@ -122,6 +122,9 @@ public:
     /// Diagnostics: re-read every texture not written by the GPU from guest memory on its
     /// next use (as if the CPU had written all of them). Returns the number of images.
     size_t DebugInvalidateAll();
+    /// Diagnostics (PixelProbe): the image as the GPU has it, every mip and layer (rows 256 bytes apart,
+    /// mips 512-byte aligned); of a screen-sized one the 256x256 texels in its middle. Waits for the GPU.
+    bool DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes, std::string& layout);
 
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size);

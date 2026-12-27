@@ -47,11 +47,17 @@ struct DrawRecord {
     std::vector<AmdGpu::Sampler> samplers;
     std::vector<Constants> vs_buffers, ps_buffers;
     std::vector<u32> ps_user_data;
+    std::vector<std::pair<VideoCore::ImageId, VAddr>> images;
     u64 samples{};
 };
 struct Session {
     std::vector<DrawRecord> draws;
     std::set<u64> dispatches;
+    struct Readback {
+        std::string name, layout;
+        std::vector<u8> bytes;
+    };
+    std::vector<Readback> readbacks;
 };
 
 std::unique_ptr<Session> session;
@@ -173,6 +179,10 @@ void Write(std::unique_ptr<Session> done) {
             }
         }
     }
+    for (const auto& r : done->readbacks) {
+        text += r.name + ": " + r.layout + "\n";
+        Put(file, r.name, r.bytes.data(), r.bytes.size());
+    }
     text += "dispatches";
     for (const u64 cs : done->dispatches) {
         text += fmt::format(" {:016x}", cs);
@@ -209,7 +219,8 @@ void Write(std::unique_ptr<Session> done) {
 
 PixelProbe::Slot PixelProbe::Draw(const Instance& instance, const RenderState& state,
                                   const Shader::Info& vs, const Shader::Info* ps, u32 num_indices,
-                                  u32 num_instances) {
+                                  u32 num_instances,
+                                  std::vector<std::pair<VideoCore::ImageId, VAddr>> images) {
     if (stage != Recording || !session || !ps || !state.num_color_attachments || state.width < 1280 ||
         num_indices <= 6 || session->draws.size() >= MaxDraws) {
         return {};
@@ -236,6 +247,7 @@ PixelProbe::Slot PixelProbe::Draw(const Instance& instance, const RenderState& s
     d.ps_buffers = Copy(*ps);
     const auto flat = ps->FlatUserData();
     d.ps_user_data.assign(flat.begin(), flat.end());
+    d.images = std::move(images);
     session->draws.push_back(std::move(d));
     return {*pool, static_cast<u32>(session->draws.size() - 1),
             vk::Rect2D{{state.width / 2 - 4, state.height / 2 - 4}, {8, 8}}};
@@ -247,7 +259,7 @@ void PixelProbe::Dispatch(u64 cs_hash) {
     }
 }
 
-bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler) {
+bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::steady_clock::now();
     const auto device = instance.GetDevice();
@@ -301,6 +313,23 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler) {
             if (device.getQueryPoolResults(*pool, i, 1, sizeof(samples), &samples, sizeof(samples),
                                            vk::QueryResultFlagBits::e64) == vk::Result::eSuccess) {
                 session->draws[i].samples = samples;
+            }
+        }
+        {
+            // The same images on the GPU: with the bytes above it shows which side is wrong.
+            std::set<VAddr> seen;
+            u64 total = 0;
+            for (auto d = session->draws.rbegin(); d != session->draws.rend(); ++d) {
+                for (const auto& [id, address] : d->images) {
+                    if (!d->samples || total > (48ull << 20) || !seen.insert(address).second) {
+                        continue;
+                    }
+                    Session::Readback r{.name = fmt::format("gpu_{:x}.bin", address)};
+                    if (read(id, address, r.bytes, r.layout)) {
+                        total += r.bytes.size();
+                        session->readbacks.push_back(std::move(r));
+                    }
+                }
             }
         }
         writer_state.store(1, std::memory_order_relaxed);

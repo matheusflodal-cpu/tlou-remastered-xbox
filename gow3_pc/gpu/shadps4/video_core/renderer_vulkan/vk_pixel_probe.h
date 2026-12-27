@@ -3,8 +3,13 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/texture_cache/types.h"
 
 namespace Shader {
 struct Info;
@@ -36,10 +41,13 @@ public:
     }
     /// The draw recording thread, before the draw is recorded.
     static Slot Draw(const Instance& instance, const RenderState& state, const Shader::Info& vs,
-                     const Shader::Info* ps, u32 num_indices, u32 num_instances);
+                     const Shader::Info* ps, u32 num_indices, u32 num_instances,
+                     std::vector<std::pair<VideoCore::ImageId, VAddr>> images);
     static void Dispatch(u64 cs_hash);
+    /// Reads an image back from the GPU: bytes and a description of their layout.
+    using ReadImage = std::function<bool(VideoCore::ImageId, VAddr, std::vector<u8>&, std::string&)>;
     /// Once per guest submission, with nothing left to record. True: read all textures again.
-    static bool Poll(const Instance& instance, Scheduler& scheduler);
+    static bool Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read);
 
 private:
     static inline std::atomic<bool> active{false};
