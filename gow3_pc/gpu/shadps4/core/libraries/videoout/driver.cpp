@@ -679,6 +679,9 @@ void VideoOutDriver::Flip(const Request& req) {
                             static_cast<unsigned long long>(Gow3Stats::arena_released_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::image_bytes.load() >> 20),
                             static_cast<unsigned long long>(Gow3Stats::images_live.load()));
+#ifdef GOW3_UWP
+                Vulkan::ReportAllocations(instance);
+#endif
             }
             presenter->GetRasterizer().GetPipelineCache().ReportCompilerStats();
             Vulkan::WaitDiagnostics::Report();

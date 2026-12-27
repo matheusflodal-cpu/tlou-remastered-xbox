@@ -46,7 +46,11 @@ static constexpr u32 ShaderMetaVersion = 13u; // gow3: the hash of the binary it
 /// gow3 21 Oct 2026: metas of earlier builds (no binary hash) still load when their binary was
 /// written together with them (DataBase::WrittenTogether).
 static constexpr u32 LegacyShaderMetaVersion = 12u; // BufferResource::access_extent
+#ifdef GOW3_UWP
+static constexpr u32 PipelineKeyVersion = 5u + 1001u; // rectangles through geometry shaders
+#else
 static constexpr u32 PipelineKeyVersion = 5u; // gow3: Info layout (ImageResource::needs_native)
+#endif
 /// gow3 10 Nov 2026: starts the trailing WorkgroupSplit record of a compute shader's meta
 /// ("WGSP"); older metas end without it (or with zero padding).
 static constexpr u32 WorkgroupSplitMagic = 0x50534757u;

@@ -19,6 +19,8 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
+#include <cstring>
+#include <map>
 #include <vk_mem_alloc.h>
 
 namespace VideoCore {
@@ -1302,5 +1304,42 @@ vk::Format Instance::GetSupportedFormat(const vk::Format format,
     }
     return format;
 }
+
+#ifdef GOW3_UWP
+/// What the driver's memory consists of: totals every report, the sizes of 1 MiB and more every 30 s.
+void ReportAllocations(const Instance& instance) {
+    VmaTotalStatistics stats{};
+    vmaCalculateStatistics(instance.GetAllocator(), &stats);
+    const auto& total = stats.total.statistics;
+    std::printf("GPU memory: %u blocks of %llu MiB hold %u allocations of %llu MiB\n", total.blockCount,
+                static_cast<unsigned long long>(total.blockBytes >> 20), total.allocationCount,
+                static_cast<unsigned long long>(total.allocationBytes >> 20));
+    static u32 reports = 0;
+    if (reports++ % 6) {
+        return;
+    }
+    char* text = nullptr;
+    vmaBuildStatsString(instance.GetAllocator(), &text, VK_TRUE);
+    std::map<std::pair<std::string, u64>, u32> sizes;
+    for (const char* at = text; at && (at = std::strstr(at, "\"Type\": \""));) {
+        at += 9;
+        const char* end = std::strchr(at, '"');
+        const char* size = end ? std::strstr(end, "\"Size\": ") : nullptr;
+        if (!size) {
+            break;
+        }
+        const u64 bytes = std::strtoull(size + 8, nullptr, 10);
+        if (bytes >= (u64{1} << 20)) {
+            ++sizes[{std::string(at, end), bytes >> 20}];
+        }
+        at = end;
+    }
+    vmaFreeStatsString(instance.GetAllocator(), text);
+    for (const auto& [key, count] : sizes) {
+        std::printf("GPU memory: %u x %s of %llu MiB\n", count, key.first.c_str(),
+                    static_cast<unsigned long long>(key.second));
+    }
+}
+#endif
 
 } // namespace Vulkan

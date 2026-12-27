@@ -253,7 +253,9 @@ static int host_map(uintptr_t address,uint64_t size,int prot,int reserved,uint64
     int pageable=0;
     if(size>=(UINT64_C(256)<<20) && offset<POOL_SIZE && !(prot&PROT_EXEC))
         for(unsigned i=0;i<LIMIT;++i)
-            if(blocks[i].used && blocks[i].type==3 && blocks[i].start<=offset && offset-blocks[i].start<blocks[i].size) { pageable=1; break; }
+            /* 1: the block the CPU rarely reads (type 3) goes to the disk first; 2: the game's own
+             * heap, only when nothing of the first is left. */
+            if(blocks[i].used && blocks[i].start<=offset && offset-blocks[i].start<blocks[i].size) { pageable=blocks[i].type==3 ? 1 : 2; break; }
     for(uint64_t n=0;n<size;n+=PAGE) {
         UwpPage *page=uwp_page(address+n);
         if(page->mapped) uwp_detach(page,1);

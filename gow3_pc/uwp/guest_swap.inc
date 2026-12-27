@@ -192,13 +192,12 @@ static int uwp_swap_protect(UwpPage *page,unsigned index,int prot) {
     page->protection[index]=prot;
     return 1;
 }
-static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views) {
-    if(!uwp_swap_open()) return 0;
+static uint64_t uwp_swap_page_out_kind(uint64_t bytes,UwpPage *exclude,int include_views,int pageable) {
     uint64_t released=0;
     for(size_t scanned=0;scanned<uwp_count && released<bytes;++scanned) {
         if(uwp_swap_cursor>=uwp_count) uwp_swap_cursor=0;
         UwpPage *page=&uwp_pages[uwp_swap_cursor++];
-        if(page==exclude || !page->mapped || !page->pageable || (page->kind!=1&&page->kind!=3)) continue;
+        if(page==exclude || !page->mapped || page->pageable!=pageable || (page->kind!=1&&page->kind!=3)) continue;
         if((page->kind==1 && !page->committed) || (page->kind==3 && !include_views)) continue;
         UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         if(physical->pinned || physical->references!=1 || physical->section) continue;
@@ -229,6 +228,12 @@ static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int inc
     }
     return released;
 }
+static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views) {
+    if(!uwp_swap_open()) return 0;
+    uint64_t released=uwp_swap_page_out_kind(bytes,exclude,include_views,1);
+    if(released<bytes) released+=uwp_swap_page_out_kind(bytes-released,exclude,include_views,2);
+    return released;
+}
 static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
     read_lock();
     AcquireSRWLockExclusive(&uwp_commit_lock);
@@ -240,10 +245,14 @@ static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
 uint64_t runtime_memory_page_out(uint64_t bytes) { return uwp_swap_reclaim(bytes,1); }
 static void uwp_swap_report(void) {
     read_lock(); AcquireSRWLockExclusive(&uwp_commit_lock);
-    uint64_t resident=0,pinned=0;
+    uint64_t resident=0,pinned=0,heap=0,fixed=0;
     for(size_t i=0;i<uwp_count;++i) {
         const UwpPage *page=&uwp_pages[i];
-        if(!page->mapped || !page->pageable) continue;
+        if(!page->mapped) continue;
+        if(page->pageable!=1) {
+            if(page->kind==1 && page->committed) *(page->pageable ? &heap : &fixed)+=PAGE;
+            continue;
+        }
         if(uwp_physical[page->physical/PAGE].pinned) pinned+=PAGE;
         else if(page->kind==1 && page->committed) resident+=PAGE;
     }
@@ -251,11 +260,12 @@ static void uwp_swap_report(void) {
     uint64_t checks=uwp_swap_hash_checks,errors=uwp_swap_hash_errors,evictions=uwp_swap_view_evictions;
     ReleaseSRWLockExclusive(&uwp_commit_lock); read_unlock();
     const char *profile=getenv("GOW3_IO_STATS");
-    if(!out&&!(profile&&*profile=='1')) return;
+    static unsigned reports;
+    if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
     printf("UWP swap: out=%" PRIu64 " in=%" PRIu64 " disk=%" PRIu64 " views=%" PRIu64
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 "\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions);
-    printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " MiB\n",resident>>20,pinned>>20);
+    printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
     (void)unused;

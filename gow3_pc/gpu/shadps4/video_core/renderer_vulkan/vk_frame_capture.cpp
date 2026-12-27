@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <format>
@@ -124,7 +125,11 @@ void Write(VAddr presented) {
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
     static u32 sequence = 0;
     const std::string path = (dir / std::format("frame_{}_{}.txt", stamp, ++sequence)).string();
+#ifdef GOW3_UWP
+    FILE* f = stdout; // boot.log is what comes back from the console
+#else
     FILE* f = std::fopen(path.c_str(), "w");
+#endif
     if (!f) {
         std::printf("Frame capture: cannot write %s\n", path.c_str());
         SetResult("Capture failed: cannot write " + path);
@@ -156,10 +161,16 @@ void Write(VAddr presented) {
             std::fprintf(f, "  note: %s\n", e.note.c_str());
         }
         for (const auto& b : e.buffers) {
+#ifdef GOW3_UWP
+            std::fprintf(f, "%s\n", b.substr(0, b.find('\n')).c_str());
+#else
             std::fprintf(f, "%s\n", b.c_str());
+#endif
         }
     }
-    std::fclose(f);
+    if (f != stdout) {
+        std::fclose(f);
+    }
     std::printf("Frame capture: %zu passes written to %s\n", entries.size(), path.c_str());
     SetResult(std::format("Frame captured ({} passes): {}", entries.size(), path));
 }
@@ -185,6 +196,18 @@ void FrameCapture::OnFlip(VAddr presented_address) {
         last_poll = now;
         return true;
     };
+#ifdef GOW3_UWP
+    // GOW3_CAPTURE_AT=<seconds>,...: captures at these times after the first flip, into boot.log.
+    static const auto first_flip = std::chrono::steady_clock::now();
+    static const char* at = std::getenv("GOW3_CAPTURE_AT");
+    if (!arm && at && *at &&
+        std::chrono::steady_clock::now() - first_flip >= std::chrono::seconds(std::atoi(at))) {
+        at = std::strchr(at, ',');
+        at = at ? at + 1 : nullptr;
+        capture_passes_override.store(500, std::memory_order_relaxed);
+        arm = true;
+    }
+#endif
     if (!arm && trigger && poll_due() && std::filesystem::exists(trigger)) {
         std::error_code ec;
         // A number in the trigger file overrides GOW3_CAPTURE_PASSES for this capture.

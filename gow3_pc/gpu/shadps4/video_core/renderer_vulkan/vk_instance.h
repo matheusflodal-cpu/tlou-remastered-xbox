@@ -646,4 +646,8 @@ private:
     std::vector<size_t> valid_heaps;
 };
 
+#ifdef GOW3_UWP
+void ReportAllocations(const Instance& instance);
+#endif
+
 } // namespace Vulkan
