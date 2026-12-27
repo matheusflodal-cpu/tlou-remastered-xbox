@@ -277,8 +277,8 @@ static void *uwp_pager(void *unused) {
         uint64_t limit=gow3_uwp_app_memory_limit(),used=gow3_uwp_app_memory_usage();
         uint64_t out=0;
         if(limit>(UINT64_C(1024)<<20)) {
-            if(used>limit-(UINT64_C(320)<<20)) draining=1;
-            if(used<=limit-(UINT64_C(448)<<20)) draining=0;
+            if(used>limit-(UINT64_C(512)<<20)) draining=1;
+            if(used<=limit-(UINT64_C(640)<<20)) draining=0;
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
             // Small steps: the lock is held for each, and faults and the GPU's reads wait for it.
@@ -305,5 +305,5 @@ void runtime_memory_start_paging(void) {
     pthread_t thread;
     if(pthread_create(&thread,NULL,uwp_pager,NULL)) uwp_fail("pager thread",0);
     pthread_detach(thread); uwp_swap_started=1;
-    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=320 MiB\n",gow3_uwp_app_memory_limit()>>20);
+    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=512 MiB\n",gow3_uwp_app_memory_limit()>>20);
 }

@@ -3681,6 +3681,9 @@ void Rasterizer::SyncDmaMemory(const Shader::Info* stage) {
         for (const VAddr base : bases) {
             if (IsMapped(base, window)) {
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(base, static_cast<u32>(window), false);
+#ifdef GOW3_UWP
+                needs_barrier |= buffer_cache.MapForShaders(base, window);
+#endif
                 if (std::ranges::find(dma_read_arenas, buffer) == dma_read_arenas.end()) {
                     dma_read_arenas.push_back(buffer);
                 }
@@ -4714,6 +4717,16 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     if (uses_dma) {
         SyncDmaMemory(dma_stage);
         fault_process_pending = true;
+#ifdef GOW3_UWP
+        // The views were taken before the memory this draw reads was mapped.
+        for (auto& write : set_writes) {
+            if (write.descriptorType == vk::DescriptorType::eStorageBuffer &&
+                write.descriptorCount == Shader::NUM_DMA_BUFFERS) {
+                const auto views = buffer_cache.GetDmaViews();
+                std::ranges::copy(views, const_cast<vk::DescriptorBufferInfo*>(write.pBufferInfo));
+            }
+        }
+#endif
     }
 
 #ifdef GOW3_UWP

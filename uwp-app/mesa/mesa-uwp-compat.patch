@@ -501,3 +501,15 @@ index 011abb7..41a0d30 100644
  void
  d3d12_enable_debug_layer(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory)
  {
+diff --git a/src/util/uwp_util.cpp b/src/util/uwp_util.cpp
+--- a/src/util/uwp_util.cpp
++++ b/src/util/uwp_util.cpp
+@@ -246,7 +246,7 @@
+    try {
+       const auto used = winrt::Windows::System::MemoryManager::AppMemoryUsage();
+       const auto limit = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit();
+-      return limit && (used >= limit || limit - used < (512ull << 20));
++      return limit && (used >= limit || limit - used < (900ull << 20));
+    } catch (...) {
+       return true;
+    }

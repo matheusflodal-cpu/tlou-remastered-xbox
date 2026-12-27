@@ -126,8 +126,14 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 #endif
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
+#ifdef GOW3_UWP
+        // Of its own, so that a guest buffer given back frees its memory at once.
+        const VmaAllocationCreateFlags bda_flag =
+            buffer_ci.size >= 4_MB ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+#else
         const VmaAllocationCreateFlags bda_flag =
             with_bda ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+#endif
         const VmaAllocationCreateInfo alloc_ci = {
             .flags =
                 VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | bda_flag | MemoryUsageVmaFlags(mem_type),

@@ -230,6 +230,9 @@ void FaultManager::ProcessFaultBuffer() {
             ASSERT_MSG((end - start) <= std::numeric_limits<u32>::max(),
                        "Buffer size is too large");
             (void)buffer_cache.ObtainBuffer(start, end - start, false);
+#ifdef GOW3_UWP
+            (void)buffer_cache.MapForShaders(start, end - start);
+#endif
         });
         fault_areas[area] = 0;
     });

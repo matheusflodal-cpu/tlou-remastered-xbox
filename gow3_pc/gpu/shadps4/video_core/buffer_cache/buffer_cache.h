@@ -113,9 +113,10 @@ class BufferCache {
     // gow3: arena pages are 4 GiB unless the driver's buffer size limit is lower (AMD's
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
 #ifdef GOW3_UWP
-    // Ordinary buffers, fully backed: small pages, joined when a request spans several.
-    static constexpr u64 MAX_ARENA_PAGE_BITS = 24;
-    static constexpr u64 MIN_ARENA_PAGE_BITS = 24;
+    // Ordinary buffers, fully backed: small pages, joined when a request spans several. Geometry lies
+    // scattered between textures (which do not come here), so 16 MiB pages were mostly unused.
+    static constexpr u64 MAX_ARENA_PAGE_BITS = 22;
+    static constexpr u64 MIN_ARENA_PAGE_BITS = 22;
 #else
     static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
@@ -146,6 +147,9 @@ public:
 #ifdef GOW3_UWP
     /// The buffers the page table's entries point into, for BufferType::DmaBuffers.
     std::array<vk::DescriptorBufferInfo, Shader::NUM_DMA_BUFFERS> GetDmaViews() const;
+    /// Makes resident guest memory reachable for shaders that read it by address. True when the
+    /// page table or the views changed.
+    bool MapForShaders(VAddr address, u64 size);
     /// Frees the arenas a bigger one replaced once the GPU no longer reads them. Only between draws.
     void ReleaseRetiredArenas();
     [[nodiscard]] bool HasRetiredArenas() const noexcept {
@@ -600,6 +604,10 @@ private:
     std::array<DenseView, Shader::NUM_DMA_BUFFERS> dense_views{};
     std::unordered_map<u64, u32> dense_slots; ///< arena page -> index in dense_views
     std::vector<u32> dense_free_slots;
+    std::array<u32, Shader::NUM_DMA_BUFFERS> dense_slot_use{}; ///< second of the last MapForShaders
+    std::array<u64, Shader::NUM_DMA_BUFFERS> dense_slot_page{};
+    /// Page table entries of the resident blocks in [first_block, end_block).
+    void WriteTableEntries(u64 first_block, u64 end_block);
     /// The second (since the start) each arena page was last asked for.
     std::vector<u32> dense_last_use;
     u32 dense_now = 1, dense_next_sweep = 0;

@@ -480,7 +480,10 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
         chunk->Execute(current_cmdbuf);
         {
             std::scoped_lock lk{recorder_mutex};
-            free_chunks.push_back(std::move(chunk));
+#ifdef GOW3_UWP
+            if (free_chunks.size() < 128) // 128 KiB each; over a thousand were kept after a burst
+#endif
+                free_chunks.push_back(std::move(chunk));
             recorder_busy = false;
             if (recorder_queue.empty()) {
                 recorder_idle_cv.notify_all();
