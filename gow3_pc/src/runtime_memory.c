@@ -369,6 +369,36 @@ static void host_discard(uint64_t phys, uint64_t size) { memset(backing_base+phy
  * file fail at start (error 1450) whenever other programs were open. When the commit limit is
  * reached, Windows grows a system-managed page file a moment later: retry for up to 10 s.
  * Committed pages stay committed (a section's pages cannot be decommitted). */
+#ifdef GOW3_UWP
+/* What the console still gives when a commit is refused: section pages and private pages, in 64 MiB
+ * steps, each until the first refusal. The private pages are released again. */
+static void commit_probe(uint64_t phys, uint64_t size) {
+    const uint64_t step=UINT64_C(64)<<20;
+    MEMORYSTATUSEX status={.dwLength=sizeof(status)};
+    if (GlobalMemoryStatusEx(&status))
+        printf("Memory probe: physical %" PRIu64 " of %" PRIu64 " MiB free, commit %" PRIu64 " of %" PRIu64 " MiB free\n",
+               (uint64_t)status.ullAvailPhys>>20,(uint64_t)status.ullTotalPhys>>20,
+               (uint64_t)status.ullAvailPageFile>>20,(uint64_t)status.ullTotalPageFile>>20);
+    void *blocks_[64]; unsigned n=0;
+    while (n<64 && (blocks_[n]=VirtualAlloc(NULL,step,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE))) ++n;
+    printf("Memory probe: %u x 64 MiB of private pages, then error %lu\n",n,n<64 ? GetLastError() : 0ul);
+    if (GlobalMemoryStatusEx(&status))
+        printf("Memory probe: with them, physical %" PRIu64 " MiB free, commit %" PRIu64 " MiB free\n",
+               (uint64_t)status.ullAvailPhys>>20,(uint64_t)status.ullAvailPageFile>>20);
+    while (n) VirtualFree(blocks_[--n],0,MEM_RELEASE);
+    uint64_t at=0;
+    while (at<size) {
+        uint64_t part=size-at<step ? size-at : step;
+        if (!VirtualAlloc(backing_base+phys+at,part,MEM_COMMIT,PAGE_READWRITE)) break;
+        at+=part;
+    }
+    printf("Memory probe: %" PRIu64 " of %" PRIu64 " MiB of section pages, then error %lu\n",at>>20,size>>20,at<size ? GetLastError() : 0ul);
+    if (GlobalMemoryStatusEx(&status))
+        printf("Memory probe: with them, physical %" PRIu64 " MiB free, commit %" PRIu64 " MiB free\n",
+               (uint64_t)status.ullAvailPhys>>20,(uint64_t)status.ullAvailPageFile>>20);
+    fflush(stdout);
+}
+#endif
 static int host_commit(uint64_t phys, uint64_t size) {
     for (int attempt=0;;++attempt) {
         if (VirtualAlloc(backing_base+phys,size,MEM_COMMIT,PAGE_READWRITE)) {
@@ -380,6 +410,9 @@ static int host_commit(uint64_t phys, uint64_t size) {
             fprintf(stderr,"Runtime: cannot commit %" PRIu64 " MiB of guest memory (error %lu); is the page file large enough?\n",size>>20,error);
             return -1;
         }
+#ifdef GOW3_UWP
+        if (!attempt) { commit_probe(phys,size); if (VirtualAlloc(backing_base+phys,size,MEM_COMMIT,PAGE_READWRITE)) return 0; }
+#endif
         if (!attempt) printf("Runtime: commit limit reached (%" PRIu64 " MiB of guest memory, error %lu): waiting for the page file to grow\n",size>>20,error);
         /* Not while holding the region table: every GPU upload and tracked-page fault waits on
          * it. The caller's range is claimed already (block or flexible bits). */
