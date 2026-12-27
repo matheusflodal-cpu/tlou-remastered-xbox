@@ -120,6 +120,22 @@ function StateFile($Package, [string]$Name) {
     @{ knownfolderid = 'LocalAppData'; packagefullname = $Package.PackageFullName; path = '\LocalState'; filename = $Name }
 }
 
+# What the picture probe wrote (LB + RB + D-pad down in the game), when there is one.
+function CopyProbe($Package, [string]$Folder) {
+    $file = Join-Path $Folder 'probe.bin'
+    $from = StateFile $Package 'probe.bin'
+    $from.path = '\LocalState\user'
+    try {
+        $answer = Portal GET '/api/filesystem/apps/file' $from $file -Seconds 900
+        if ($answer.Status -eq 200 -and $answer.Curl -eq 0) {
+            Say 'probe.bin copied'
+            [void](Portal DELETE '/api/filesystem/apps/file' $from)
+            return
+        }
+    } catch { }
+    Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+}
+
 function TrySend([string[]]$Files) {
     $answer = Portal POST "$script:Base/package" @{ package = [IO.Path]::GetFileName($Files[0]) } '' $Files 600
     if ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status), curl $($answer.Curl)"; return $false }
@@ -174,6 +190,7 @@ function CopyLogs($Package, [string]$Folder) {
             if (!$whole) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
         }
     } catch { $whole = $false }
+    if ($whole) { CopyProbe $Package $Folder }
     return $whole
 }
 
@@ -327,6 +344,7 @@ if ($LogsOnly) {
         $answer = Portal GET '/api/filesystem/apps/file' (StateFile $found $name) $file
         if ($answer.Status -eq 200) { Say "$name copied" } else { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue; Say "$name not copied (HTTP $($answer.Status))" }
     }
+    CopyProbe $found $out
     Say "logs saved in $out"
     return
 }

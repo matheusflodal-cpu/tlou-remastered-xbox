@@ -229,6 +229,9 @@ void FrameCapture::OnFlip(VAddr presented_address) {
 
 void FrameCapture::Request() {
     SetResult("Capturing the next frame...");
+#ifdef GOW3_UWP
+    capture_passes_override.store(500, std::memory_order_relaxed); // the game's frames have no other end
+#endif
     requested.store(true, std::memory_order_release);
 }
 

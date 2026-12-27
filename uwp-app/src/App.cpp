@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.50 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.51 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -772,6 +772,25 @@ private:
         }
     }
 
+    // LB + RB + D-pad down for a second: what is drawn at the centre of the picture goes to
+    // LocalState\user\probe.bin (gow3_pc, vk_pixel_probe.cpp).
+    void ProbeComboCheck(std::chrono::steady_clock::time_point now) {
+        constexpr uint32_t combo = GOW3_UWP_PAD_LEFT_SHOULDER | GOW3_UWP_PAD_RIGHT_SHOULDER | GOW3_UWP_PAD_DPAD_DOWN;
+        gow3_uwp_gamepad pad{};
+        bool held = false;
+        for (int i = 0; i < 4; ++i) held = held || (input->Gamepad(i, pad) && (pad.buttons & combo) == combo);
+        if (!held) {
+            probe_since = {};
+            probe_asked = false;
+            return;
+        }
+        if (probe_since == std::chrono::steady_clock::time_point{}) probe_since = now;
+        if (probe_asked || now - probe_since < std::chrono::seconds(1)) return;
+        probe_asked = true;
+        std::ofstream(user_dir / L"probe-now.txt") << "1";
+        AppLog("picture probe asked for");
+    }
+
     // View + Menu held for 3 seconds: leave the app, whatever the game is doing. The next start
     // shows the end of boot.log on the TV.
     void QuitComboCheck() {
@@ -782,6 +801,7 @@ private:
             if (input->Gamepad(i, pad) && (pad.buttons & GOW3_UWP_PAD_VIEW) && (pad.buttons & GOW3_UWP_PAD_MENU)) held = true;
         }
         const auto now = std::chrono::steady_clock::now();
+        ProbeComboCheck(now);
         if (!held) {
             quit_since = {};
             return;
@@ -1261,7 +1281,8 @@ private:
 
     HMODULE runtime = nullptr;
     void* guest_range = nullptr;
-    std::chrono::steady_clock::time_point quit_since{};
+    std::chrono::steady_clock::time_point quit_since{}, probe_since{};
+    bool probe_asked = false;
     winrt::Windows::UI::Composition::Compositor compositor{nullptr};
     winrt::Windows::UI::Composition::CompositionTarget target{nullptr};
     winrt::Windows::UI::Composition::SpriteVisual visual{nullptr};

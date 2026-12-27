@@ -317,6 +317,9 @@ bool Liverpool::ServiceQueuedCommands() {
 // gow3 19 Oct 2026 (#47): a C++ exception nothing caught on this thread (memory refused by
 // Windows or the driver, for example) ended the game as "exception 0x20474343", without saying
 // what failed. It is reported with its message now, in the form the launcher shows.
+static bool ResultsDue();
+static void SendHeldResults(Vulkan::Rasterizer& rasterizer, const u8* data);
+
 void Liverpool::Process(std::stop_token stoken) {
     try {
         ProcessLoop(stoken);
@@ -458,6 +461,10 @@ void Liverpool::ProcessLoop(std::stop_token stoken) {
 
         while (num_submits || num_commands) {
             ProcessCommands();
+            if (rasterizer && ResultsDue()) {
+                const u8 none = 0;
+                rasterizer->RunInOrder(SendHeldResults, &none, sizeof(none));
+            }
 
             curr_qid = (curr_qid + 1) % num_mapped_queues;
 
@@ -873,6 +880,43 @@ void SignalEop(const PM4CmdEventWriteEop& eop) {
         [] { SignalEopInterrupt(); });
 }
 
+// Results the guest waits for go to the GPU at once: ~200 submissions a frame in The Last of Us, and
+// at each the draw recording thread waited for the Vulkan recording thread to catch up (a fifth of its
+// time on the Xbox, where that thread is the limit). There, results within a millisecond share one.
+// What was held back goes with the next event after that, from Process (SendHeldResults), or at once
+// when the command thread runs out of work.
+static std::atomic<s64> g_results_held{0}; ///< when the oldest unsent results were queued, 0: none
+static s64 ResultsClockNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+static constexpr s64 ResultsHoldNs = 1'000'000;
+static bool FlushResultsNow(Vulkan::Rasterizer&) {
+#ifdef GOW3_UWP
+    static s64 last_flush = 0; // the draw recording thread
+    const s64 now = ResultsClockNs();
+    if (now - last_flush < ResultsHoldNs) {
+        s64 none = 0;
+        g_results_held.compare_exchange_strong(none, now, std::memory_order_relaxed);
+        return false;
+    }
+    last_flush = now;
+    g_results_held.store(0, std::memory_order_relaxed);
+#endif
+    return true;
+}
+static bool ResultsDue() {
+    const s64 since = g_results_held.load(std::memory_order_relaxed);
+    return since != 0 && ResultsClockNs() - since >= ResultsHoldNs;
+}
+static void SendHeldResults(Vulkan::Rasterizer& rasterizer, const u8*) {
+    if (g_results_held.exchange(0, std::memory_order_relaxed) != 0 &&
+        rasterizer.GetBufferCache().HasUnsubmittedReadback()) {
+        rasterizer.Flush();
+    }
+}
+
 // gow3: end-of-pipe/-shader events run in order with the draws (Rasterizer::RunInOrder: on
 // the draw recording thread when the draw pipeline is in use).
 void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
@@ -895,6 +939,9 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         }
     }
     const auto eop = *reinterpret_cast<const PM4CmdEventWriteEop*>(data);
+    if (ResultsDue()) {
+        SendHeldResults(rasterizer, nullptr);
+    }
     rasterizer.ProcessDownloadImages();
     rasterizer.NoteLabelAfterDma(1);
     const bool results_pending = rasterizer.ReadBackEopResults();
@@ -1018,7 +1065,7 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
                 const char* env = std::getenv("GOW3_RAYCAST_FLUSH");
                 return env && std::string_view{env} == "lazy";
             }();
-            if (results_pending && !lazy_flush) {
+            if (results_pending && !lazy_flush && FlushResultsNow(rasterizer)) {
                 rasterizer.Flush();
             }
             return;
@@ -1069,6 +1116,9 @@ void RunComputeReleaseMem(Vulkan::Rasterizer& rasterizer, const u8* data) {
         return !(env && env[0] == '0');
     }();
     rasterizer.NoteLabelAfterDma(3);
+    if (ResultsDue()) {
+        SendHeldResults(rasterizer, nullptr);
+    }
     const bool results_pending = rasterizer.ReadBackEopResults(true);
     auto& cache = rasterizer.GetBufferCache();
     if (defer && sel != DataSelect::GdsMemStore && (results_pending || cache.HasDeferredSignals())) {
@@ -1094,7 +1144,7 @@ void RunComputeReleaseMem(Vulkan::Rasterizer& rasterizer, const u8* data) {
         if (cache.DeferUntilLastReadback(deferred_signal, label,
                                          qword ? release.packet.DataQWord() : release.packet.DataDWord(),
                                          qword ? 8 : 4)) {
-            if (results_pending) {
+            if (results_pending && FlushResultsNow(rasterizer)) {
                 rasterizer.Flush(); // the GPU starts on them now (RunEventWriteEop)
             }
             return;

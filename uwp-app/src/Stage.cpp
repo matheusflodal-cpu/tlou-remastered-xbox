@@ -208,6 +208,7 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env["GOW3_UWP_SWAP_FILE"] = Utf8((user_dir / L"swap.bin").wstring());
     env.emplace("GOW3_STAGING_KEEP_MB", "32");
     env.emplace("GOW3_UPSCALER", "off");
+    env["GOW3_PROBE_FILE"] = Utf8((user_dir / L"probe-now.txt").wstring());
     env.emplace("GOW3_PROFILE_STACKS", "20"); // where the drawing threads spend their time (boot.log)
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;

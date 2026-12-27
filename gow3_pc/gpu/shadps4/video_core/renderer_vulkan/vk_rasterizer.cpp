@@ -19,6 +19,7 @@
 #include "gow3_toggles.h"
 #include "gow3_watch_range.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_pixel_probe.h"
 #include "common/debug.h"
 #include "common/decoder.h"
 #include "core/debug_state.h"
@@ -2720,6 +2721,25 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
+    if (PixelProbe::Active()) [[unlikely]] {
+        if (const auto slot = PixelProbe::Draw(
+                instance, state, vs_info, pipeline->GetStages()[u32(Shader::SwStage::Fragment)],
+                num_indices, num_instances)) {
+            // The centre of the picture first, counted; the whole draw follows as always.
+            scheduler.Record([=, scissors = scheduler.GetDynamicState().scissors](vk::CommandBuffer cmdbuf) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+                cmdbuf.setScissorWithCount(slot.rect);
+                cmdbuf.beginQuery(slot.pool, slot.index, {});
+                if (is_indexed) {
+                    cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex), first_instance);
+                } else {
+                    cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+                }
+                cmdbuf.endQuery(slot.pool, slot.index);
+                cmdbuf.setScissorWithCount(scissors);
+            });
+        }
+    }
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
@@ -3295,6 +3315,9 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     }
     NoteTracedDispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
     scheduler.Checkpoint("dispatch",cs.pgm_hash);
+    if (PixelProbe::Active()) [[unlikely]] {
+        PixelProbe::Dispatch(cs.pgm_hash);
+    }
     if (FrameCapture::Active()) {
         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
     }
@@ -3544,6 +3567,9 @@ void Rasterizer::OnSubmit() {
         std::error_code ec;
         std::filesystem::remove(retexture, ec);
         std::printf("Texture cache: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
+    }
+    if (PixelProbe::Poll(instance, scheduler)) {
+        std::printf("Pixel probe: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
     }
     texture_cache.RunGarbageCollector();
     runtime.TickFrame();
