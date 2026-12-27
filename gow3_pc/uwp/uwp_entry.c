@@ -16,6 +16,7 @@
 #define EXPORT __declspec(dllexport)
 
 int gow3_probe_main(int argc, char **argv);
+extern IMAGE_DOS_HEADER __ImageBase;
 
 static gow3_uwp_host host_table;
 static int host_set;
@@ -42,15 +43,43 @@ EXPORT int32_t gow3_uwp_setenv(const char *name, const char *value) {
     return 0;
 }
 
+/* The C runtime ends the process at once, with nothing in any log, when a function gets an invalid
+ * argument. Name the caller instead and let the function return its error. */
+static void __cdecl invalid_parameter(const wchar_t *expression, const wchar_t *function, const wchar_t *file,
+                                      unsigned line, uintptr_t reserved) {
+    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
+    static volatile LONG reports;
+    if (InterlockedIncrement(&reports) > 20) return;
+    void *frames[12];
+    const USHORT count = CaptureStackBackTrace(1, 12, frames, NULL);
+    char text[512];
+    int used = snprintf(text, sizeof(text), "UWP: invalid parameter given to the C runtime, called from");
+    for (USHORT i = 0; i < count && used > 0 && used < (int)sizeof(text) - 32; ++i) {
+        HMODULE module = NULL;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)frames[i], &module);
+        used += snprintf(text + used, sizeof(text) - (size_t)used, " %s+0x%llx",
+                         module == (HMODULE)&__ImageBase ? "runtime" : "other",
+                         (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)module));
+    }
+    puts(text);
+}
+
 EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *log_path) {
     if (argc < 2 || !argv) return 2;
+    _set_invalid_parameter_handler(invalid_parameter);
     /* No console in an app: the game's output goes to the log the app shows on failure. */
     if (log_path && *log_path) {
         if (freopen(log_path, "w", stdout)) {
-            setvbuf(stdout, NULL, _IOLBF, 0);
-            /* stderr into the same file, unbuffered, as `> boot.log 2>&1` does on the PC. */
-            _dup2(_fileno(stdout), _fileno(stderr));
-            setvbuf(stderr, NULL, _IONBF, 0);
+            /* Unbuffered: a sudden end keeps every line. (_IOLBF with size 0 is an invalid
+             * parameter in the UCRT, which ends the process without a word.) */
+            setvbuf(stdout, NULL, _IONBF, 0);
+            /* stderr into the same file, as `> boot.log 2>&1` does on the PC. An app has no
+             * console: stderr has no descriptor until it is opened on something. */
+            if (freopen("NUL", "w", stderr) || freopen(log_path, "a", stderr)) {
+                if (_fileno(stdout) >= 0 && _fileno(stderr) >= 0) _dup2(_fileno(stdout), _fileno(stderr));
+                setvbuf(stderr, NULL, _IONBF, 0);
+            }
         }
     }
     printf("UWP: gow3-runtime starting (%d arguments)\n", argc);

@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.7 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.8 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -581,6 +581,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
                     continue;
                 }
                 QuitComboCheck();
+                LogGameMemory();
                 std::this_thread::sleep_for(std::chrono::milliseconds(4));
                 continue;
             }
@@ -613,6 +614,31 @@ private:
                std::to_string(state.width) + "x" + std::to_string(state.height) + ", visible " +
                std::to_string(int(state.visible)) + ", focused " + std::to_string(int(state.focused)) +
                ", controllers " + std::to_string(pads));
+    }
+
+    void LogMemory(const std::string& when) {
+        using winrt::Windows::System::MemoryManager;
+        try {
+            AppLog("memory " + when + ": " + std::to_string(MemoryManager::AppMemoryUsage() >> 20) + " of " +
+                   std::to_string(MemoryManager::AppMemoryUsageLimit() >> 20) + " MiB");
+        } catch (...) {
+        }
+    }
+
+    // While the game runs: every second for the first 20, then every 10 seconds.
+    void LogGameMemory() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_memory_log) return;
+        next_memory_log = now + std::chrono::seconds(++memory_logs < 20 ? 1 : 10);
+        if (memory_logs < 400) LogMemory("in game");
+    }
+
+    // The game opens its files with plain Windows calls, not the *FromApp ones the launcher uses.
+    void LogFileAccess(const fs::path& file) {
+        const HANDLE h = CreateFile2(file.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+        const DWORD error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        AppLog("play: plain access to the game's files: " + (error ? "refused, error " + std::to_string(error) : std::string("OK")));
     }
 
     void LogFolders() {
@@ -994,6 +1020,8 @@ private:
         }
         if (receiver) receiver->Stop();
         LogMissingImports(install_dir);
+        LogFileAccess(roots[root_index] / L"CUSA00552" / L"eboot.bin");
+        LogMemory("before the runtime");
         AppLog("play: loading gow3-runtime.dll");
         runtime = LoadPackagedLibrary(L"gow3-runtime.dll", 0);
         if (!runtime) {
@@ -1034,6 +1062,8 @@ private:
         }
         CloseHandle(thread);
         AppLog("play: game thread started; its output goes to boot.log");
+        next_memory_log = std::chrono::steady_clock::now();
+        memory_logs = 0;
     }
 
     static DWORD WINAPI GameThread(void* parameter) {
@@ -1069,6 +1099,8 @@ private:
     std::vector<winrt::Windows::System::VirtualKey> pending_keys;
     int selected = 0;
     uint64_t menu_frames = 0;
+    std::chrono::steady_clock::time_point next_memory_log{};
+    int memory_logs = 0;
     bool closing = false;
     std::atomic<bool> game_started{false}, game_done{false};
     bool played = false;

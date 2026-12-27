@@ -134,6 +134,20 @@ jobs:
           ls -la dist
           cat dist/runtime-imports.txt
 
+      - name: Smoke test (starts and logs without a console)
+        run: |
+          clang -O1 -mwindows port/gow3_pc/uwp/smoke.c -o dist/smoke.exe
+      - name: Run the smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "$PWD\dist\smoke.exe" -WorkingDirectory "$PWD\dist" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); $code = 'timeout' } else { $code = '0x{0:X8}' -f $p.ExitCode }
+          $log = if (Test-Path dist\smoke.log) { (Get-Content dist\smoke.log -Raw) } else { '(no log)' }
+          Write-Host "exit $code"; Write-Host $log
+          Write-Host "::notice title=Smoke test::exit $code; $(("$log" -replace '\r?\n', ' | '))"
+          Remove-Item dist\smoke.exe, dist\smoke.log -ErrorAction SilentlyContinue
+          if ("$log" -notmatch 'cannot open boot file') { Write-Error 'the runtime did not reach its own error message'; exit 1 }
+
       - name: Upload the runtime
         uses: actions/upload-artifact@v4
         with:
