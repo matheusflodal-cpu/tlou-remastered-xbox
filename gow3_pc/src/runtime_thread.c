@@ -153,7 +153,24 @@ static int profile_guest_wanted(const char *name) {
     return 0;
 }
 #endif
+#ifdef GOW3_UWP
+/* The game runs its jobs on fibers whose stacks lie in guest memory, 64 GiB to 1 TiB. __chkstk (any
+ * Windows function with a large frame) compares the wanted stack address with the limit in the TEB,
+ * and when it is lower touches every page from the limit down. On the PC thread stacks lie below
+ * guest memory; an Xbox puts them above it, so on a fiber it walked into the guard page of the
+ * thread's own stack and the process ended with a stack overflow. The stack named here covers the
+ * thread's own stack, which is committed whole, and all of guest memory. */
+static void cover_fiber_stacks(void) {
+    NT_TIB *tib=(NT_TIB *)NtCurrentTeb();
+    const uintptr_t low=UINT64_C(0x1000000000), high=UINT64_C(0xfc00000000);
+    if ((uintptr_t)tib->StackLimit>low) tib->StackLimit=(PVOID)low;
+    if ((uintptr_t)tib->StackBase<high) tib->StackBase=(PVOID)high;
+}
+#endif
 void runtime_thread_attach_main(void) {
+#ifdef GOW3_UWP
+    cover_fiber_stacks();
+#endif
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");
 #ifdef _WIN32
@@ -329,6 +346,9 @@ static void apply_guest_scheduling(GuestThread *t,HANDLE h,const char *why) {
 static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
+#ifdef GOW3_UWP
+    cover_fiber_stacks();
+#endif
     set_host_name(t->name);
 #ifdef _WIN32
     apply_guest_scheduling(t,GetCurrentThread(),"started");
