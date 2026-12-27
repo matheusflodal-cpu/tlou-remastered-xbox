@@ -208,9 +208,7 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env["GOW3_UWP_SWAP_FILE"] = Utf8((user_dir / L"swap.bin").wstring());
     env.emplace("GOW3_STAGING_KEEP_MB", "32");
     env.emplace("GOW3_UPSCALER", "off");
-    env.emplace("GOW3_THREAD_SAMPLES", "20"); // bring-up diagnostics (boot.log)
-    env.emplace("GOW3_CAPTURE_AT", "60"); // one frame's passes, into boot.log
-    env.emplace("DZN_DEBUG", "d3d12"); // Direct3D's checks, where the console has them
+    env.emplace("GOW3_PROFILE_STACKS", "20"); // where the drawing threads spend their time (boot.log)
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;
 }

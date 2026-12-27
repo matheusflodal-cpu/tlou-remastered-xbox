@@ -213,6 +213,108 @@ static void runtime_sample_threads(void) {
     CloseHandle(snap);
     fflush(stdout);
 }
+/* GOW3_PROFILE_STACKS=seconds: where the three threads that draw spend their time: every 4 ms their
+ * stacks are read, and that often the most frequent ones are printed with their share. */
+#define PROFILE_FRAMES 9
+typedef struct { DWORD64 frames[PROFILE_FRAMES]; unsigned count; } ProfileStack;
+static int profile_order(const void *a, const void *b) {
+    const unsigned x=((const ProfileStack *)a)->count, y=((const ProfileStack *)b)->count;
+    return x<y ? 1 : x>y ? -1 : 0;
+}
+static HANDLE profile_thread(const char *wanted) {
+    typedef HRESULT (WINAPI *GetDescription)(HANDLE,PWSTR *);
+    const GetDescription get_description=(GetDescription)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),"GetThreadDescription");
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0), found=NULL;
+    if (snap==INVALID_HANDLE_VALUE || !get_description) return NULL;
+    THREADENTRY32 entry={.dwSize=sizeof(entry)};
+    for (BOOL ok=Thread32First(snap,&entry);ok && !found;ok=Thread32Next(snap,&entry)) {
+        if (entry.th32OwnerProcessID!=GetCurrentProcessId()) continue;
+        HANDLE h=OpenThread(THREAD_QUERY_LIMITED_INFORMATION|THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,entry.th32ThreadID);
+        if (!h) continue;
+        char name[64]="";
+        PWSTR wide=NULL;
+        if (SUCCEEDED(get_description(h,&wide)) && wide) {
+            WideCharToMultiByte(CP_UTF8,0,wide,-1,name,sizeof(name),NULL,NULL);
+            LocalFree(wide);
+        }
+        if (!strcmp(name,wanted)) found=h; else CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return found;
+}
+static DWORD WINAPI stack_profiler(LPVOID every) {
+    static const char *const names[3]={"gow3:VkRecorder","gow3:DrawRec","shadPS4:GpuCommandProcessor"};
+    enum { SLOTS=8192 };
+    static ProfileStack table[3][SLOTS];
+    static unsigned samples[3];
+    HANDLE threads[3]={0};
+    const ULONGLONG period=(ULONGLONG)(uintptr_t)every*1000u;
+    ULONGLONG next=GetTickCount64()+period;
+    for (;;) {
+        Sleep(4);
+        for (int t=0;t<3;++t) {
+            HANDLE h=threads[t];
+            if (!h) continue;
+            ProfileStack stack={0};
+            if (SuspendThread(h)==(DWORD)-1) continue;
+            _Alignas(16) CONTEXT c;
+            memset(&c,0,sizeof(c));
+            c.ContextFlags=CONTEXT_FULL;
+            if (GetThreadContext(h,&c)) {
+                for (unsigned i=0;i<PROFILE_FRAMES && c.Rip;++i) {
+                    stack.frames[i]=c.Rip;
+                    DWORD64 base=0,establisher=0,previous=c.Rsp;
+                    void *handler_data=NULL;
+                    PRUNTIME_FUNCTION function=RtlLookupFunctionEntry(c.Rip,&base,NULL);
+                    if (function) RtlVirtualUnwind(UNW_FLAG_NHANDLER,base,c.Rip,function,&c,&handler_data,&establisher,NULL);
+                    else {
+                        SIZE_T got=0;
+                        if (!ReadProcessMemory(GetCurrentProcess(),(void *)(uintptr_t)c.Rsp,&c.Rip,sizeof(c.Rip),&got) || got!=sizeof(c.Rip)) break;
+                        c.Rsp+=sizeof(c.Rip);
+                    }
+                    if (c.Rsp<=previous) break;
+                }
+            }
+            ResumeThread(h);
+            /* The first frame by 64 bytes: close addresses of one function count as one place. */
+            stack.frames[0]&=~UINT64_C(63);
+            uint64_t hash=UINT64_C(0xcbf29ce484222325);
+            for (unsigned i=0;i<PROFILE_FRAMES;++i) hash=(hash^stack.frames[i])*UINT64_C(0x100000001b3);
+            hash^=hash>>32;
+            ++samples[t];
+            for (unsigned probe=0;probe<32;++probe) {
+                ProfileStack *slot=&table[t][(hash+probe)%SLOTS];
+                if (!slot->count) *slot=stack;
+                else if (memcmp(slot->frames,stack.frames,sizeof(stack.frames))) continue;
+                ++slot->count;
+                break;
+            }
+        }
+        if (GetTickCount64()<next) continue;
+        next=GetTickCount64()+period;
+        for (int t=0;t<3;++t) {
+            if (samples[t]) {
+                qsort(table[t],SLOTS,sizeof(ProfileStack),profile_order);
+                printf("Profile of %s: %u samples\n",names[t],samples[t]);
+                for (unsigned s=0;s<120 && table[t][s].count>1;++s) {
+                    char line[1200];
+                    size_t used=0;
+                    for (unsigned i=0;i<PROFILE_FRAMES && table[t][s].frames[i] && used+80<sizeof(line);++i) {
+                        char where[160];
+                        describe_address(where,sizeof(where),(uintptr_t)table[t][s].frames[i]);
+                        used+=(size_t)snprintf(line+used,sizeof(line)-used,"%s%s",i ? " < " : "",where);
+                    }
+                    printf("  %u: %s\n",table[t][s].count,line);
+                }
+                printf("Profile: end\n");
+                memset(table[t],0,sizeof(table[t])); samples[t]=0;
+            }
+            if (!threads[t]) threads[t]=profile_thread(names[t]);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
 /* GOW3_THREAD_SAMPLES=seconds: what every thread does, that often, for the first two minutes. */
 static DWORD WINAPI thread_sampler(LPVOID every) {
     const DWORD ms=(DWORD)(uintptr_t)every*1000u;
@@ -1296,6 +1398,8 @@ int main(int argc, char **argv) {
     runtime_memory_start_paging();
     { const char *every=getenv("GOW3_THREAD_SAMPLES");
       if (every && atoi(every)>0) CloseHandle(CreateThread(NULL,0,thread_sampler,(LPVOID)(uintptr_t)atoi(every),0,NULL)); }
+    { const char *every=getenv("GOW3_PROFILE_STACKS");
+      if (every && atoi(every)>0) CloseHandle(CreateThread(NULL,0,stack_profiler,(LPVOID)(uintptr_t)atoi(every),0,NULL)); }
 #endif
     SetUnhandledExceptionFilter(unhandled_fault);
     runtime_host_scheduling_init();
