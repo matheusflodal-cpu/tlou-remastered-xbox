@@ -317,8 +317,10 @@ bool Liverpool::ServiceQueuedCommands() {
 // gow3 19 Oct 2026 (#47): a C++ exception nothing caught on this thread (memory refused by
 // Windows or the driver, for example) ended the game as "exception 0x20474343", without saying
 // what failed. It is reported with its message now, in the form the launcher shows.
-static bool ResultsDue();
-static void SendHeldResults(Vulkan::Rasterizer& rasterizer, const u8* data);
+namespace {
+bool ResultsDue();
+void SendHeldResults(Vulkan::Rasterizer& rasterizer, const u8* data);
+} // namespace
 
 void Liverpool::Process(std::stop_token stoken) {
     try {
