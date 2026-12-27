@@ -14,7 +14,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Xbox,
     [string]$Repo = 'matheusflodal-cpu/tlou-remastered-xbox',
     [int]$RunSeconds = 240,
-    [int]$PollSeconds = 120,
+    [int]$PollSeconds = 60,
     [string]$Api = 'https://api.github.com',
     [switch]$NoLogin,
     [switch]$Once
@@ -25,7 +25,8 @@ $App = 'TLOU.UwpPort'
 $Root = $PSScriptRoot
 $Results = Join-Path $Root 'results'
 $Work = Join-Path $Root 'work'
-New-Item -ItemType Directory -Force $Results, $Work | Out-Null
+$Inbox = Join-Path $Root 'inbox'
+New-Item -ItemType Directory -Force $Results, $Work, $Inbox | Out-Null
 $Utf8 = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = $Utf8
 # Windows PowerShell puts a byte order mark before piped text otherwise, and curl takes it as an option.
@@ -206,8 +207,8 @@ function TestBuild([string]$Tag, [string]$Folder) {
 
 function NewestBuild {
     $listing = Join-Path $Work 'releases.json'
-    $code = & curl.exe -s -L -m 60 -H 'Accept: application/vnd.github+json' -A 'tlou-xbox-autotest' -o $listing -w '%{http_code}' "$Api/repos/$Repo/releases?per_page=20"
-    if ($code -ne '200') { Say "GitHub answered HTTP $code; trying again later"; return $null }
+    $code = & curl.exe -s -L --connect-timeout 10 -m 20 -H 'Accept: application/vnd.github+json' -A 'tlou-xbox-autotest' -o $listing -w '%{http_code}' "$Api/repos/$Repo/releases?per_page=20"
+    if ($code -ne '200') { Say "GitHub: HTTP $code, curl $LASTEXITCODE; trying again later"; return $null }
     $parsed = [IO.File]::ReadAllText($listing, $Utf8) | ConvertFrom-Json
     $parsed | ForEach-Object { $_ } | Where-Object { $_.tag_name -match '^xbox-\d+$' } |
         Sort-Object { [int]($_.tag_name -replace '\D') } -Descending | Select-Object -First 1
@@ -231,6 +232,22 @@ function GetBuild($Release) {
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
     Expand-Archive -LiteralPath $zip -DestinationPath $folder
     return $folder
+}
+
+# A build delivered to this PC directly: xbox-<number>.zip, and its SHA-256 in xbox-<number>.sha256 (written
+# last, so a zip still being copied is not taken).
+function InboxBuild {
+    $newest = Get-ChildItem -LiteralPath $Inbox -Filter 'xbox-*.sha256' | Where-Object { $_.BaseName -match '^xbox-\d+$' } |
+        Sort-Object { [int]($_.BaseName -replace '\D') } -Descending | Select-Object -First 1
+    if (!$newest) { return $null }
+    $zip = Join-Path $Inbox ($newest.BaseName + '.zip')
+    $want = [IO.File]::ReadAllText($newest.FullName).Trim().ToLower()
+    if (!(Test-Path -LiteralPath $zip) -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower() -ne $want) { return $null }
+    $folder = Join-Path $Work 'build'
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    Expand-Archive -LiteralPath $zip -DestinationPath $folder
+    Get-ChildItem -LiteralPath $Inbox -Filter 'xbox-*' | Remove-Item -Force
+    [pscustomobject]@{ Tag = $newest.BaseName; Folder = $folder }
 }
 
 # Keeps the PC awake while this window is open (closing the lid can still suspend it).
@@ -266,8 +283,13 @@ while ($true) {
     try {
         $again = Join-Path $Root 'test-again.txt'
         $last = if (Test-Path -LiteralPath $lastFile) { [IO.File]::ReadAllText($lastFile).Trim() } else { '' }
-        $release = NewestBuild
-        if ($release -and $release.tag_name -ne $last) {
+        $local = InboxBuild
+        $release = if ($local) { $null } else { NewestBuild }
+        if ($local) {
+            Say "$($local.Tag) taken from the inbox"
+            [IO.File]::WriteAllText($lastFile, $local.Tag, $Utf8)
+            TestBuild $local.Tag $local.Folder
+        } elseif ($release -and [int]($release.tag_name -replace '\D') -gt [int]('0' + ($last -replace '\D'))) {
             Say "$($release.tag_name) downloading"
             $folder = GetBuild $release
             [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8)
