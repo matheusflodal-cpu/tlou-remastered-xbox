@@ -604,6 +604,13 @@ private:
     std::vector<u32> dense_last_use;
     u32 dense_now = 1, dense_next_sweep = 0;
     void ReleaseUnusedArenas();
+    /// Whether the GPU's copy of the range holds bytes the guest's does not.
+    bool HoldsGpuData(VAddr address, u64 size);
+    /// The range no longer has a GPU copy; its next use uploads it again.
+    void ForgetPages(VAddr address, u64 size);
+    /// Replaces an arena with one per run of pages in use.
+    bool SplitArena(const Buffer& arena, u32 stamped, u32 max_age, u64 free_bytes);
+    void MakeRoom(u64 size);
     std::unique_ptr<Buffer> null_buffer;
     /// Replaced arenas and the tick after which the GPU no longer reads them (0: not known yet).
     std::vector<std::pair<const Buffer*, u64>> retired_arenas;

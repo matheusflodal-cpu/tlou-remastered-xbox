@@ -242,6 +242,41 @@ static HANDLE profile_thread(const char *wanted) {
     CloseHandle(snap);
     return found;
 }
+/* What the process itself holds, without the game's memory: heaps, and private regions by size. */
+static void report_host_memory(void) {
+    typedef struct { DWORD cb; SIZE_T allocated, committed, reserved, max_reserve; } Summary;
+    typedef BOOL (WINAPI *Summarize)(HANDLE,DWORD,Summary *);
+    const Summarize summarize=(Summarize)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),"HeapSummary");
+    HANDLE heaps[64];
+    DWORD count=GetProcessHeaps(64,heaps);
+    if (count>64) count=64;
+    printf("Host memory: heaps (allocated/committed MiB):");
+    for (DWORD i=0;i<count && summarize;++i) {
+        Summary s={.cb=sizeof(s)};
+        if (summarize(heaps[i],0,&s) && s.committed>=(1u<<20)) printf(" %zu/%zu",s.allocated>>20,s.committed>>20);
+    }
+    uint64_t sizes[5]={0}, mapped=0, images=0;
+    unsigned regions[5]={0};
+    MEMORY_BASIC_INFORMATION info;
+    uintptr_t at=0x10000, base=0;
+    uint64_t run=0;
+    while (VirtualQuery((void *)at,&info,sizeof(info))) {
+        if (at>=UINT64_C(0x1000000000) && at<UINT64_C(0x1400000000)) { at=UINT64_C(0x1400000000); continue; }
+        if (info.State==MEM_COMMIT && info.Type==MEM_PRIVATE) {
+            if ((uintptr_t)info.AllocationBase!=base) {
+                const int c=run>=(64u<<20) ? 4 : run>=(16u<<20) ? 3 : run>=(4u<<20) ? 2 : run>=(1u<<20) ? 1 : 0;
+                sizes[c]+=run; regions[c]+=run!=0; run=0; base=(uintptr_t)info.AllocationBase;
+            }
+            run+=info.RegionSize;
+        } else if (info.State==MEM_COMMIT) *(info.Type==MEM_IMAGE ? &images : &mapped)+=info.RegionSize;
+        const uintptr_t next=(uintptr_t)info.BaseAddress+info.RegionSize;
+        if (next<=at) break;
+        at=next;
+    }
+    printf("; private regions under 1 MiB: %u, %" PRIu64 " MiB; to 4: %u, %" PRIu64 "; to 16: %u, %" PRIu64 "; to 64: %u, %" PRIu64
+           "; more: %u, %" PRIu64 "; mapped %" PRIu64 ", images %" PRIu64 " MiB\n",regions[0],sizes[0]>>20,regions[1],sizes[1]>>20,
+           regions[2],sizes[2]>>20,regions[3],sizes[3]>>20,regions[4],(sizes[4]+run)>>20,mapped>>20,images>>20);
+}
 static DWORD WINAPI stack_profiler(LPVOID every) {
     static const char *const names[3]={"gow3:VkRecorder","gow3:DrawRec","shadPS4:GpuCommandProcessor"};
     enum { SLOTS=8192 };
@@ -292,6 +327,7 @@ static DWORD WINAPI stack_profiler(LPVOID every) {
         }
         if (GetTickCount64()<next) continue;
         next=GetTickCount64()+period;
+        report_host_memory();
         for (int t=0;t<3;++t) {
             if (samples[t]) {
                 qsort(table[t],SLOTS,sizeof(ProfileStack),profile_order);

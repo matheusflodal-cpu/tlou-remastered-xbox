@@ -312,8 +312,66 @@ index 23fa521..be6737a 100644
  
     list_inithead(&device->raw_image_backings);
  
+diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
+index 548393b..49e8d3d 100644
+--- a/src/microsoft/vulkan/dzn_pipeline.c
++++ b/src/microsoft/vulkan/dzn_pipeline.c
+@@ -39,7 +39,9 @@
+ #include "vk_pipeline.h"
+ #include "vk_pipeline_cache.h"
+ 
++#include "util/blob.h"
+ #include "util/os_time.h"
++#include "nir_serialize.h"
+ #include "util/u_debug.h"
+ #include "vk_common_entrypoints.h"
+ #ifdef _XBOX_UWP
+@@ -2145,13 +2147,18 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+             (uintptr_t)slot - (uintptr_t)out->pPipelineStateSubobjectStream;
+       if (stage == MESA_SHADER_VERTEX &&
+           (pipeline->extended_dynamic & DZN_DYNAMIC_VERTEX_INPUT)) {
+-         pipeline->dynamic_vs = nir_shader_clone(NULL, pipeline->templates.shaders[stage].nir);
+-         if (!pipeline->dynamic_vs)
++         const nir_shader *vs_nir = pipeline->templates.shaders[stage].nir;
++         struct blob blob;
++         blob_init(&blob);
++         nir_serialize(&blob, vs_nir, true);
++         if (blob.out_of_memory) {
++            blob_finish(&blob);
+             return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+-         /* NIR clones borrow options. nir_opts lives on this function's
++         }
++         blob_finish_get_buffer(&blob, &pipeline->dynamic_vs, &pipeline->dynamic_vs_size);
++         /* NIR shaders borrow options. nir_opts lives on this function's
+           * stack, while late vertex variants outlive pipeline creation. */
+-         pipeline->dynamic_vs_options = *pipeline->dynamic_vs->options;
+-         pipeline->dynamic_vs->options = &pipeline->dynamic_vs_options;
++         pipeline->dynamic_vs_options = *vs_nir->options;
+       }
+ 
+       ret = dzn_pipeline_compile_shader(device, pipeline->templates.shaders[stage].nir, prev_stage_output_clip_size, slot);
+@@ -3175,7 +3182,7 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+ 
+    dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
+    dzn_graphics_pipeline_cleanup_dxil_shaders(pipeline);
+-   ralloc_free(pipeline->dynamic_vs);
++   free(pipeline->dynamic_vs);
+ 
+    for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
+       if (pipeline->indirect_cmd_sigs[i])
+@@ -4054,7 +4061,9 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+          input_layout->pInputElementDescs = inputs;
+          input_layout->NumElements = pipeline->input_count;
+          if (needs_conversion) {
+-            nir_shader *nir = nir_shader_clone(NULL, pipeline->dynamic_vs);
++            struct blob_reader reader;
++            blob_reader_init(&reader, pipeline->dynamic_vs, pipeline->dynamic_vs_size);
++            nir_shader *nir = nir_deserialize(NULL, &pipeline->dynamic_vs_options, &reader);
+             if (!nir) {
+                ralloc_free(variant);
+                return NULL;
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..6d7fee7 100644
+index 1a0c087..08e9786 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -366,6 +424,18 @@ index 1a0c087..6d7fee7 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
+@@ -1280,7 +1295,10 @@ struct dzn_graphics_pipeline {
+    VkCullModeFlags static_cull_mode;
+    bool use_gs_for_large_points;
+    bool large_points_expanded;
+-   nir_shader *dynamic_vs;
++   /* The vertex shader, serialized: a NIR tree per pipeline took hundreds of
++    * megabytes, and only layouts that need a conversion read it again. */
++   void *dynamic_vs;
++   size_t dynamic_vs_size;
+    nir_shader_compiler_options dynamic_vs_options;
+    uint32_t input_count;
+    uint32_t input_locations[D3D12_VS_INPUT_REGISTER_COUNT];
 diff --git a/src/microsoft/vulkan/dzn_util.c b/src/microsoft/vulkan/dzn_util.c
 index 011abb7..41a0d30 100644
 --- a/src/microsoft/vulkan/dzn_util.c
