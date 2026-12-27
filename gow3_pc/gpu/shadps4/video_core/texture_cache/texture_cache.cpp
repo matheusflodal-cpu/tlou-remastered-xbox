@@ -30,6 +30,10 @@
 // src/runtime_videodec.c: the last decoded video frame buffer (diagnostics).
 extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
 
+#ifdef GOW3_UWP
+extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
+#endif
+
 namespace VideoCore {
 
 static constexpr u64 PageShift = 12;
@@ -1830,6 +1834,19 @@ void TextureCache::GarbageCollectImages() {
             next_reading = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
         }
     }
+#ifdef GOW3_UWP
+    // The console's one heap holds everything the app allocates, the game's own memory included, so its
+    // usage says nothing about images: it was always over the limit and images in use were evicted. Images
+    // are counted alone; their share shrinks as the app's memory runs out.
+    {
+        const u64 free_bytes = runtime_memory_app_free();
+        const u64 share = free_bytes < 384_MB ? 448_MB : free_bytes < 768_MB ? 704_MB : 1024_MB;
+        total_used_memory = Gow3Stats::image_bytes.load(std::memory_order_relaxed);
+        trigger_gc_memory = share / 10 * 7;
+        pressure_gc_memory = share / 100 * 85;
+        critical_gc_memory = share;
+    }
+#endif
     // gow3 26 Oct 2026: recycled images (image.cpp ImageRecycler) stay below the critical level
     // and go first at it. Bounded by the pressure level instead (session 36), they were hardly
     // kept: The Last of Us runs right below it (3073 of 3074 MiB), reuse fell from 27-39 to 1-6

@@ -21,7 +21,7 @@ static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
 static uint64_t uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(64)*1024*1024/PAGE;
+static uint64_t uwp_swap_view_limit=UINT64_C(256)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
 static size_t uwp_swap_cursor,uwp_swap_view_cursor;
 static int uwp_swap_disabled,uwp_swap_started;
 static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views);
@@ -265,8 +265,8 @@ static void *uwp_pager(void *unused) {
         uint64_t limit=gow3_uwp_app_memory_limit(),used=gow3_uwp_app_memory_usage();
         uint64_t out=0;
         if(limit>(UINT64_C(1024)<<20)) {
-            if(used>limit-(UINT64_C(384)<<20)) draining=1;
-            if(used<=limit-(UINT64_C(512)<<20)) draining=0;
+            if(used>limit-(UINT64_C(320)<<20)) draining=1;
+            if(used<=limit-(UINT64_C(448)<<20)) draining=0;
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
             if(draining) out=uwp_swap_reclaim(UINT64_C(2)<<20,0);
@@ -289,5 +289,5 @@ void runtime_memory_start_paging(void) {
     pthread_t thread;
     if(pthread_create(&thread,NULL,uwp_pager,NULL)) uwp_fail("pager thread",0);
     pthread_detach(thread); uwp_swap_started=1;
-    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=384 MiB\n",gow3_uwp_app_memory_limit()>>20);
+    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=320 MiB\n",gow3_uwp_app_memory_limit()>>20);
 }

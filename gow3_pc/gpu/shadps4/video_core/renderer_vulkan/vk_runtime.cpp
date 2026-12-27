@@ -552,7 +552,11 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
     // VK_KHR_maintenance8 (the Intel Arc B580) every depth and color copy comes here, and one
     // with mips stopped the game after the first cutscene (the assert allowed one level of
     // equal layers). Levels beyond the copy buffer's 128 MiB are left out.
+    #ifdef GOW3_UWP
+    static constexpr u64 CopyBufferSize = 64_MB;
+#else
     static constexpr u64 CopyBufferSize = 128_MB;
+#endif
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
 
@@ -710,7 +714,11 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             CopyImage(src, dst);
         } else {
             // Perform depth from/to color copy using the intermediate copy buffer.
+#ifdef GOW3_UWP
+            static constexpr size_t COPY_BUFFER_SIZE = 64_MB;
+#else
             static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
+#endif
             const auto copy_ref =
                 staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
             CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);

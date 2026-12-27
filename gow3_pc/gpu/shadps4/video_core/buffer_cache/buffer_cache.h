@@ -599,6 +599,11 @@ private:
     };
     std::array<DenseView, Shader::NUM_DMA_BUFFERS> dense_views{};
     std::unordered_map<u64, u32> dense_slots; ///< arena page -> index in dense_views
+    std::vector<u32> dense_free_slots;
+    /// The second (since the start) each arena page was last asked for.
+    std::vector<u32> dense_last_use;
+    u32 dense_now = 1, dense_next_sweep = 0;
+    void ReleaseUnusedArenas();
     std::unique_ptr<Buffer> null_buffer;
     /// Replaced arenas and the tick after which the GPU no longer reads them (0: not known yet).
     std::vector<std::pair<const Buffer*, u64>> retired_arenas;

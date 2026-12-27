@@ -8,12 +8,17 @@
 //
 // SPDX-License-Identifier: GPL-2.0-or-later
 #ifdef GOW3_UWP
+#include <chrono>
 #include <cstdio>
 #include <set>
+#include <shared_mutex>
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/buffer_cache/memory_tracker.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+
+extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
 
 namespace VideoCore {
 
@@ -27,6 +32,10 @@ void BufferCache::InitializeDenseBuffers() {
     blocks_per_arena_page = arena_page_size / block_size;
     blocks_per_arena_page_shift = arena_page_bits - block_shift;
     const u64 pages = u64{1} << (DmaTableBits - block_shift);
+    dense_last_use.resize(address_space.size());
+    for (u32 slot = Shader::NUM_DMA_BUFFERS; slot-- > 0;) {
+        dense_free_slots.push_back(slot);
+    }
     fault_manager = std::make_unique<FaultManager>(instance, scheduler, *this, block_shift, pages);
     bda_pagetable_buffer = std::make_unique<Buffer>(instance, 0, pages * sizeof(u64),
                                                     MemoryType::DeviceLocal, "Guest Page Table");
@@ -52,6 +61,7 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     u64 first_page = first_block >> blocks_per_arena_page_shift;
     u64 last_page = last_block >> blocks_per_arena_page_shift;
     ASSERT_MSG(last_page < address_space.size(), "Buffer request beyond the guest address space");
+    dense_last_use[first_page] = dense_last_use[last_page] = dense_now;
     const Buffer* existing = address_space[first_page];
     if (existing && existing == address_space[last_page]) {
         return existing;
@@ -85,9 +95,11 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     u64 without_view = 0;
     for (u64 page = first_page; page <= last_page; ++page) {
         address_space[page] = arena;
+        dense_last_use[page] = dense_now;
         auto slot = dense_slots.find(page);
-        if (slot == dense_slots.end() && dense_slots.size() < dense_views.size()) {
-            slot = dense_slots.emplace(page, static_cast<u32>(dense_slots.size())).first;
+        if (slot == dense_slots.end() && !dense_free_slots.empty()) {
+            slot = dense_slots.emplace(page, dense_free_slots.back()).first;
+            dense_free_slots.pop_back();
         }
         if (slot != dense_slots.end()) {
             dense_views[slot->second] = {arena, (page - first_page) << arena_page_bits};
@@ -152,12 +164,99 @@ const Buffer* BufferCache::CurrentArena(vk::Buffer& buffer, u64& offset) const {
         if (old->Handle() == buffer) {
             const VAddr address = old->cpu_addr + offset;
             const Buffer* arena = address_space[address >> arena_page_bits];
+            if (!arena) {
+                return nullptr; // given back, not replaced
+            }
             buffer = arena->Handle();
             offset = address - arena->cpu_addr;
             return arena;
         }
     }
     return nullptr;
+}
+
+void BufferCache::ReleaseUnusedArenas() {
+    static const auto start = std::chrono::steady_clock::now();
+    dense_now = 1 + static_cast<u32>(std::chrono::duration_cast<std::chrono::seconds>(
+                                         std::chrono::steady_clock::now() - start)
+                                         .count());
+    if (dense_now < dense_next_sweep) {
+        return;
+    }
+    dense_next_sweep = dense_now + 2;
+    // An arena repeats guest memory: without GPU-written bytes the next use only uploads it again.
+    const u64 free_bytes = runtime_memory_app_free();
+    const u32 max_age = free_bytes < 512_MB ? 4 : free_bytes < 1_GB ? 10 : 30;
+    std::set<const Buffer*> seen;
+    for (const auto& [arena, tick] : retired_arenas) {
+        seen.insert(arena);
+    }
+    u64 released = 0;
+    u32 count = 0, kept = 0;
+    for (const Buffer& arena : arenas) {
+        if (seen.contains(&arena)) {
+            continue;
+        }
+        const VAddr address = arena.cpu_addr;
+        const u64 size = arena.size_bytes;
+        const u64 first_page = address >> arena_page_bits;
+        const u64 end_page = (address + size) >> arena_page_bits;
+        u32 last_use = 0;
+        for (u64 page = first_page; page < end_page; ++page) {
+            last_use = std::max(last_use, dense_last_use[page]);
+        }
+        if (dense_now - last_use < max_age) {
+            continue;
+        }
+        bool busy;
+        {
+            std::shared_lock lock{gpu_ranges_mutex};
+            busy = gpu_modified_ranges.Intersects(address, size);
+        }
+        if (const auto lazy = lazy_pages.lower_bound(address);
+            busy || memory_tracker->IsRegionGpuModified(address, size) ||
+            PendingReadbackTick(address, size, false) ||
+            (lazy != lazy_pages.end() && lazy->first < address + size)) {
+            ++kept;
+            continue;
+        }
+        const u64 first_block = address >> block_shift;
+        const u64 end_block = (address + size) >> block_shift;
+        u64 blocks = 0;
+        resident_ranges.ForEachInRange(first_block, end_block, [&](const Backing& backing) {
+            blocks += std::min(end_block, backing.end) - std::max(first_block, backing.start);
+        });
+        resident_ranges.Remove(first_block, end_block, [](const Backing& backing, u64 a, u64 b) {
+            Backing part = backing;
+            part.start = a;
+            part.end = b;
+            return part;
+        });
+        resident_in_use_blocks -= blocks;
+        const u64 table_blocks = bda_pagetable_buffer->SizeBytes() / sizeof(u64);
+        if (const u64 end = std::min(end_block, table_blocks); first_block < end) {
+            runtime.FillBuffer(bda_pagetable_buffer.get(), first_block * sizeof(u64),
+                               (end - first_block) * sizeof(u64), 0);
+        }
+        memory_tracker->MarkRegionAsCpuModified(address, size);
+        for (u64 page = first_page; page < end_page; ++page) {
+            address_space[page] = nullptr;
+            if (const auto slot = dense_slots.find(page); slot != dense_slots.end()) {
+                dense_views[slot->second] = {};
+                dense_free_slots.push_back(slot->second);
+                dense_slots.erase(slot);
+            }
+        }
+        retired_arenas.emplace_back(&arena, 0);
+        released += size;
+        ++count;
+    }
+    if (count) {
+        std::printf("GPU: %u guest buffers (%llu MiB) unused for %u s given back; %u kept for their GPU "
+                    "data; the app has %llu MiB left\n",
+                    count, static_cast<unsigned long long>(released >> 20), max_age, kept,
+                    static_cast<unsigned long long>(free_bytes >> 20));
+    }
 }
 
 void BufferCache::ReleaseRetiredArenas() {

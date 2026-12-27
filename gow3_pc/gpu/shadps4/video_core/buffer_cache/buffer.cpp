@@ -15,6 +15,10 @@
 
 #include <vk_mem_alloc.h>
 
+#ifdef GOW3_UWP
+extern "C" uint64_t runtime_memory_page_out(uint64_t bytes); // src/runtime_memory.c
+#endif
+
 namespace VideoCore {
 void RecordGpuAllocation(u64 handle, const VmaAllocationInfo& info, const char* what);
 void RecordGpuFree(u64 handle);
@@ -138,6 +142,19 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         VkBuffer unsafe_buffer{};
         VkResult result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
                                           &allocation, out_alloc_info);
+#ifdef GOW3_UWP
+        for (u32 attempt = 0; result == VK_ERROR_OUT_OF_DEVICE_MEMORY && attempt < 6; ++attempt) {
+            const u64 released = runtime_memory_page_out(64_MB + buffer_ci.size);
+            std::printf("GPU: no memory for a buffer of %llu MiB; %llu MiB of the game's memory paged out\n",
+                        static_cast<unsigned long long>(buffer_ci.size >> 20),
+                        static_cast<unsigned long long>(released >> 20));
+            if (!released) {
+                break;
+            }
+            result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
+                                     &allocation, out_alloc_info);
+        }
+#endif
         ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
                    vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};

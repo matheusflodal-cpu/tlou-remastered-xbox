@@ -199,8 +199,14 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     }
     // GPU memory is part of the app's 5 GiB on the console: smaller upload rings than the PC's 512 MiB
     // each, and no temporal upscaler (its images and passes) until the game itself runs.
-    env.emplace("GOW3_STREAM_MB", "128");
-    env.emplace("GOW3_STAGING_KEEP_MB", "64");
+    env.emplace("GOW3_STREAM_MB", "96");
+    env.emplace("GOW3_STAGING_LARGE_MB", "0");
+    env.emplace("GOW3_SPARE_IMAGE_BLOCK", "0");
+    env.emplace("GOW3_IMAGE_RECYCLE", "0");
+    // The game's memory that does not fit goes to a temporary file on the SSD (uwp/guest_swap.inc).
+    env.emplace("GOW3_UWP_SWAP", "1");
+    env["GOW3_UWP_SWAP_FILE"] = Utf8((user_dir / L"swap.bin").wstring());
+    env.emplace("GOW3_STAGING_KEEP_MB", "32");
     env.emplace("GOW3_UPSCALER", "off");
     env.emplace("GOW3_THREAD_SAMPLES", "20"); // bring-up diagnostics (boot.log)
     env.emplace("DZN_DEBUG", "d3d12"); // Direct3D's checks, where the console has them

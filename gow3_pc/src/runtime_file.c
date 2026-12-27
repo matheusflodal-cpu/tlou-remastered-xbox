@@ -450,7 +450,7 @@ static ssize_t host_write(int h,const void *buffer,uint64_t size) { return write
 /* Pages of the destination may be write-protected for GPU tracking: the kernel's copy then
  * fails with EFAULT instead of faulting to our handler. A user-mode write to each page first
  * goes through the handler, which unprotects it (and records the upcoming write). */
-static void touch_for_write(void *buffer,uint64_t size) {
+__attribute__((unused)) static void touch_for_write(void *buffer,uint64_t size) {
     if (!size) return;
     uintptr_t p=(uintptr_t)buffer & ~(uintptr_t)4095, end=(uintptr_t)buffer+size;
     for (; p<end; p+=4096) {
@@ -486,13 +486,58 @@ static void note_read(int fd,uint64_t started,uint64_t touched,int64_t n) {
     }
     pthread_mutex_unlock(&read_stats_lock);
 }
+#ifdef GOW3_UWP
+/* From Cosmo/gow3_xbox (GPL-2.0): the kernel does not fault our pages in, and the pager could take a page
+ * away during its copy. Guest buffers are copied through a small host buffer instead. */
+static ssize_t paged_io(int handle,void *buffer,uint64_t size,int64_t offset,int positioned,int writing) {
+    if (size>0x7ffff000) size=0x7ffff000;
+    const size_t capacity=(size_t)(size>(UINT64_C(1)<<20) ? (UINT64_C(1)<<20) : size);
+    if (!capacity) return 0;
+    unsigned char *bounce=malloc(capacity);
+    if (!bounce) { errno=ENOMEM; return -1; }
+    uint64_t total=0;
+    int error=0;
+    while (total<size) {
+        const size_t count=(size_t)(size-total<capacity ? size-total : capacity);
+        if (writing) memcpy(bounce,(const unsigned char *)buffer+total,count);
+        const ssize_t n=writing ? (positioned ? pwrite(handle,bounce,count,offset+(int64_t)total) : host_write(handle,bounce,count))
+                                : (positioned ? pread(handle,bounce,count,offset+(int64_t)total) : host_read(handle,bounce,count));
+        if (n<0) { error=errno; break; }
+        if (!n) break;
+        if (!writing) memcpy((unsigned char *)buffer+total,bounce,(size_t)n);
+        total+=(uint64_t)n;
+        if ((size_t)n<count) break;
+    }
+    free(bounce);
+    if (!total && error) { errno=error; return -1; }
+    return (ssize_t)total;
+}
+int runtime_file_paged_selftest(void *buffer,uint64_t size);
+int runtime_file_paged_selftest(void *buffer,uint64_t size) {
+    FILE *file=fopen("pager-io-selftest.bin","w+b");
+    if (!file) return 2;
+    const int fd=fileno(file);
+    int result=paged_io(fd,buffer,size,0,1,1)==(ssize_t)size ? 0 : 3;
+    if (!result) {
+        memset(buffer,0,(size_t)size);
+        if (paged_io(fd,buffer,size,0,1,0)!=(ssize_t)size) result=4;
+    }
+    fclose(file); remove("pager-io-selftest.bin");
+    return result;
+}
+#define GUEST_IO(h,b,s,o,p,w,direct) (runtime_memory_is_mapped((uintptr_t)(b),(s)) ? paged_io(h,(void *)(b),s,o,p,w) : (direct))
+#else
+#define GUEST_IO(h,b,s,o,p,w,direct) (direct)
+#endif
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     uint64_t started=file_now_ns();
+#ifndef GOW3_UWP
     touch_for_write(buffer,size);
+#endif
     uint64_t touched=file_now_ns();
-    ssize_t n=host_read(h,buffer,size);
+    ssize_t n=GUEST_IO(h,buffer,size,0,0,0,host_read(h,buffer,size));
     note_read(fd,started,touched,n);
     if (file_traced(fd) && file_trace_line())
         printf("File trace: read(fd %d, %llu) -> %lld (errno %d)\n",fd,(unsigned long long)size,(long long)n,n<0 ? errno : 0);
@@ -504,9 +549,11 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     uint64_t started=file_now_ns();
+#ifndef GOW3_UWP
     touch_for_write(buffer,size);
+#endif
     uint64_t touched=file_now_ns();
-    ssize_t n=pread(h,buffer,size,offset);
+    ssize_t n=GUEST_IO(h,buffer,size,offset,1,0,pread(h,buffer,size,offset));
     note_read(fd,started,touched,n);
     if (file_traced(fd) && file_trace_line())
         printf("File trace: pread(fd %d, %llu @%lld) -> %lld (errno %d)\n",fd,(unsigned long long)size,
@@ -518,10 +565,7 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-#ifdef GOW3_UWP
-    runtime_memory_touch(buffer,size);
-#endif
-    ssize_t n=host_write(h,buffer,size);
+    ssize_t n=GUEST_IO(h,buffer,size,0,0,1,host_write(h,buffer,size));
     if (n<0) return -errno;
     __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
     return n;
@@ -529,10 +573,7 @@ static int64_t do_write(int fd,const void *buffer,uint64_t size) {
 static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-#ifdef GOW3_UWP
-    runtime_memory_touch(buffer,size);
-#endif
-    ssize_t n=pwrite(h,buffer,size,offset);
+    ssize_t n=GUEST_IO(h,buffer,size,offset,1,1,pwrite(h,buffer,size,offset));
     return n<0 ? -errno : n;
 }
 static int64_t do_lseek(int fd,int64_t offset,int whence) {

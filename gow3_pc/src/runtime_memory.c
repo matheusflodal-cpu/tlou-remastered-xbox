@@ -1229,6 +1229,17 @@ void runtime_memory_report(void) {
 }
 
 #ifdef GOW3_UWP
+/* What the app may still commit, read at most every 50 ms. */
+uint64_t runtime_memory_app_free(void) {
+    static uint64_t value, read_at;
+    const uint64_t now=GetTickCount64();
+    if (!__atomic_load_n(&read_at,__ATOMIC_RELAXED) || now-__atomic_load_n(&read_at,__ATOMIC_RELAXED)>=50) {
+        MEMORYSTATUSEX s={.dwLength=sizeof(s)};
+        if (GlobalMemoryStatusEx(&s)) __atomic_store_n(&value,(uint64_t)s.ullAvailPageFile,__ATOMIC_RELAXED);
+        __atomic_store_n(&read_at,now,__ATOMIC_RELAXED);
+    }
+    return __atomic_load_n(&value,__ATOMIC_RELAXED);
+}
 /* The kernel does not fault untouched pages in: buffers given to it are touched first. */
 void runtime_memory_touch(const void *buffer, uint64_t size) {
     if (!size) return;

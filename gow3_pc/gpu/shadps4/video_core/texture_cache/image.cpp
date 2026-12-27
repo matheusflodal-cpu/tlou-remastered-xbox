@@ -28,6 +28,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef GOW3_UWP
+extern "C" uint64_t runtime_memory_page_out(uint64_t bytes); // src/runtime_memory.c
+#endif
+
 namespace VideoCore {
 // Diagnostics: which image or buffer occupies a VkDeviceMemory range, so a GPU fault address
 // next to a memory block names its owner (Vulkan::DescribeBoundAddress).
@@ -599,6 +603,18 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                 &allocation, &alloc_info);
     }
+#ifdef GOW3_UWP
+    for (u32 attempt = 0; result == VK_ERROR_OUT_OF_DEVICE_MEMORY && attempt < 6; ++attempt) {
+        const u64 released = runtime_memory_page_out(u64{96} << 20);
+        std::printf("GPU: no memory for an image; %llu MiB of the game's memory paged out\n",
+                    static_cast<unsigned long long>(released >> 20));
+        if (!released) {
+            break;
+        }
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image, &allocation,
+                                &alloc_info);
+    }
+#endif
     const double ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();

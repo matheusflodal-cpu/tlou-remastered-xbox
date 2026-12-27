@@ -5741,6 +5741,7 @@ u64 BufferCache::ReleaseArenaBlocks(u64 first_block, u64 end_block) {
 void BufferCache::ReclaimArenaMemory() {
 #ifdef GOW3_UWP
     ReleaseRetiredArenas();
+    ReleaseUnusedArenas();
     return;
 #endif
     // gow3 20 Oct 2026 (GitHub #95): the arenas only grew. Every range the GPU ever used stayed

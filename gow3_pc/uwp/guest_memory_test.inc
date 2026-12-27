@@ -1,4 +1,5 @@
 /* From Cosmo/gow3_xbox, xbox/platform/guest_memory_test.inc (Devran Cosmo Uenal, GPL-2.0): run in CI. */
+#include "guest_swap_test.inc"
 static void *uwp_test_protect_pages(void *opaque) {
     uintptr_t base=(uintptr_t)opaque;
     for(unsigned round=0;round<32;++round) for(unsigned i=0;i<256;++i) {
@@ -132,6 +133,8 @@ int runtime_memory_selftest(void) {
     if(seen[0]!=0x55667788 || seen[1]) return 115;
     if(!VirtualQuery((void *)top,&restricted,sizeof(restricted)) || restricted.Protect!=PAGE_NOACCESS) return 116;
     if(host_protect(top,4096,PROT_READ|PROT_WRITE) || direct_release((uint64_t)physical,stack_size)) return 117;
+    const int swap_result=uwp_swap_selftest();
+    if(swap_result) { printf("STOP: swap self-test %d\n",swap_result); return swap_result; }
     puts("PASS: lazy zero pages, remap preservation, live aliases, protected host writes, zero on reuse");
     puts("PASS: partial flexible unmap retains the other page and reuses a zero page");
     puts("PASS: 4 KiB protection boundaries survive first commit and protected host copies");
