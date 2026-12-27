@@ -75,6 +75,13 @@ EXPORT int32_t gow3_uwp_reserve(char *text, int32_t size) {
     return 0;
 }
 
+typedef struct { int argc; char **argv; int code; } MainCall;
+static DWORD WINAPI main_thread(LPVOID argument) {
+    MainCall *call = argument;
+    call->code = gow3_probe_main(call->argc, call->argv);
+    return 0;
+}
+
 EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *log_path) {
     if (argc < 2 || !argv) return 2;
     _set_invalid_parameter_handler(invalid_parameter);
@@ -96,7 +103,14 @@ EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *l
     char **copy = calloc((size_t)argc + 1, sizeof(*copy));
     if (!copy) return 3;
     for (int i = 0; i < argc; ++i) copy[i] = _strdup(argv[i] ? argv[i] : "");
-    int code = gow3_probe_main(argc, copy);
+    MainCall call = {argc, copy, 0};
+    /* The guest's main thread: 16 MiB of stack, all committed, as the PC's gow3-probe.exe is linked.
+     * PS4 code has no stack probes, so it writes past the guard page of a growing stack. */
+    HANDLE thread = CreateThread(NULL, (SIZE_T)16 << 20, main_thread, &call, 0, NULL);
+    if (!thread) { printf("UWP: no thread for the game (error %lu)\n", GetLastError()); return 4; }
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    const int code = call.code;
     printf("UWP: gow3-runtime returned %d\n", code);
     fflush(stdout);
     return code;
