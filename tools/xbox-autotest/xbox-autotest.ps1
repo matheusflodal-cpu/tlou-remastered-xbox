@@ -28,6 +28,8 @@ $Work = Join-Path $Root 'work'
 New-Item -ItemType Directory -Force $Results, $Work | Out-Null
 $Utf8 = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = $Utf8
+# Windows PowerShell puts a byte order mark before piped text otherwise, and curl takes it as an option.
+try { [Console]::InputEncoding = $Utf8 } catch { }
 $Portal = if ($Xbox -match '^https?://') { $Xbox.TrimEnd('/') } else { "https://${Xbox}:11443" }
 $Cookies = Join-Path $Work 'cookies.txt'
 $script:Login = ''
@@ -50,7 +52,7 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
     if ($Values.Count) { $url += '?' + (Query $Values) }
     $body = if ($OutFile) { $OutFile } else { Join-Path $Work 'response.txt' }
     Remove-Item -LiteralPath $body -ErrorAction SilentlyContinue
-    $arguments = @('-s', '-k', '-K', '-', '-X', $Method, '-m', "$Seconds", '-b', $Cookies, '-c', $Cookies, '-o', $body, '-w', '%{http_code}')
+    $arguments = @('-s', '-k', '-X', $Method, '-m', "$Seconds", '-b', $Cookies, '-c', $Cookies, '-o', $body, '-w', '%{http_code}')
     if (Test-Path -LiteralPath $Cookies) {
         $csrf = Select-String -LiteralPath $Cookies -Pattern '\tCSRF-Token\t(\S+)' | Select-Object -Last 1
         if ($csrf) { $arguments += @('-H', ('X-CSRF-Token: ' + [uri]::UnescapeDataString($csrf.Matches[0].Groups[1].Value))) }
@@ -60,10 +62,11 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
         $arguments += @('-F', "$name=@$name;type=application/octet-stream")
     }
     if ($Method -eq 'POST' -and !$Form.Count) { $arguments += @('-H', 'Content-Length: 0') }
+    if ($script:Login) { $arguments += @('-K', '-') }
     $arguments += $url
     # File names without their folders: curl reads , and ; in a path as its own syntax.
     if ($Form.Count) { Push-Location -LiteralPath ([IO.Path]::GetDirectoryName($Form[0])) }
-    try { $code = $script:Login | & curl.exe @arguments } finally { if ($Form.Count) { Pop-Location } }
+    try { $code = if ($script:Login) { $script:Login | & curl.exe @arguments } else { & curl.exe @arguments } } finally { if ($Form.Count) { Pop-Location } }
     $status = 0
     [void][int]::TryParse([string]$code, [ref]$status)
     $data = $null
