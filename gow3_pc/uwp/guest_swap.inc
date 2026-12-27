@@ -31,7 +31,7 @@ static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
 static uint64_t uwp_swap_written,uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(640)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
+static uint64_t uwp_swap_view_limit=UINT64_C(448)*1024*1024/PAGE; /* the console froze in all four sessions that had over 600 MiB of shared memory, never at 480 */
 static size_t uwp_swap_cursor;
 static uint64_t uwp_swap_view_cursor,uwp_swap_free_cursor; /* frames: the next to leave, the next to fill */
 static int uwp_swap_disabled,uwp_swap_started;

@@ -15,6 +15,7 @@
 #include <vk_mem_alloc.h>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -578,6 +579,41 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         const u32 types = requirements.memoryRequirements.memoryTypeBits & device_only_types;
         if (dedicated.prefersDedicatedAllocation && !dedicated.requiresDedicatedAllocation &&
             types != 0) {
+#ifdef GOW3_UWP
+            // A pool of 32 MiB blocks of their own: outside one VMA still gave most textures a heap each, and
+            // on the console each heap is a slow kernel call that can stop the whole system.
+            static const VmaPool image_pool = [this] {
+                const u32 type = u32(std::countr_zero(device_only_types));
+                const VmaPoolCreateInfo pool_ci = {.memoryTypeIndex = type, .blockSize = 32_MB};
+                VmaPool pool{};
+                const VkResult made = type < 32 ? vmaCreatePool(allocator, &pool_ci, &pool) : VK_ERROR_UNKNOWN;
+                std::printf("GPU: image blocks: memory type %u, result %d\n", type, int(made));
+                return made == VK_SUCCESS ? pool : VmaPool{};
+            }();
+            if (image_pool && requirements.memoryRequirements.size <= 16_MB &&
+                (types & (1u << std::countr_zero(device_only_types)))) {
+                const VmaAllocationCreateInfo pool_alloc = {.pool = image_pool};
+                result = vmaAllocateMemory(allocator, &requirements.memoryRequirements, &pool_alloc,
+                                           &allocation, &alloc_info);
+                const bool allocated = result == VK_SUCCESS;
+                if (allocated) {
+                    result = vmaBindImageMemory(allocator, allocation, unsafe_image);
+                    if (result != VK_SUCCESS) {
+                        vmaFreeMemory(allocator, allocation);
+                        allocation = {};
+                    }
+                }
+                static std::atomic<int> reported{0};
+                if (result != VK_SUCCESS && reported.fetch_add(1) < 20) {
+                    std::printf("GPU: no image block for %llu KiB: %s failed, %d\n",
+                                static_cast<unsigned long long>(requirements.memoryRequirements.size >> 10),
+                                allocated ? "binding" : "allocation", int(result));
+                }
+            }
+            if (result == VK_ERROR_FEATURE_NOT_PRESENT) {
+#else
+            {
+#endif
             const VmaAllocationCreateInfo block_ci = {
                 .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
                 .usage = VMA_MEMORY_USAGE_UNKNOWN,
@@ -593,7 +629,18 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
                     allocation = {};
                 }
             }
+            }
         }
+#ifdef GOW3_UWP
+        else {
+            static std::atomic<int> reported{0};
+            if (reported.fetch_add(1) < 10) {
+                std::printf("GPU: image kept out of the blocks: prefers %d requires %d types %#x of %#x\n",
+                            int(dedicated.prefersDedicatedAllocation), int(dedicated.requiresDedicatedAllocation),
+                            requirements.memoryRequirements.memoryTypeBits, device_only_types);
+            }
+        }
+#endif
         if (result != VK_SUCCESS) {  // dedicated not just preferred, or no block within budget
             dispatch.vkDestroyImage(vk_device, unsafe_image, nullptr);
             unsafe_image = VK_NULL_HANDLE;
