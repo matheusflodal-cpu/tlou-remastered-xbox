@@ -136,7 +136,13 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 #endif
         const VmaAllocationCreateInfo alloc_ci = {
             .flags =
+#ifdef GOW3_UWP
+                // The driver's budget is 1.25 GiB on the console, the app's own limit 5 GiB: an own
+                // allocation within the budget was refused with 3 GiB free.
+                bda_flag | MemoryUsageVmaFlags(mem_type),
+#else
                 VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | bda_flag | MemoryUsageVmaFlags(mem_type),
+#endif
             .usage = MemoryUsageVma(mem_type),
             .requiredFlags = 0,
             .preferredFlags = MemoryUsagePreferredVmaFlags(mem_type),
