@@ -215,7 +215,7 @@ static void runtime_sample_threads(void) {
 }
 /* GOW3_PROFILE_STACKS=seconds: where the three threads that draw spend their time: every 4 ms their
  * stacks are read, and that often the most frequent ones are printed with their share. */
-#define PROFILE_FRAMES 9
+#define PROFILE_FRAMES 16
 typedef struct { DWORD64 frames[PROFILE_FRAMES]; unsigned count; } ProfileStack;
 static int profile_order(const void *a, const void *b) {
     const unsigned x=((const ProfileStack *)a)->count, y=((const ProfileStack *)b)->count;
@@ -368,7 +368,7 @@ static DWORD WINAPI stack_profiler(LPVOID every) {
                 qsort(table[t],SLOTS,sizeof(ProfileStack),profile_order);
                 printf("Profile of %s: %u samples\n",names[t],samples[t]);
                 for (unsigned s=0;s<120 && table[t][s].count>1;++s) {
-                    char line[1200];
+                    char line[2000];
                     size_t used=0;
                     for (unsigned i=0;i<PROFILE_FRAMES && table[t][s].frames[i] && used+80<sizeof(line);++i) {
                         char where[160];

@@ -1840,7 +1840,7 @@ void TextureCache::GarbageCollectImages() {
     // are counted alone; their share shrinks as the app's memory runs out.
     {
         const u64 free_bytes = runtime_memory_app_free();
-        const u64 share = free_bytes < 384_MB ? 448_MB : free_bytes < 768_MB ? 704_MB : 1024_MB;
+        const u64 share = free_bytes < 160_MB ? 448_MB : free_bytes < 600_MB ? 704_MB : 1024_MB;
         total_used_memory = Gow3Stats::image_bytes.load(std::memory_order_relaxed);
         trigger_gc_memory = share / 10 * 7;
         pressure_gc_memory = share / 100 * 85;

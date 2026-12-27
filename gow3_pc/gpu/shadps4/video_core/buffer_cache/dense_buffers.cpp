@@ -341,7 +341,7 @@ bool BufferCache::SplitArena(const Buffer& arena, u32 stamped, u32 max_age, u64 
 
 void BufferCache::MakeRoom(u64 size) {
     // Shader compiles take what is left at any moment, and end the game when nothing is.
-    const u64 wanted = size + (size >= 32_MB ? 256_MB : 160_MB);
+    const u64 wanted = size + (size >= 32_MB ? 192_MB : 128_MB);
     u64 free_bytes = runtime_memory_app_free();
     if (free_bytes >= wanted) {
         return;
@@ -395,7 +395,7 @@ void BufferCache::ReleaseUnusedArenas() {
     dense_next_sweep = dense_now + 2;
     // An arena repeats guest memory: without GPU-written bytes the next use only uploads it again.
     const u64 free_bytes = runtime_memory_app_free();
-    const u32 max_age = free_bytes < 350_MB ? 2 : free_bytes < 600_MB ? 4 : free_bytes < 1_GB ? 10 : 30;
+    const u32 max_age = free_bytes < 200_MB ? 2 : free_bytes < 320_MB ? 4 : free_bytes < 600_MB ? 10 : 30;
     std::set<const Buffer*> seen;
     for (const auto& [arena, tick] : retired_arenas) {
         seen.insert(arena);

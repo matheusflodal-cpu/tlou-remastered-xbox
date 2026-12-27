@@ -15,13 +15,21 @@ static uint64_t gow3_uwp_app_memory_usage(void) {
     MEMORYSTATUSEX s={.dwLength=sizeof(s)};
     return GlobalMemoryStatusEx(&s) ? s.ullTotalPageFile-s.ullAvailPageFile : 0;
 }
+/* The commit figure leaves out the window: shared memory is not in it, yet it is part of the console's
+ * 5 GiB, and its frames stay allocated once used. */
+static uint64_t uwp_swap_window_bytes;
+static uint64_t uwp_app_free(void) {
+    const uint64_t limit=gow3_uwp_app_memory_limit();
+    const uint64_t used=gow3_uwp_app_memory_usage()+__atomic_load_n(&uwp_swap_window_bytes,__ATOMIC_RELAXED);
+    return limit>used ? limit-used : 0;
+}
 static HANDLE uwp_swap_file=INVALID_HANDLE_VALUE,uwp_swap_section;
 static unsigned char *uwp_swap_alias,*uwp_swap_frames;
 static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
 static uint64_t uwp_swap_written,uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(640)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
+static uint64_t uwp_swap_view_limit=UINT64_C(448)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
 static size_t uwp_swap_cursor,uwp_swap_view_cursor;
 static int uwp_swap_disabled,uwp_swap_started;
 static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views);
@@ -150,6 +158,7 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
             }
             physical->hash_valid=0;
         }
+        if((frame+1)*PAGE>uwp_swap_window_bytes) __atomic_store_n(&uwp_swap_window_bytes,(frame+1)*PAGE,__ATOMIC_RELAXED);
         uwp_swap_frames[frame]=1; ++uwp_swap_frame_count;
         physical->frame=(unsigned)frame+1; uwp_swap_in+=PAGE;
     }
@@ -256,7 +265,8 @@ static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
     read_unlock();
     return result;
 }
-uint64_t runtime_memory_page_out(uint64_t bytes) { return uwp_swap_reclaim(bytes,1); }
+/* Private pages only: taking views away gives nothing back, their frames stay allocated. */
+uint64_t runtime_memory_page_out(uint64_t bytes) { return uwp_swap_reclaim(bytes,0); }
 static void uwp_swap_report(void) {
     read_lock(); AcquireSRWLockShared(&uwp_commit_lock);
     uint64_t resident=0,pinned=0,heap=0,fixed=0;
@@ -279,6 +289,7 @@ static void uwp_swap_report(void) {
     printf("UWP swap: out=%" PRIu64 " in=%" PRIu64 " disk=%" PRIu64 " views=%" PRIu64
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
+    printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -286,11 +297,11 @@ static void *uwp_pager(void *unused) {
     uint64_t reported=0;
     int draining=0;
     for(;;) {
-        uint64_t limit=gow3_uwp_app_memory_limit(),used=gow3_uwp_app_memory_usage();
+        uint64_t limit=gow3_uwp_app_memory_limit(),free_bytes=uwp_app_free();
         uint64_t out=0;
         if(limit>(UINT64_C(1024)<<20)) {
-            if(used>limit-(UINT64_C(512)<<20)) draining=1;
-            if(used<=limit-(UINT64_C(640)<<20)) draining=0;
+            if(free_bytes<(UINT64_C(300)<<20)) draining=1;
+            if(free_bytes>=(UINT64_C(400)<<20)) draining=0;
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
             // Small steps: the lock is held for each, and faults and the GPU's reads wait for it.
@@ -317,5 +328,5 @@ void runtime_memory_start_paging(void) {
     pthread_t thread;
     if(pthread_create(&thread,NULL,uwp_pager,NULL)) uwp_fail("pager thread",0);
     pthread_detach(thread); uwp_swap_started=1;
-    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=512 MiB\n",gow3_uwp_app_memory_limit()>>20);
+    printf("UWP swap: pager active, app budget=%" PRIu64 " MiB, pressure headroom=300 MiB\n",gow3_uwp_app_memory_limit()>>20);
 }

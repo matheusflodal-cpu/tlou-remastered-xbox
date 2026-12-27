@@ -25,7 +25,7 @@ static int uwp_swap_selftest(void) {
     uwp_swap_view_limit=(UINT64_C(8)<<20)/PAGE;
     Sleep(100);
     uint64_t before=gow3_uwp_app_memory_usage();
-    uint64_t out=runtime_memory_page_out(UINT64_C(48)<<20);
+    uint64_t out=uwp_swap_reclaim(UINT64_C(48)<<20,1);
     Sleep(100);
     uint64_t after=gow3_uwp_app_memory_usage();
     MEMORY_BASIC_INFORMATION info;
@@ -49,12 +49,12 @@ static int uwp_swap_selftest(void) {
     pthread_t thread;
     if(pthread_create(&thread,NULL,uwp_swap_test_reader,&reader)) return 67;
     for(unsigned n=0;n<48;++n) {
-        runtime_memory_page_out(touched_size);
+        uwp_swap_reclaim(touched_size,1);
         Sleep(1);
     }
     __atomic_store_n(&reader.stop,1,__ATOMIC_RELEASE);
     if(pthread_join(thread,NULL)||reader.error) return 68;
-    runtime_memory_page_out(touched_size);
+    uwp_swap_reclaim(touched_size,1);
     uintptr_t target=(uintptr_t)mapping+PAGE+8192;
     if(host_protect(target,4096,0)) return 69;
     if(runtime_memory_handle_commit_fault(target,0)) return 70;
