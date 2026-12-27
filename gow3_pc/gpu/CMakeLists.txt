@@ -253,7 +253,7 @@ if (WIN32)
     # (../uwp/uwp_entry.c: gow3_uwp_run); probe.c's main becomes gow3_probe_main there.
     if (GOW3_UWP)
         add_library(gow3-runtime SHARED ../src/probe.c ${GOW3_RUNTIME} ../src/compat_win.c ../src/cpu_check.c
-            ../src/red_zone.c ../uwp/uwp_platform.c ../uwp/uwp_entry.c
+            ../src/red_zone.c ../uwp/uwp_platform.c ../uwp/uwp_entry.c ../uwp/fault_ring.c
             ../uwp/uwp_vulkan_forward.cpp)
         set_source_files_properties(../uwp/uwp_vulkan_forward.cpp PROPERTIES
             INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/shim;${CMAKE_CURRENT_SOURCE_DIR}/shadps4")

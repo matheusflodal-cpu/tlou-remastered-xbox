@@ -15,6 +15,9 @@
 #include "runtime_mouselook.h"
 #include "runtime_gamesettings.h"
 #include "gpu/gow3gpu.h"
+#ifdef GOW3_UWP
+#include "uwp/fault_ring.h"
+#endif
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -571,6 +574,9 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
     cover_current_stack(info->ContextRecord);
+#ifdef GOW3_UWP
+    RingEntry *flight=fault_ring_enter(info);
+#endif
     if (code==EXCEPTION_SINGLE_STEP && (info->ContextRecord->Dr6&0xf)) return watch_hit(info);
     if (code==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2) {
         /* GOW3_FAULT_TRACE=1: the first 64 access violations (diagnostics), written directly so
@@ -596,6 +602,7 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
 #ifdef GOW3_UWP
         /* Guest memory is committed when touched; only then can GPU tracking judge the access. */
         if (runtime_memory_handle_commit_fault((uintptr_t)record->ExceptionInformation[1],(int)record->ExceptionInformation[0])) {
+            flight->state=RING_COMMIT;
             /* A stack reaching untouched memory: the exception record fitted this time. */
             static int noted;
             const intptr_t distance=(intptr_t)(record->ExceptionInformation[1]-info->ContextRecord->Rsp);
@@ -623,6 +630,9 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
             const int handled=gow3gpu_handle_fault(info,(void *)record->ExceptionInformation[1]);
             --handler_depth;
             if (handled) {
+#ifdef GOW3_UWP
+                flight->state=RING_GPU;
+#endif
                 note_red_zone_fault((uintptr_t)info->ContextRecord->Rip);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
@@ -637,6 +647,9 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
             c->Rcx=(DWORD64)(uintptr_t)buffer;
             c->Rdx=1;
             c->Rip=(DWORD64)(uintptr_t)gow3_longjmp;
+#ifdef GOW3_UWP
+            flight->state=RING_OTHER;
+#endif
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
@@ -657,6 +670,9 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     }
     /* GOW3_STRICT_HANDLES=1: a closed or invalid handle used anywhere is reported (diagnostics). */
     if (code==0xC0000008 /* STATUS_INVALID_HANDLE */) return fatal_exception(info);
+#ifdef GOW3_UWP
+    flight->state=RING_OTHER;
+#endif
     return EXCEPTION_CONTINUE_SEARCH;
 }
 static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exception(info); }
@@ -1252,6 +1268,7 @@ int main(int argc, char **argv) {
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
     AddVectoredExceptionHandler(1, vectored_fault);
 #ifdef GOW3_UWP
+    fault_ring_open();
     runtime_memory_start_paging();
     { const char *every=getenv("GOW3_THREAD_SAMPLES");
       if (every && atoi(every)>0) CloseHandle(CreateThread(NULL,0,thread_sampler,(LPVOID)(uintptr_t)atoi(every),0,NULL)); }

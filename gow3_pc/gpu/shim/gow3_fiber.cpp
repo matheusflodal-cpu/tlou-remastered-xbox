@@ -5,7 +5,21 @@
 #include "gow3_fiber_error.h"
 
 
+#ifdef GOW3_UWP
+extern "C" void runtime_memory_touch(const void* buffer, uint64_t size);
+#endif
+
 namespace Libraries::Fiber {
+
+/// UWP: a fiber starts at the far end of its stack. Guest memory is committed when touched, but a
+/// thread whose stack page does not exist cannot even take the exception: Windows ends the process.
+static void CommitStack([[maybe_unused]] void* stack, [[maybe_unused]] u64 size) {
+#ifdef GOW3_UWP
+    if (stack) {
+        runtime_memory_touch(stack, size);
+    }
+#endif
+}
 
 static constexpr u32 kFiberSignature0 = 0xdef1649c;
 static constexpr u32 kFiberSignature1 = 0xb37592a0;
@@ -63,6 +77,7 @@ s32 PS4_SYSV_ABI _sceFiberAttachContext(OrbisFiber* fiber, void* addr_context, u
     fiber->context_start = addr_context;
     fiber->context_end = reinterpret_cast<u8*>(addr_context) + size_context;
     Gow3KeepWritable(addr_context, size_context, true);
+    CommitStack(addr_context, size_context);
 
     /* Apply signature to start of stack */
     *(u64*)addr_context = kFiberStackSignature;
@@ -211,6 +226,7 @@ s32 PS4_SYSV_ABI sceFiberInitializeImpl(OrbisFiber* fiber, const char* name, Orb
         fiber->context_start = addr_context;
         fiber->context_end = reinterpret_cast<u8*>(addr_context) + size_context;
         Gow3KeepWritable(addr_context, size_context, true);
+    CommitStack(addr_context, size_context);
 
         /* Apply signature to start of stack */
         *(u64*)addr_context = kFiberStackSignature;
