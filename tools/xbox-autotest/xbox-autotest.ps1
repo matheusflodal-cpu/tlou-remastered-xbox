@@ -7,6 +7,7 @@ and screenshots in "results" next to this script. Windows PowerShell 5.1 or newe
 It downloads only the pre-releases named xbox-<number> of -Repo, checks each file against the digest
 GitHub publishes, and talks only to GitHub and to the console. Ctrl+C stops it. A file called
 test-again.txt in this folder repeats the last build; stop.txt ends the script after the current run.
+With -LogsOnly it copies the logs of the last time the game was played, starts nothing, and ends.
 The Device Portal login, if there is one, is asked for here and is not saved.
 #>
 [CmdletBinding()]
@@ -17,6 +18,7 @@ param(
     [int]$PollSeconds = 60,
     [string]$Api = 'https://api.github.com',
     [switch]$NoLogin,
+    [switch]$LogsOnly,
     [switch]$Once
 )
 $ErrorActionPreference = 'Stop'
@@ -289,6 +291,18 @@ Remove-Item -LiteralPath $Cookies -ErrorAction SilentlyContinue
 [void](Portal GET '/')
 $found = Installed
 Say ("connected to the Xbox; " + $(if ($found) { "installed: $($found.PackageFullName)" } else { 'the app is not installed yet' }))
+if ($LogsOnly) {
+    if (!$found) { Say 'no app, no logs'; return }
+    $out = Join-Path $Results ('played_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force $out | Out-Null
+    foreach ($name in 'app.log', 'boot.log') {
+        $file = Join-Path $out $name
+        $answer = Portal GET '/api/filesystem/apps/file' (StateFile $found $name) $file
+        if ($answer.Status -eq 200) { Say "$name copied" } else { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue; Say "$name not copied (HTTP $($answer.Status))" }
+    }
+    Say "logs saved in $out"
+    return
+}
 $lastFile = Join-Path $Work 'last-tag.txt'
 while ($true) {
     try {
