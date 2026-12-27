@@ -218,8 +218,14 @@ function GetBuild($Release) {
     if (!$asset) { throw 'the release has no package' }
     $zip = Join-Path $Work 'build.zip'
     $folder = Join-Path $Work 'build'
-    $code = & curl.exe -s -L -m 900 -o $zip -w '%{http_code}' $asset.browser_download_url
-    if ($code -ne '200') { throw "download failed (HTTP $code)" }
+    # A connection that stalls (under 20 KB/s for 20 s) is dropped and tried again.
+    foreach ($try in 1..6) {
+        $code = & curl.exe -s -L --connect-timeout 20 --speed-limit 20000 --speed-time 20 -m 600 -o $zip -w '%{http_code}' $asset.browser_download_url
+        if ($LASTEXITCODE -eq 0 -and $code -eq '200') { break }
+        Say "  download attempt $try failed (HTTP $code, curl $LASTEXITCODE)"
+        if ($try -eq 6) { throw 'the build could not be downloaded' }
+        Start-Sleep -Seconds 5
+    }
     $hash = 'sha256:' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
     if ($hash -ne $asset.digest) { throw 'the download does not match the digest GitHub published' }
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
