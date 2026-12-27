@@ -586,6 +586,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
     // Exclude alpha from output frame to avoid blending with UI.
     view_info.mapping.a = vk::ComponentSwizzle::eOne;
+#ifdef GOW3_UWP
+    // Direct3D has 10-bit color only as R10G10B10A2; Dozen passes A2R10G10B10 on as an unknown format,
+    // which removes the device. The same bits, with red and blue exchanged by the view.
+    if (view_info.format == vk::Format::eA2R10G10B10UnormPack32) {
+        view_info.format = vk::Format::eA2B10G10R10UnormPack32;
+        view_info.mapping.r = vk::ComponentSwizzle::eB;
+        view_info.mapping.b = vk::ComponentSwizzle::eR;
+    }
+    if (static u64 frames_shown = 0; frames_shown++ < 3 || frames_shown % 300 == 0) {
+        std::printf("Present: frame %llu, pixel format %#x\n", static_cast<unsigned long long>(frames_shown),
+                    static_cast<u32>(attribute.attrib.pixel_format));
+    }
+#endif
 
     vk::ImageView image_view{};
     vk::Extent2D image_size{};
@@ -595,8 +608,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             .image = display.image,
             .viewType = vk::ImageViewType::e2D,
             .format = view_info.format,
-            .components = {vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity,
-                           vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eOne},
+            .components = view_info.mapping,
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         }));
         draw_scheduler.DeferOperation([device, image_view] { device.destroyImageView(image_view); });
