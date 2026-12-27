@@ -321,7 +321,37 @@ static void host_discard(uint64_t offset,uint64_t size) {
     }
 }
 /* Reads guest memory whatever its page protections (a page a GPU readback holds); untouched pages are zero. */
+/* The common case, many threads at once: committed pages the host may read, or paged ones whose frame is
+ * in memory. Returns the bytes copied; the rest needs changes and the lock alone. */
+static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,uint64_t size) {
+    uint64_t done=0;
+    AcquireSRWLockShared(&uwp_commit_lock);
+    while(done<size) {
+        const uintptr_t at=address+done;
+        const UwpPage *page=uwp_page(at);
+        if(!page||!page->mapped) break;
+        const uint64_t offset=at-page->address;
+        uint64_t n=PAGE-offset; if(n>size-done) n=size-done;
+        const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+        if(physical->disk && !physical->section) {
+            if(!physical->frame) break;
+            memcpy(dest+done,uwp_swap_alias+(physical->frame-1)*PAGE+offset,n);
+        } else {
+            if(page->kind==1 && !page->committed) break;
+            int hidden=0;
+            for(uint64_t i=offset/4096;i<=(offset+n-1)/4096;++i) hidden|=!page->protection[i];
+            if(hidden) break;
+            memcpy(dest+done,(const void *)at,n);
+        }
+        done+=n;
+    }
+    ReleaseSRWLockShared(&uwp_commit_lock);
+    return done;
+}
 static int uwp_backing_read(uintptr_t address,void *dest,uint64_t size) {
+    { const uint64_t done=uwp_backing_read_shared(address,dest,size);
+      if(done==size) return 1;
+      address+=done; dest=(unsigned char *)dest+done; size-=done; }
     AcquireSRWLockExclusive(&uwp_commit_lock);
     int result=1;
     while(size) {

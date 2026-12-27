@@ -52,7 +52,7 @@ index 8f604e5..dae12d3 100644
     bool create_library;
  
 diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cmd_buffer.c
-index 5a92ba0..8d43b42 100644
+index 5a92ba0..a31fd98 100644
 --- a/src/microsoft/vulkan/dzn_cmd_buffer.c
 +++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
 @@ -852,6 +852,11 @@ dzn_diagnostic_record_error(struct vk_command_buffer *base, VkResult result,
@@ -91,11 +91,81 @@ index 5a92ba0..8d43b42 100644
           struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
           ID3D12InfoQueue *queue;
           if (SUCCEEDED(ID3D12Device1_QueryInterface(device->dev, &IID_ID3D12InfoQueue, (void **)&queue))) {
+@@ -3490,6 +3494,12 @@ dzn_cmd_buffer_alloc_internal_buf_impl(struct dzn_cmd_buffer *cmdbuf,
+    entry->res = res;
+    entry->size = alloc_size;
+    entry->init_state = init_state;
++   entry->cpu = NULL;
++   if (bucket == DZN_INTERNAL_BUF_UPLOAD) {
++      D3D12_RANGE no_read = {0, 0};
++      if (FAILED(ID3D12Resource_Map(res, 0, &no_read, &entry->cpu)))
++         entry->cpu = NULL;
++   }
+    list_addtail(&entry->link, &cmdbuf->internal_bufs[bucket]);
+    *out = entry->res;
+    if (offset)
+@@ -5230,9 +5240,12 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
+          D3D12_RESOURCE_STATE_GENERIC_READ, 256, &upload, &offset);
+       if (result != VK_SUCCESS)
+          return;
+-      void *mapped;
++      /* The buffer just allocated from is the current one. */
++      void *kept = cmdbuf->cur_upload_buf && cmdbuf->cur_upload_buf->res == upload ?
++         cmdbuf->cur_upload_buf->cpu : NULL;
++      void *mapped = kept;
+       D3D12_RANGE empty = {0, 0};
+-      if (FAILED(ID3D12Resource_Map(upload, 0, &empty, &mapped))) {
++      if (!kept && FAILED(ID3D12Resource_Map(upload, 0, &empty, &mapped))) {
+          vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_MEMORY_MAP_FAILED);
+          return;
+       }
+@@ -5240,7 +5253,8 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
+       memcpy((uint8_t *)mapped + offset, cmdbuf->state.sysvals.gfx.viewport_sizes,
+              sizeof(cmdbuf->state.sysvals.gfx.viewport_sizes));
+       D3D12_RANGE written = {offset, offset + 256};
+-      ID3D12Resource_Unmap(upload, 0, &written);
++      if (!kept)
++         ID3D12Resource_Unmap(upload, 0, &written);
+       ID3D12GraphicsCommandList1_SetGraphicsRootConstantBufferView(cmdbuf->cmdlist,
+          pipeline->root.viewport_cbv_param_idx, ID3D12Resource_GetGPUVirtualAddress(upload) + offset);
+       ID3D12GraphicsCommandList1_SetGraphicsRoot32BitConstants(cmdbuf->cmdlist, sysval_cbv_param_idx,
+@@ -6438,6 +6452,7 @@ dzn_cmd_buffer_alloc_raw_d32_scratch(struct dzn_cmd_buffer *cmdbuf,
+    entry->res = scratch->res;
+    entry->size = 0;
+    entry->init_state = D3D12_RESOURCE_STATE_COMMON;
++   entry->cpu = NULL;
+    list_addtail(&entry->link, &cmdbuf->internal_bufs[DZN_INTERNAL_BUF_DEFAULT]);
+    return VK_SUCCESS;
+ }
 diff --git a/src/microsoft/vulkan/dzn_descriptor_set.c b/src/microsoft/vulkan/dzn_descriptor_set.c
-index 9d96f3a..d1ff967 100644
+index 9d96f3a..fb51650 100644
 --- a/src/microsoft/vulkan/dzn_descriptor_set.c
 +++ b/src/microsoft/vulkan/dzn_descriptor_set.c
-@@ -2799,6 +2799,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
+@@ -1362,9 +1362,11 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+ {
+    struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
+    mtx_lock(&device->descriptor_update_lock);
+-   void *mapped;
++   void *kept = cmdbuf->cur_upload_buf && cmdbuf->cur_upload_buf->res == metadata ?
++      cmdbuf->cur_upload_buf->cpu : NULL;
++   void *mapped = kept;
+    D3D12_RANGE read = {0, 0};
+-   if (FAILED(ID3D12Resource_Map(metadata, 0, &read, &mapped))) {
++   if (!kept && FAILED(ID3D12Resource_Map(metadata, 0, &read, &mapped))) {
+       vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_MEMORY_MAP_FAILED);
+       mtx_unlock(&device->descriptor_update_lock);
+       return;
+@@ -1392,7 +1394,8 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+    }
+    D3D12_RANGE written = {metadata_offset, raw_offset +
+       (heap->raw_metadata ? count * sizeof(*heap->raw_metadata) : 0)};
+-   ID3D12Resource_Unmap(metadata, 0, &written);
++   if (!kept)
++      ID3D12Resource_Unmap(metadata, 0, &written);
+    mtx_unlock(&device->descriptor_update_lock);
+ }
+ 
+@@ -2799,6 +2802,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
     if (set->private_heaps) {
        dzn_foreach_pool_type(type)
           dzn_descriptor_heap_finish(&set->heaps[type]);
@@ -103,7 +173,7 @@ index 9d96f3a..d1ff967 100644
     }
     vk_object_base_finish(&set->base);
     set->pool = NULL;
-@@ -3638,6 +3639,44 @@ dzn_UpdateDescriptorSets(VkDevice _device,
+@@ -3638,6 +3642,44 @@ dzn_UpdateDescriptorSets(VkDevice _device,
        dzn_descriptor_set_copy(device, &pDescriptorCopies[i]);
  }
  
@@ -148,16 +218,22 @@ index 9d96f3a..d1ff967 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
-@@ -3672,7 +3711,7 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3672,7 +3714,13 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
     if (total_push_descriptors > DZN_MAX_PUSH_DESCRIPTORS)
        return vk_error(device, VK_ERROR_OUT_OF_POOL_MEMORY);
  
 -   const uint32_t sets_per_pool = 16;
++   /* Rounded up, so that fewer kinds of pools exist and more are found again. */
++   for (uint32_t type = 0; type < ARRAY_SIZE(descriptor_counts); type++) {
++      if (descriptor_counts[type])
++         descriptor_counts[type] = util_next_power_of_two(descriptor_counts[type]);
++   }
++
 +   const uint32_t sets_per_pool = 64;
     VkDescriptorPoolSize pool_sizes[VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT + 1];
     uint32_t pool_size_count = 0;
     for (uint32_t type = 0; type < ARRAY_SIZE(descriptor_counts); type++) {
-@@ -3714,9 +3753,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3714,9 +3762,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
        if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
           return result;
     }
@@ -237,7 +313,7 @@ index 23fa521..be6737a 100644
     list_inithead(&device->raw_image_backings);
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..3863173 100644
+index 1a0c087..6d7fee7 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -262,7 +338,16 @@ index 1a0c087..3863173 100644
     struct list_head raw_image_backings;
     bool raw_image_lowering;
     struct vk_device_extension_table enabled_extensions;
-@@ -992,6 +1000,8 @@ struct dzn_descriptor_pool {
+@@ -706,6 +714,8 @@ struct dzn_internal_resource {
+    ID3D12Resource *res;
+    uint64_t size;
+    D3D12_RESOURCE_STATES init_state;
++   /* Upload buffers stay mapped: on the Xbox each Map and Unmap enters the kernel. */
++   void *cpu;
+ };
+ 
+ void dzn_device_internal_buf_pool_finish(struct dzn_device *device);
+@@ -992,6 +1002,8 @@ struct dzn_descriptor_pool {
     uint32_t desc_count[NUM_POOL_TYPES];
     uint32_t used_desc_count[NUM_POOL_TYPES];
     uint32_t free_offset[NUM_POOL_TYPES];
@@ -271,7 +356,7 @@ index 1a0c087..3863173 100644
     struct {
        ID3D12Resource *buf;
        uint8_t *map;
-@@ -1173,6 +1183,9 @@ struct dzn_descriptor_update_template {
+@@ -1173,6 +1185,9 @@ struct dzn_descriptor_update_template {
     const struct dzn_descriptor_update_template_entry *entries;
  };
  

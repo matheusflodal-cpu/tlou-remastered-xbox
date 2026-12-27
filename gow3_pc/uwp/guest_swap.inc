@@ -244,7 +244,7 @@ static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
 }
 uint64_t runtime_memory_page_out(uint64_t bytes) { return uwp_swap_reclaim(bytes,1); }
 static void uwp_swap_report(void) {
-    read_lock(); AcquireSRWLockExclusive(&uwp_commit_lock);
+    read_lock(); AcquireSRWLockShared(&uwp_commit_lock);
     uint64_t resident=0,pinned=0,heap=0,fixed=0;
     for(size_t i=0;i<uwp_count;++i) {
         const UwpPage *page=&uwp_pages[i];
@@ -258,7 +258,7 @@ static void uwp_swap_report(void) {
     }
     uint64_t out=uwp_swap_out,in=uwp_swap_in,disk=uwp_swap_disk_pages,views=uwp_swap_views;
     uint64_t checks=uwp_swap_hash_checks,errors=uwp_swap_hash_errors,evictions=uwp_swap_view_evictions;
-    ReleaseSRWLockExclusive(&uwp_commit_lock); read_unlock();
+    ReleaseSRWLockShared(&uwp_commit_lock); read_unlock();
     const char *profile=getenv("GOW3_IO_STATS");
     static unsigned reports;
     if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
@@ -279,7 +279,11 @@ static void *uwp_pager(void *unused) {
             if(used<=limit-(UINT64_C(448)<<20)) draining=0;
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
-            if(draining) out=uwp_swap_reclaim(UINT64_C(2)<<20,0);
+            // Small steps: the lock is held for each, and faults and the GPU's reads wait for it.
+            if(draining) {
+                out=uwp_swap_reclaim(UINT64_C(512)<<10,0);
+                if(!out) { Sleep(1000); continue; } // nothing left: the search itself holds the lock
+            }
         }
         uint64_t now=GetTickCount64();
         if(now-reported>=5000) {
