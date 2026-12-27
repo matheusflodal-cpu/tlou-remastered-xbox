@@ -69,6 +69,8 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
         $name = [IO.Path]::GetFileName($file)
         $arguments += @('-F', "$name=@$name;type=application/octet-stream")
     }
+    # Without waiting for "100 Continue": the portal can leave an upload hanging there.
+    if ($Form.Count) { $arguments += @('-H', 'Expect:') }
     if ($Method -eq 'POST' -and !$Form.Count) { $arguments += @('-H', 'Content-Length: 0') }
     if ($script:Login) { $arguments += @('-K', '-') }
     $arguments += $url
@@ -82,7 +84,7 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
         $text = [IO.File]::ReadAllText($body, $Utf8)
         if ($text.TrimStart().StartsWith('{')) { try { $data = $text | ConvertFrom-Json } catch { } }
     }
-    [pscustomobject]@{ Status = $status; Data = $data }
+    [pscustomobject]@{ Status = $status; Data = $data; Curl = $LASTEXITCODE }
 }
 
 function Installed {
@@ -120,7 +122,7 @@ function StateFile($Package, [string]$Name) {
 
 function TrySend([string[]]$Files) {
     $answer = Portal POST "$script:Base/package" @{ package = [IO.Path]::GetFileName($Files[0]) } '' $Files 600
-    if ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status)"; return $false }
+    if ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status), curl $($answer.Curl)"; return $false }
     $limit = (Get-Date).AddMinutes(5)
     while ((Get-Date) -lt $limit) {
         Start-Sleep -Seconds 2
@@ -152,14 +154,10 @@ function InstallBuild([string]$Folder) {
     $files = @($main.FullName) + @($others | ForEach-Object { $_.FullName })
     $before = Installed
     if ($before) { StopApp $before }
-    if (TrySend $files) { return (InstalledVersion $main.Name) }
-    if ($before) {
-        # Another signature is the usual reason. This also drops the app's saved data, and the console may
-        # go back to treating it as an App instead of a Game: "memory ... of N MiB" in app.log shows it.
-        Say '  removing the installed version and trying again (check that its type is still Game)'
-        [void](Portal DELETE "$script:Base/package" @{ package = $before.PackageFullName })
-        Start-Sleep -Seconds 5
+    # The installed version is never removed here: that would take the player's saves with it.
+    foreach ($try in 1..4) {
         if (TrySend $files) { return (InstalledVersion $main.Name) }
+        Start-Sleep -Seconds 10
     }
     throw 'the build could not be installed'
 }
@@ -169,6 +167,7 @@ function TestBuild([string]$Tag, [string]$Folder) {
     New-Item -ItemType Directory -Force $out | Out-Null
     $summary = [ordered]@{ tag = $Tag; started = (Get-Date).ToString('s'); outcome = 'error'; seconds = 0; package = ''; note = '' }
     $package = $null
+    $script:Started = $false
     try {
         if ($Folder) { Say "$Tag installing"; $package = InstallBuild $Folder } else { $package = Installed }
         if (!$package) { throw 'the app is not installed' }
@@ -185,6 +184,7 @@ function TestBuild([string]$Tag, [string]$Folder) {
         $launch = Portal POST '/api/taskmanager/app' @{ appid = (Base64 $package.PackageRelativeId); package = (Base64 $package.PackageFullName) }
         if ($launch.Status -notin 200, 202, 204) { throw "the app could not be started (HTTP $($launch.Status))" }
         Say "$Tag started"
+        $script:Started = $true
         $start = Get-Date
         $shot = 0
         $seen = $false
@@ -317,13 +317,15 @@ while ($true) {
         $release = if ($local) { $null } else { NewestBuild }
         if ($local) {
             Say "$($local.Tag) taken from the inbox"
-            [IO.File]::WriteAllText($lastFile, $local.Tag, $Utf8)
             TestBuild $local.Tag $local.Folder
+            if ($script:Started) { [IO.File]::WriteAllText($lastFile, $local.Tag, $Utf8) }
         } elseif ($release -and [int]($release.tag_name -replace '\D') -gt [int]('0' + ($last -replace '\D'))) {
             Say "$($release.tag_name) downloading"
             $folder = GetBuild $release
-            [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8)
+            $script:Tries = if ($script:TriedTag -eq $release.tag_name) { $script:Tries + 1 } else { 1 }
+            $script:TriedTag = $release.tag_name
             TestBuild $release.tag_name $folder
+            if ($script:Started -or $script:Tries -ge 3) { [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8) }
         } elseif ($Play -or (Test-Path -LiteralPath $again)) {
             Remove-Item -LiteralPath $again -ErrorAction SilentlyContinue
             TestBuild $(if ($last) { $last } else { 'installed' }) ''
