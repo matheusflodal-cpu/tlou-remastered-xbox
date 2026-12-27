@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.10 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.11 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -118,6 +118,68 @@ int LogMissingImports(const fs::path& folder) {
     }
     AppLog("imports: " + std::to_string(missing) + " problem(s) in the packaged DLLs");
     return missing;
+}
+
+// An address as module+offset, for the symbols of the same build.
+std::string Where(const void* address) {
+    using HandleFn = BOOL(WINAPI*)(DWORD, LPCWSTR, HMODULE*);
+    using NameFn = DWORD(WINAPI*)(HMODULE, LPWSTR, DWORD);
+    static const HMODULE base = GetModuleHandleW(L"kernelbase.dll");
+    static const auto handle = reinterpret_cast<HandleFn>(GetProcAddress(base, "GetModuleHandleExW"));
+    static const auto name = reinterpret_cast<NameFn>(GetProcAddress(base, "GetModuleFileNameW"));
+    char text[320];
+    HMODULE module = nullptr;
+    wchar_t path[260] = L"?";
+    if (handle && name && handle(6 /* from address, no reference */, static_cast<LPCWSTR>(address), &module) && module) {
+        name(module, path, 260);
+        const wchar_t* file = wcsrchr(path, L'\\');
+        sprintf_s(text, "%ls+0x%llx", file ? file + 1 : path,
+                  static_cast<unsigned long long>(uintptr_t(address) - uintptr_t(module)));
+    } else {
+        sprintf_s(text, "%p", address);
+    }
+    return text;
+}
+
+// Every exception while a DLL loads: Windows only reports 1114 for the whole load.
+std::atomic<int> g_load_exceptions{0};
+LONG CALLBACK LoadException(EXCEPTION_POINTERS* info) {
+    if (++g_load_exceptions > 12) return EXCEPTION_CONTINUE_SEARCH;
+    const auto* r = info->ExceptionRecord;
+    char code[96];
+    sprintf_s(code, "load: exception 0x%08lX (%llx %llx) at ", r->ExceptionCode,
+              static_cast<unsigned long long>(r->NumberParameters > 0 ? r->ExceptionInformation[0] : 0),
+              static_cast<unsigned long long>(r->NumberParameters > 1 ? r->ExceptionInformation[1] : 0));
+    std::string line = code + Where(r->ExceptionAddress) + ", from";
+    void* frames[24];
+    using CaptureFn = USHORT(WINAPI*)(ULONG, ULONG, void**, ULONG*);
+    static const auto capture =
+        reinterpret_cast<CaptureFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlCaptureStackBackTrace"));
+    const USHORT count = capture ? capture(0, 24, frames, nullptr) : 0;
+    for (USHORT i = 0; i < count; ++i) line += " " + Where(frames[i]);
+    AppLog(line);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// What occupies the game's fixed addresses.
+void LogGuestRange(const char* when) {
+    const uintptr_t first = 0x1000000000, end = 0xfc00000000;
+    int used = 0;
+    for (uintptr_t at = first; at < end;) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof(m))) break;
+        const uintptr_t next = uintptr_t(m.BaseAddress) + m.RegionSize;
+        if (m.State != MEM_FREE && ++used <= 24) {
+            char line[256];
+            sprintf_s(line, "address range %s: %llx+%llx allocation %llx state %lx type %lx protect %lx ", when,
+                      static_cast<unsigned long long>(uintptr_t(m.BaseAddress)), static_cast<unsigned long long>(m.RegionSize),
+                      static_cast<unsigned long long>(uintptr_t(m.AllocationBase)), m.State, m.Type, m.Protect);
+            AppLog(line + (m.Type == MEM_IMAGE ? Where(m.BaseAddress) : std::string()));
+        }
+        if (next <= at) break;
+        at = next;
+    }
+    AppLog(std::string("address range ") + when + ": " + std::to_string(used) + " occupied region(s)");
 }
 
 // One controller button press per edge, with auto-repeat for the d-pad.
@@ -523,6 +585,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     void HoldGuestRange() {
         guest_range = VirtualAlloc2FromApp(GetCurrentProcess(), reinterpret_cast<void*>(GuestFirst), GuestEnd - GuestFirst,
                                            MEM_RESERVE, PAGE_NOACCESS, nullptr, 0);
+        if (!guest_range) LogGuestRange("at start");
         AppLog(guest_range ? std::string("address range: held")
                            : "address range: not free at start, error " + std::to_string(GetLastError()));
     }
@@ -1055,9 +1118,25 @@ private:
         LogFileAccess(roots[root_index] / L"CUSA00552" / L"eboot.bin");
         LogMemory("before the runtime");
         AppLog("play: loading gow3-runtime.dll");
+        SetEnvironmentVariableW(L"GOW3_LOAD_LOG", (local_state / L"app.log").c_str());
+        g_load_exceptions = 0;
+        using AddFn = PVOID(WINAPI*)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+        using RemoveFn = ULONG(WINAPI*)(PVOID);
+        const HMODULE kernel = GetModuleHandleW(L"kernelbase.dll");
+        const auto add = reinterpret_cast<AddFn>(GetProcAddress(kernel, "AddVectoredExceptionHandler"));
+        const auto remove = reinterpret_cast<RemoveFn>(GetProcAddress(kernel, "RemoveVectoredExceptionHandler"));
+        const PVOID handler = add ? add(1, LoadException) : nullptr;
+        for (const wchar_t* part : {L"libwinpthread-1.dll", L"libc++.dll", L"libz-1.dll", L"libxxhash.dll", L"libZydis.dll"}) {
+            const auto start = GetTickCount64();
+            const HMODULE module = LoadPackagedLibrary(part, 0);
+            const DWORD part_error = module ? 0 : GetLastError();
+            AppLog("load: " + tlou::Utf8(part) + (module ? " OK" : ", error " + std::to_string(part_error)) + ", " +
+                   std::to_string(GetTickCount64() - start) + " ms");
+        }
         runtime = LoadPackagedLibrary(L"gow3-runtime.dll", 0);
+        const DWORD error = runtime ? 0 : GetLastError();
+        if (handler && remove) remove(handler);
         if (!runtime) {
-            const DWORD error = GetLastError();
             AppLog("play: LoadPackagedLibrary failed, error " + std::to_string(error));
             Fail(L"gow3-runtime.dll could not be loaded (error " + std::to_wstring(error) +
                  L"; 126 = one of its DLLs is missing or refused on this system).");

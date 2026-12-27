@@ -114,8 +114,25 @@ EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *l
     return code;
 }
 
+/* How far loading this DLL got, as lines in the file named by GOW3_LOAD_LOG: plain Windows calls only,
+ * since the C runtime is not up yet. */
+static void load_step(const char *text) {
+    wchar_t path[512];
+    const DWORD length = GetEnvironmentVariableW(L"GOW3_LOAD_LOG", path, 512);
+    if (!length || length >= 512) return;
+    CREATEFILE2_EXTENDED_PARAMETERS p = {.dwSize = sizeof(p), .dwFileAttributes = FILE_ATTRIBUTE_NORMAL};
+    const HANDLE file = CreateFile2(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, &p);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(file, text, (DWORD)strlen(text), &written, NULL);
+    CloseHandle(file);
+}
+__attribute__((constructor(101))) static void constructors_begin(void) { load_step("runtime load: constructors begin\n"); }
+__attribute__((constructor(65535))) static void constructors_end(void) { load_step("runtime load: last constructors\n"); }
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
-    (void)instance; (void)reason; (void)reserved;
+    (void)instance; (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) load_step("runtime load: DllMain\n");
     return TRUE;
 }
 #endif
