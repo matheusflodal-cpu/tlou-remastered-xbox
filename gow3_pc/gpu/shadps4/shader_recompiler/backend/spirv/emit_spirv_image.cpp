@@ -71,6 +71,56 @@ struct ImageOperands {
     boost::container::static_vector<Id, 4> operands;
 };
 
+#ifdef GOW3_UWP
+/// Direct3D 12 below shader model 6.7 (the consoles) refuses sample instructions on integer textures.
+/// Integer sampling never filters, so it is a fetch of the texel the coordinates fall in. Assumed: clamped
+/// to the edge (the sampler's addressing is not known here) and, without an explicit level, level 0.
+static Id FetchInteger(EmitContext& ctx, const auto& texture, Id coords, Id lod,
+                       const IR::Value& offset) {
+    using AmdGpu::ImageType;
+    const Id image = ctx.OpLoad(texture.image_type, texture.id);
+    const ImageType view = texture.view_type;
+    const bool array = view == ImageType::Color1DArray || view == ImageType::Color2DArray;
+    const u32 dims = view == ImageType::Color1D                                   ? 1
+                     : view == ImageType::Color1DArray || view == ImageType::Color2D ? 2
+                                                                                     : 3;
+    const auto fill = [&](Id type, Id scalar) {
+        const std::array<Id, 3> parts{scalar, scalar, scalar};
+        return dims == 1 ? scalar
+                         : ctx.OpCompositeConstruct(type, std::span<const Id>{parts.data(), dims});
+    };
+    const Id one = ctx.ConstS32(1);
+    Id level = ctx.ConstS32(0);
+    if (Sirit::ValidId(lod)) {
+        const Id last = ctx.OpISub(ctx.S32[1], ctx.OpImageQueryLevels(ctx.S32[1], image), one);
+        level = ctx.OpConvertFToS(ctx.S32[1], ctx.OpRoundEven(ctx.F32[1], lod));
+        level = ctx.OpSClamp(ctx.S32[1], level, ctx.ConstS32(0), last);
+    }
+    const Id size = ctx.OpImageQuerySizeLod(ctx.S32[dims], image, level);
+    const Id sizef = ctx.OpConvertSToF(ctx.F32[dims], size);
+    Id position = ctx.OpFloor(ctx.F32[dims], ctx.OpFMul(ctx.F32[dims], coords, sizef));
+    if (array) {
+        // The last coordinate is the layer itself.
+        const Id layer = ctx.OpRoundEven(
+            ctx.F32[1], ctx.OpCompositeExtract(ctx.F32[1], coords, dims - 1));
+        position = ctx.OpCompositeInsert(ctx.F32[dims], layer, position, dims - 1);
+    }
+    Id texel = ctx.OpConvertFToS(ctx.S32[dims], position);
+    const u32 offset_dims = array ? dims - 1 : dims;
+    if (!offset.IsEmpty() && offset_dims == dims) {
+        const Id value = offset.IsImmediate() ? ctx.ConstS32(static_cast<s32>(offset.U32()))
+                                              : ctx.OpBitcast(ctx.S32[dims], ctx.Def(offset));
+        texel = ctx.OpIAdd(ctx.S32[dims], texel, value);
+    }
+    const Id last_texel = ctx.OpISub(ctx.S32[dims], size, fill(ctx.S32[dims], one));
+    texel = ctx.OpSClamp(ctx.S32[dims], texel, fill(ctx.S32[dims], ctx.ConstS32(0)), last_texel);
+    ImageOperands operands;
+    operands.Add(spv::ImageOperandsMask::Lod, level);
+    return ctx.OpBitcast(ctx.F32[4], ctx.OpImageFetch(texture.data_types->Get(4), image, texel,
+                                                      operands.mask, operands.operands));
+}
+#endif
+
 Id EmitImageHandle(EmitContext& ctx, Id, Id) {
     UNREACHABLE_MSG("Unreachable instruction");
 }
@@ -83,6 +133,11 @@ Id EmitImageSampleRaw(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address1,
 Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id bias,
                               const IR::Value& offset) {
     const auto& texture = ctx.images[handle & 0xFFFF];
+#ifdef GOW3_UWP
+    if (texture.is_integer) {
+        return FetchInteger(ctx, texture, coords, Id{}, offset);
+    }
+#endif
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
     const Id result_type = texture.data_types->Get(4);
     const Id sampler = ctx.OpLoad(ctx.sampler_type, ctx.samplers[handle >> 16]);
@@ -98,6 +153,11 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, u32 handle, Id c
 Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id lod,
                               const IR::Value& offset) {
     const auto& texture = ctx.images[handle & 0xFFFF];
+#ifdef GOW3_UWP
+    if (texture.is_integer) {
+        return FetchInteger(ctx, texture, coords, lod, offset);
+    }
+#endif
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
     const Id result_type = texture.data_types->Get(4);
     const Id sampler = ctx.OpLoad(ctx.sampler_type, ctx.samplers[handle >> 16]);
@@ -211,6 +271,11 @@ Id EmitImageQueryLod(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords) {
 Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id derivatives_dx,
                      Id derivatives_dy, const IR::Value& offset, const IR::Value& lod_clamp) {
     const auto& texture = ctx.images[handle & 0xFFFF];
+#ifdef GOW3_UWP
+    if (texture.is_integer) {
+        return FetchInteger(ctx, texture, coords, Id{}, offset);
+    }
+#endif
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
     const Id result_type = texture.data_types->Get(4);
     const Id sampler = ctx.OpLoad(ctx.sampler_type, ctx.samplers[handle >> 16]);

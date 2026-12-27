@@ -3134,6 +3134,11 @@ void Rasterizer::DispatchDirect() {
 }
 
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
+#ifdef GOW3_UWP
+    if (!pipeline->Handle()) {
+        return; // refused by the driver (vk_compute_pipeline.cpp)
+    }
+#endif
     if (BarrierStatsEnabled()) {
         g_barrier_stats_shader = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
     }
@@ -3355,6 +3360,11 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
 
 void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr address,
                                         u32 size) {
+#ifdef GOW3_UWP
+    if (!pipeline->Handle()) {
+        return; // refused by the driver (vk_compute_pipeline.cpp)
+    }
+#endif
     if (SkippedShader(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash) ||
         SkipPascalCloth512(instance, pipeline->GetStage(Shader::SwStage::Compute).pgm_hash)) {
         return;

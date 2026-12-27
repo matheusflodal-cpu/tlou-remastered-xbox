@@ -36,7 +36,12 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
+#ifdef GOW3_UWP
+// Raise with every change to the SPIR-V the UWP build generates (dense buffers, integer fetches).
+static constexpr u32 ShaderBinaryVersion = 11u + 1001u;
+#else
 static constexpr u32 ShaderBinaryVersion = 11u; // MUBUF ADDR64 loads (gow3)
+#endif
 static constexpr u32 ShaderMetaVersion = 13u; // gow3: the hash of the binary it was written with
 /// gow3 21 Oct 2026: metas of earlier builds (no binary hash) still load when their binary was
 /// written together with them (DataBase::WrittenTogether).

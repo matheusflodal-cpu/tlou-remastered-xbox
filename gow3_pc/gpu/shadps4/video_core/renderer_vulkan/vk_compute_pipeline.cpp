@@ -119,6 +119,14 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     };
     auto [pipeline_result, pipe] =
         instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+#ifdef GOW3_UWP
+    if (pipeline_result != vk::Result::eSuccess) {
+        std::printf("GPU: the driver refused compute shader %#llx (%s): its dispatches are skipped\n",
+                    static_cast<unsigned long long>(info->pgm_hash),
+                    vk::to_string(pipeline_result).c_str());
+        return;
+    }
+#endif
     ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
                vk::to_string(pipeline_result));
     pipeline = std::move(pipe);
