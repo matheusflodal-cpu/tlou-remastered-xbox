@@ -147,6 +147,81 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     }
     snprintf(out,size,"%p",(void *)address);
 }
+#ifdef GOW3_UWP
+#include <tlhelp32.h>
+/* From Cosmo/gow3_xbox (GPL-2.0).
+ * Where the host threads are right now (thread report, LocalState\threads.txt): each is paused (the GPU threads
+ * three times, 100 ms apart, the others once) and its stack unwound while paused; it runs again before anything is
+ * printed. A thread that spins shows the same frames each time; a blocked one shows what it waits in. */
+static void runtime_sample_threads(void) {
+    typedef HRESULT (WINAPI *GetDescription)(HANDLE,PWSTR *);
+    const GetDescription get_description=(GetDescription)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),"GetThreadDescription");
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);
+    if (snap==INVALID_HANDLE_VALUE) { printf("Thread samples: no thread list (%lu)\n",GetLastError()); return; }
+    THREADENTRY32 entry={.dwSize=sizeof(entry)};
+    const DWORD pid=GetCurrentProcessId(), self=GetCurrentThreadId();
+    for (BOOL ok=Thread32First(snap,&entry);ok;ok=Thread32Next(snap,&entry)) {
+        if (entry.th32OwnerProcessID!=pid || entry.th32ThreadID==self) continue;
+        HANDLE h=OpenThread(THREAD_QUERY_LIMITED_INFORMATION|THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,entry.th32ThreadID);
+        if (!h) continue;
+        char name[64]="";
+        PWSTR wide=NULL;
+        if (get_description && SUCCEEDED(get_description(h,&wide)) && wide) {
+            WideCharToMultiByte(CP_UTF8,0,wide,-1,name,sizeof(name),NULL,NULL);
+            LocalFree(wide);
+        }
+        if (!name[0]) snprintf(name,sizeof(name),"tid %lu",entry.th32ThreadID);
+        for (int sample=0;sample<1;++sample) {
+            DWORD64 frames[16];
+            unsigned count=0;
+            if (SuspendThread(h)==(DWORD)-1) { printf("Thread samples: %s cannot be paused (%lu)\n",name,GetLastError()); break; }
+            _Alignas(16) CONTEXT c;
+            memset(&c,0,sizeof(c));
+            c.ContextFlags=CONTEXT_FULL;
+            if (GetThreadContext(h,&c)) {
+                for (;count<16 && c.Rip;++count) {
+                    frames[count]=c.Rip;
+                    DWORD64 base=0,establisher=0,previous=c.Rsp;
+                    void *handler_data=NULL;
+                    PRUNTIME_FUNCTION function=RtlLookupFunctionEntry(c.Rip,&base,NULL);
+                    if (function) RtlVirtualUnwind(UNW_FLAG_NHANDLER,base,c.Rip,function,&c,&handler_data,&establisher,NULL);
+                    else {
+                        SIZE_T got=0;
+                        if (!ReadProcessMemory(GetCurrentProcess(),(void *)(uintptr_t)c.Rsp,&c.Rip,sizeof(c.Rip),&got) || got!=sizeof(c.Rip)) { ++count; break; }
+                        c.Rsp+=sizeof(c.Rip);
+                    }
+                    if (c.Rsp<=previous) { ++count; break; }
+                }
+            } else count=0;
+            const DWORD context_error=count ? 0 : GetLastError();
+            ResumeThread(h);
+            if (!count) { printf("Thread samples: %s context not readable (%lu)\n",name,context_error); break; }
+            char line[1600];
+            size_t used=0;
+            for (unsigned i=0;i<count && used+80<sizeof(line);++i) {
+                char where[160];
+                describe_address(where,sizeof(where),(uintptr_t)frames[i]);
+                used+=(size_t)snprintf(line+used,sizeof(line)-used,"%s%s",i ? " < " : "",where);
+            }
+            printf("  %s [%lu]: %s\n",name,entry.th32ThreadID,line);
+        }
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    fflush(stdout);
+}
+/* GOW3_THREAD_SAMPLES=seconds: what every thread does, that often, for the first two minutes. */
+static DWORD WINAPI thread_sampler(LPVOID every) {
+    const DWORD ms=(DWORD)(uintptr_t)every*1000u;
+    for (DWORD at=ms; at<=120000; at+=ms) {
+        Sleep(ms);
+        printf("Threads after %lu s:\n",at/1000);
+        runtime_sample_threads();
+        printf("Threads: end of the list\n");
+    }
+    return 0;
+}
+#endif
 static int fatal_reported;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
@@ -520,8 +595,15 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
         }
 #ifdef GOW3_UWP
         /* Guest memory is committed when touched; only then can GPU tracking judge the access. */
-        if (runtime_memory_handle_commit_fault((uintptr_t)record->ExceptionInformation[1],(int)record->ExceptionInformation[0]))
+        if (runtime_memory_handle_commit_fault((uintptr_t)record->ExceptionInformation[1],(int)record->ExceptionInformation[0])) {
+            /* A stack reaching untouched memory: the exception record fitted this time. */
+            static int noted;
+            const intptr_t distance=(intptr_t)(record->ExceptionInformation[1]-info->ContextRecord->Rsp);
+            if (distance>-65536 && distance<65536 && __atomic_add_fetch(&noted,1,__ATOMIC_RELAXED)<=16)
+                printf("Memory: a stack touched a new page (rsp %p, %p, thread %lu)\n",(void *)(uintptr_t)info->ContextRecord->Rsp,
+                       (void *)(uintptr_t)record->ExceptionInformation[1],GetCurrentThreadId());
             return EXCEPTION_CONTINUE_EXECUTION;
+        }
 #endif
         /* GPU page tracking (write-protected guest pages) is resolved first, except during a
          * speculative read (draw preparation workers): resolving a GPU-modified page there waits
@@ -1171,6 +1253,8 @@ int main(int argc, char **argv) {
     AddVectoredExceptionHandler(1, vectored_fault);
 #ifdef GOW3_UWP
     runtime_memory_start_paging();
+    { const char *every=getenv("GOW3_THREAD_SAMPLES");
+      if (every && atoi(every)>0) CloseHandle(CreateThread(NULL,0,thread_sampler,(LPVOID)(uintptr_t)atoi(every),0,NULL)); }
 #endif
     SetUnhandledExceptionFilter(unhandled_fault);
     runtime_host_scheduling_init();
