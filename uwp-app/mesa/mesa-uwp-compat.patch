@@ -487,7 +487,7 @@ index 23fa521..cdb07e4 100644
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..49e8d3d 100644
+index 548393b..9164dd1 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -533,7 +533,88 @@ index 548393b..49e8d3d 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
        if (pipeline->indirect_cmd_sigs[i])
-@@ -4054,7 +4061,9 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3188,6 +3195,12 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+    vk_free2(&pipeline->base.base.device->alloc, alloc, pipeline);
+ }
+ 
++#ifdef _XBOX_UWP
++static void
++dzn_graphics_pipeline_warm(struct dzn_graphics_pipeline *pipeline,
++                           const VkGraphicsPipelineCreateInfo *info);
++#endif
++
+ static VkResult
+ dzn_graphics_pipeline_create(struct dzn_device *device,
+                              VkPipelineCache cache,
+@@ -3658,6 +3671,9 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+ 
+    dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
+    ret = VK_SUCCESS;
++#ifdef _XBOX_UWP
++   dzn_graphics_pipeline_warm(pipeline, pCreateInfo);
++#endif
+ 
+ out:
+    if (ret != VK_SUCCESS) {
+@@ -3862,9 +3878,47 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+       ds->StencilEnable = false;
+ }
+ 
++/* State that changes nothing in the native pipeline must not make another one: a stale compare
++ * op behind a disabled test built the whole pipeline again, at the draw. */
++static void
++dzn_canonicalize_variant_key(const struct dzn_graphics_pipeline *pipeline,
++                             struct dzn_graphics_pipeline_variant_key *key)
++{
++   const uint32_t dyn = pipeline->extended_dynamic;
++   struct dzn_extended_state *state = &key->extended;
++   const bool has_depth = pipeline->zsa.ds_fmt != DXGI_FORMAT_UNKNOWN &&
++      !pipeline->rast_disabled_from_missing_position &&
++      !((dyn & DZN_DYNAMIC_DISCARD) && state->discard);
++   const bool has_stencil = has_depth &&
++      (pipeline->zsa.ds_fmt == DXGI_FORMAT_D24_UNORM_S8_UINT ||
++       pipeline->zsa.ds_fmt == DXGI_FORMAT_D32_FLOAT_S8X24_UINT) &&
++      !((dyn & DZN_DYNAMIC_STENCIL_TEST) && !state->stencil_test);
++
++   if (!has_depth && (dyn & DZN_DYNAMIC_DEPTH_TEST))
++      state->depth_test = state->depth_bounds_test = 0;
++   if ((dyn & DZN_DYNAMIC_DEPTH_TEST) && !state->depth_test) {
++      state->depth_write = 0;
++      state->depth_compare = 0;
++   }
++   if (!has_stencil) {
++      state->stencil_test = 0;
++      memset(state->stencil, 0, sizeof(state->stencil));
++      memset(&key->stencil_test, 0, sizeof(key->stencil_test));
++   }
++   if ((dyn & DZN_DYNAMIC_DEPTH_BIAS_ENABLE) && !state->depth_bias_enable)
++      memset(&key->depth_bias, 0, sizeof(key->depth_bias));
++   /* Restart reaches the native pipeline through ib_strip_cut alone. */
++   state->restart = 0;
++   for (uint32_t i = 0; i < MAX_VBS; i++) {
++      if (state->bindings[i].rate != VK_VERTEX_INPUT_RATE_INSTANCE)
++         state->bindings[i].divisor = 0;
++   }
++}
++
+ static ID3D12PipelineState *
+ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+-                                const struct dzn_graphics_pipeline_variant_key *key)
++                                const struct dzn_graphics_pipeline_variant_key *key,
++                                bool at_draw)
+ {
+    if (!pipeline->variants)
+       return pipeline->base.state;
+@@ -3913,6 +3967,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+       }
+    }
+ 
++   dzn_canonicalize_variant_key(pipeline, &masked_key);
++
+    struct hash_entry *he =
+       _mesa_hash_table_search(pipeline->variants, &masked_key);
+ 
+@@ -4054,7 +4110,9 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -544,6 +625,122 @@ index 548393b..49e8d3d 100644
              if (!nir) {
                 ralloc_free(variant);
                 return NULL;
+@@ -4101,7 +4159,21 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+          }
+       }
+ 
+-      HRESULT hres = dzn_create_pso(device, &stream_desc, &variant->state, true);
++      const int64_t build_start = os_time_get_nano();
++      HRESULT hres = dzn_create_pso(device, &stream_desc, &variant->state, at_draw);
++#ifdef _XBOX_UWP
++      {
++         static uint32_t at_draw_count, early_count, reported;
++         const uint32_t count = at_draw ? p_atomic_inc_return(&at_draw_count) :
++                                          p_atomic_inc_return(&early_count);
++         const int64_t ms = (os_time_get_nano() - build_start) / 1000000;
++         if ((at_draw && ms >= 20 && p_atomic_inc_return(&reported) <= 300) || count % 500 == 0)
++            debug_printf("DZN: pipeline built %s in %d ms; so far %u at the draw, %u ahead; "
++                         "%u other variants of this one\n", at_draw ? "at the draw" : "ahead", (int)ms,
++                         p_atomic_read(&at_draw_count), p_atomic_read(&early_count),
++                         _mesa_hash_table_num_entries(pipeline->variants));
++      }
++#endif
+       free((void *)dynamic_vs.pShaderBytecode);
+       if (FAILED(hres)) {
+          debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
+@@ -4128,11 +4200,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+    if (!pipeline->variants)
+       return pipeline->base.state;
+    mtx_lock(&pipeline->variants_lock);
+-   ID3D12PipelineState *state = dzn_graphics_pipeline_get_state_locked(pipeline, key);
++   ID3D12PipelineState *state = dzn_graphics_pipeline_get_state_locked(pipeline, key, true);
+    mtx_unlock(&pipeline->variants_lock);
+    return state;
+ }
+ 
++#ifdef _XBOX_UWP
++/* The state of the draw a pipeline is made for (gow3 vk_graphics_pipeline.cpp fills the same
++ * layout): its native pipeline is built with it, on the creating thread, not at the draw. */
++#define DZN_STRUCTURE_TYPE_DRAW_STATE_HINT ((VkStructureType)0x7d5a0001)
++struct dzn_draw_state_hint {
++   VkStructureType sType;
++   const void *pNext;
++   VkCullModeFlags cull_mode;
++   VkFrontFace front_face;
++   VkBool32 depth_test, depth_write, depth_bounds_test, stencil_test;
++   VkBool32 discard, depth_bias_enable, restart, index32;
++   VkCompareOp depth_compare;
++   VkStencilOpState front, back;
++   float bias_constant, bias_clamp, bias_slope;
++   uint32_t binding_count, attribute_count;
++   const VkVertexInputBindingDescription2EXT *bindings;
++   const VkVertexInputAttributeDescription2EXT *attributes;
++};
++
++static void
++dzn_graphics_pipeline_warm(struct dzn_graphics_pipeline *pipeline,
++                           const VkGraphicsPipelineCreateInfo *info)
++{
++   const struct dzn_draw_state_hint *hint = NULL;
++   for (const VkBaseInStructure *s = info->pNext; s; s = s->pNext) {
++      if (s->sType == DZN_STRUCTURE_TYPE_DRAW_STATE_HINT)
++         hint = (const struct dzn_draw_state_hint *)s;
++   }
++   if (!hint || !pipeline->variants)
++      return;
++
++   struct dzn_graphics_pipeline_variant_key *key = calloc(1, sizeof(*key));
++   if (!key)
++      return;
++   struct dzn_extended_state *state = &key->extended;
++   key->color_write_enables = BITFIELD_MASK(MAX_RTS);
++   key->ib_strip_cut = hint->index32 ? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF :
++                                       D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
++   state->cull_mode = hint->cull_mode;
++   state->front_face = hint->front_face;
++   state->depth_test = hint->depth_test;
++   state->depth_write = hint->depth_write;
++   state->depth_bounds_test = hint->depth_bounds_test;
++   state->stencil_test = hint->stencil_test;
++   state->discard = hint->discard;
++   state->depth_bias_enable = hint->depth_bias_enable;
++   state->restart = hint->restart;
++   state->depth_compare = hint->depth_compare;
++   const VkStencilOpState *faces[2] = { &hint->front, &hint->back };
++   for (unsigned i = 0; i < 2; i++) {
++      state->stencil[i].fail = faces[i]->failOp;
++      state->stencil[i].pass = faces[i]->passOp;
++      state->stencil[i].depth_fail = faces[i]->depthFailOp;
++      state->stencil[i].compare = faces[i]->compareOp;
++   }
++   key->stencil_test.front.compare_mask = hint->front.compareMask;
++   key->stencil_test.front.write_mask = hint->front.writeMask;
++   key->stencil_test.back.compare_mask = hint->back.compareMask;
++   key->stencil_test.back.write_mask = hint->back.writeMask;
++   key->depth_bias.constant_factor = hint->bias_constant;
++   key->depth_bias.clamp = hint->bias_clamp;
++   key->depth_bias.slope_factor = hint->bias_slope;
++   for (uint32_t i = 0; i < hint->binding_count; i++) {
++      uint32_t binding = hint->bindings[i].binding;
++      state->bindings[binding].rate = hint->bindings[i].inputRate;
++      state->bindings[binding].divisor = hint->bindings[i].divisor;
++   }
++   for (uint32_t i = 0; i < hint->attribute_count; i++) {
++      uint32_t loc = hint->attributes[i].location;
++      state->attributes[loc].binding = hint->attributes[i].binding;
++      state->attributes[loc].format = hint->attributes[i].format;
++      state->attributes[loc].offset = hint->attributes[i].offset;
++   }
++   mtx_lock(&pipeline->variants_lock);
++   dzn_graphics_pipeline_get_state_locked(pipeline, key, false);
++   mtx_unlock(&pipeline->variants_lock);
++   free(key);
++}
++#endif
++
+ #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
+ 
+ ID3D12CommandSignature *
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
 index 1a0c087..3b85121 100644
 --- a/src/microsoft/vulkan/dzn_private.h

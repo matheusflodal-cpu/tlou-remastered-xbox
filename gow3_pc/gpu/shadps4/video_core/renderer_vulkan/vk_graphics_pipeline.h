@@ -71,6 +71,26 @@ struct GraphicsPipelineKey {
     bool Deserialize(Serialization::Archive& ar);
 };
 
+/// The dynamic state of the draw a pipeline is built for. The console's native pipelines hold it, and
+/// Dozen built every one at its first draw, on the recording thread, for up to half a second; told the
+/// state (dzn_draw_state_hint in uwp-app/mesa: the same layout), it builds it with the pipeline.
+struct DrawStateHint {
+    VkStructureType type = VkStructureType(0x7d5a0001);
+    const void* next = nullptr;
+    VkCullModeFlags cull_mode{};
+    VkFrontFace front_face{};
+    VkBool32 depth_test{}, depth_write{}, depth_bounds_test{}, stencil_test{};
+    VkBool32 discard{}, depth_bias_enable{}, restart{}, index32{};
+    VkCompareOp depth_compare{};
+    VkStencilOpState front{}, back{};
+    float bias_constant{}, bias_clamp{}, bias_slope{};
+    u32 binding_count{}, attribute_count{};
+    const VkVertexInputBindingDescription2EXT* bindings = nullptr;
+    const VkVertexInputAttributeDescription2EXT* attributes = nullptr;
+};
+/// As Rasterizer::UpdateDynamicState sets it.
+DrawStateHint MakeDrawStateHint(const AmdGpu::Regs& regs, const Instance& instance);
+
 class GraphicsPipeline : public Pipeline {
 public:
     struct SerializationSupport {
@@ -81,6 +101,7 @@ public:
         std::vector<u32> tcs{};
         std::vector<u32> tes{};
         std::vector<u32> fragment{};
+        std::optional<DrawStateHint> draw_state{}; ///< not serialized
 
         void Serialize(Serialization::Archive& ar) const;
         bool Deserialize(Serialization::Archive& ar);

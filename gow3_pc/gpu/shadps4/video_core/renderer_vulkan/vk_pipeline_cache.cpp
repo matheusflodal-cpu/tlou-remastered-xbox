@@ -801,6 +801,23 @@ bool SmallTargetDraw(const AmdGpu::Regs& regs) {
     }
     return any;
 }
+
+// A pass over the whole screen (lighting, post processing): skipped while its pipeline compiled in the
+// background, the picture was black for up to a second in a new area on the console.
+bool FullscreenDraw(const AmdGpu::Regs& regs) {
+#ifdef GOW3_UWP
+    if (regs.num_indices > 6 || GetEffectiveDepthStencilState(regs).depth_write_enable) {
+        return false;
+    }
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const auto& col_buf = regs.color_buffers[cb];
+        if (col_buf && regs.color_target_mask.GetMask(cb)) {
+            return true;
+        }
+    }
+#endif
+    return false;
+}
 } // namespace
 
 void PipelineCache::SeedWorkerCaches() {
@@ -1191,6 +1208,15 @@ void NoteStaleVertexInputs() {
 namespace {
 // gow3 22 Oct 2026: GOW3_PREFETCH_PIPELINES=1 (PipelineCache::PrefetchGraphicsPipeline).
 // gow3 26 Oct 2026: GOW3_PARALLEL_PIPELINES=1 (PipelineCache::SetPendingAllowed).
+void NoteDrawState(GraphicsPipeline::SerializationSupport& data, const AmdGpu::Regs* regs,
+                   const Instance& instance) {
+#ifdef GOW3_UWP
+    if (regs) {
+        data.draw_state = MakeDrawStateHint(*regs, instance);
+    }
+#endif
+}
+
 bool ParallelPipelines() {
     static const bool on = [] {
         const char* env = std::getenv("GOW3_PARALLEL_PIPELINES");
@@ -1241,6 +1267,7 @@ void PipelineCache::PrefetchGraphicsPipeline(const PipelineSelection& worker_sel
     auto build = std::make_shared<AsyncGraphicsCompilation>();
     build->prefetch = true;
     build->selection = worker_sel;
+    NoteDrawState(build->data, worker_sel.regs, instance);
     build->selection.regs = nullptr;
     build->selection.worker = nullptr;
     // The fetch shader and the vertex V#s are read from guest memory, which ahead of the GPU
@@ -1382,7 +1409,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     }
     last_pending.reset();
     sel.draw_indirect_params = params;
-    sync_compile = SmallTargetDraw(liverpool->regs);
+    sync_compile = SmallTargetDraw(liverpool->regs) || FullscreenDraw(liverpool->regs);
     struct SyncReset {
         bool& flag;
         ~SyncReset() {
@@ -1407,6 +1434,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             auto build = std::make_shared<AsyncGraphicsCompilation>();
             build->selection = sel;
             build->selection.regs = nullptr;
+            NoteDrawState(build->data, sel.regs, instance);
             build->live_infos = sel.infos;
             for (u32 i = 0; i < MaxShaderStages; ++i) {
                 if (sel.infos[i]) {
@@ -1456,6 +1484,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             auto build = std::make_shared<AsyncGraphicsCompilation>();
             build->selection = sel;
             build->selection.regs = nullptr;
+            NoteDrawState(build->data, sel.regs, instance);
             build->live_infos = sel.infos;
             for (u32 i = 0; i < MaxShaderStages; ++i) {
                 if (sel.infos[i]) {
@@ -1521,6 +1550,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         CompileTimer timer{CompileTimer::GraphicsPipe};
 
         GraphicsPipeline::SerializationSupport sdata{};
+        NoteDrawState(sdata, sel.regs, instance);
         it.value() = std::make_unique<GraphicsPipeline>(
             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
