@@ -255,6 +255,41 @@ static void report_host_memory(void) {
         Summary s={.cb=sizeof(s)};
         if (summarize(heaps[i],0,&s) && s.committed>=(1u<<20)) printf(" %zu/%zu",s.allocated>>20,s.committed>>20);
     }
+    /* Once, a minute in: which sizes the biggest heap consists of. */
+    static unsigned reports;
+    if (++reports==4) {
+        HANDLE big=GetProcessHeap();
+        size_t most=0;
+        for (DWORD i=0;i<count && summarize;++i) {
+            Summary s={.cb=sizeof(s)};
+            if (summarize(heaps[i],0,&s) && s.committed>most) { most=s.committed; big=heaps[i]; }
+        }
+        static struct { size_t size; unsigned count; } exact[4096];
+        uint64_t classes[48]={0}; unsigned numbers[48]={0};
+        PROCESS_HEAP_ENTRY e={0};
+        HeapLock(big);
+        while (HeapWalk(big,&e)) {
+            if (!(e.wFlags&PROCESS_HEAP_ENTRY_BUSY)) continue;
+            int c=0; while (c<47 && ((size_t)1<<c)<e.cbData) ++c;
+            classes[c]+=e.cbData; ++numbers[c];
+            for (unsigned p=0, h=(unsigned)(e.cbData*2654435761u>>16);p<16;++p) {
+                const unsigned slot=(h+p)&4095;
+                if (exact[slot].count && exact[slot].size!=e.cbData) continue;
+                exact[slot].size=e.cbData; ++exact[slot].count; break;
+            }
+        }
+        HeapUnlock(big);
+        printf("\nHeap by size:");
+        for (int c=0;c<48;++c) if (classes[c]>>20) printf(" to %llu B: %u, %" PRIu64 " MiB;",1ull<<c,numbers[c],classes[c]>>20);
+        printf("\nHeap, most of one size:");
+        for (int n=0;n<24;++n) {
+            unsigned best=0;
+            for (unsigned i=1;i<4096;++i) if ((uint64_t)exact[i].size*exact[i].count>(uint64_t)exact[best].size*exact[best].count) best=i;
+            if (((uint64_t)exact[best].size*exact[best].count)>>20) printf(" %u x %zu;",exact[best].count,exact[best].size);
+            exact[best].count=0;
+        }
+        printf("\nHost memory, regions:");
+    }
     uint64_t sizes[5]={0}, mapped=0, images=0;
     unsigned regions[5]={0};
     MEMORY_BASIC_INFORMATION info;

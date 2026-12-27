@@ -55,13 +55,6 @@ static int uwp_swap_selftest(void) {
     __atomic_store_n(&reader.stop,1,__ATOMIC_RELEASE);
     if(pthread_join(thread,NULL)||reader.error) return 68;
     runtime_memory_page_out(touched_size);
-    uwp_swap_budget=(int64_t)touched_size;
-    for(uint64_t i=0;i<touched_size/8;++i) if(data[i]!=uwp_swap_test_word(i)) return 86;
-    if(uwp_page((uintptr_t)mapping+8*PAGE)->kind!=1 || !uwp_swap_restored) return 87;
-    if(!VirtualQuery((unsigned char *)mapping+PAGE+4096,&info,sizeof(info))||info.Protect!=PAGE_READONLY) return 88;
-    uwp_swap_budget=0;
-    puts("PASS: paged memory returns to private pages while the app has room");
-    runtime_memory_page_out(touched_size);
     uintptr_t target=(uintptr_t)mapping+PAGE+8192;
     if(host_protect(target,4096,0)) return 69;
     if(runtime_memory_handle_commit_fault(target,0)) return 70;

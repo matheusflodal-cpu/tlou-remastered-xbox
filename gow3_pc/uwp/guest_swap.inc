@@ -19,9 +19,9 @@ static HANDLE uwp_swap_file=INVALID_HANDLE_VALUE,uwp_swap_section;
 static unsigned char *uwp_swap_alias,*uwp_swap_frames;
 static uint64_t uwp_swap_frame_count;
 static unsigned char uwp_swap_copy[16384];
-static uint64_t uwp_swap_restored,uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
+static uint64_t uwp_swap_out,uwp_swap_in,uwp_swap_disk_pages,uwp_swap_views;
 static uint64_t uwp_swap_hash_checks,uwp_swap_hash_errors,uwp_swap_view_evictions;
-static uint64_t uwp_swap_view_limit=UINT64_C(256)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
+static uint64_t uwp_swap_view_limit=UINT64_C(448)*1024*1024/PAGE; /* sections: about 700 MiB in all on the console */
 static size_t uwp_swap_cursor,uwp_swap_view_cursor;
 static int uwp_swap_disabled,uwp_swap_started;
 static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int include_views);
@@ -153,42 +153,9 @@ static int uwp_swap_write_backing(uint64_t offset,uint64_t within,const void *so
     physical->hash_valid=0;
     return physical->frame || uwp_swap_transfer(offset,data,1);
 }
-/* Bytes that may come back as private memory (the pager sets it from what the app has left). The window is
- * for a console without room: a game heap larger than it went through the disk again and again. */
-static int64_t uwp_swap_budget;
-static int uwp_swap_restore(UwpPage *page) {
-    UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
-    if(uwp_swap_budget<(int64_t)PAGE || page->kind!=4 || page->view_mask || physical->section || physical->references!=1 || !physical->disk) return 0;
-    uwp_swap_coalesce(page);
-    void *place=(void *)page->address;
-    if(!VirtualAlloc2(NULL,place,PAGE,MEM_RESERVE|MEM_REPLACE_PLACEHOLDER,PAGE_NOACCESS,NULL,0)) uwp_fail("swap restore reservation",page->address);
-    if(!VirtualAlloc(place,PAGE,MEM_COMMIT,PAGE_READWRITE)) {
-        uwp_swap_budget=0;
-        if(!VirtualFree(place,PAGE,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)) uwp_fail("swap restore release",page->address);
-        uwp_swap_split(page);
-        return 0;
-    }
-    if(physical->frame) {
-        memcpy(place,uwp_swap_alias+(physical->frame-1)*PAGE,PAGE);
-        uwp_swap_frames[physical->frame-1]=0;
-        --uwp_swap_frame_count; physical->frame=0;
-    } else {
-        if(!uwp_swap_transfer(page->physical,place,0)) uwp_fail("swap restore read",page->address);
-        if(physical->hash_valid) {
-            ++uwp_swap_hash_checks;
-            if(uwp_swap_hash(place)!=physical->hash) { ++uwp_swap_hash_errors; uwp_fail("swap restore check",page->address); }
-        }
-        uwp_swap_in+=PAGE;
-    }
-    physical->hash_valid=0;
-    physical->disk=0; --uwp_swap_disk_pages;
-    page->kind=1; page->placed=1; page->committed=1;
-    uwp_apply_protection(page);
-    uwp_swap_budget-=PAGE; uwp_swap_restored+=PAGE;
-    return 1;
-}
+/* Pages come back through the window only: a view shows its frame once the bytes are in it. Private memory
+ * would be visible to the game's other threads between its commit and the read, as zeros. */
 static int uwp_swap_page_in(UwpPage *page) {
-    if(uwp_swap_restore(page)) return 1;
     UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
     uwp_swap_bytes(page->physical);
     unsigned before=page->view_mask;
@@ -298,8 +265,8 @@ static void uwp_swap_report(void) {
     static unsigned reports;
     if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
     printf("UWP swap: out=%" PRIu64 " in=%" PRIu64 " disk=%" PRIu64 " views=%" PRIu64
-           " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " back in private memory=%" PRIu64 " MiB\n",
-           out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_restored>>20);
+           " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 "\n",
+           out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -309,10 +276,6 @@ static void *uwp_pager(void *unused) {
     for(;;) {
         uint64_t limit=gow3_uwp_app_memory_limit(),used=gow3_uwp_app_memory_usage();
         uint64_t out=0;
-        const int64_t room=(int64_t)(limit-used)-(INT64_C(480)<<20);
-        AcquireSRWLockExclusive(&uwp_commit_lock);
-        uwp_swap_budget=room>0 ? room : 0;
-        ReleaseSRWLockExclusive(&uwp_commit_lock);
         if(limit>(UINT64_C(1024)<<20)) {
             if(used>limit-(UINT64_C(320)<<20)) draining=1;
             if(used<=limit-(UINT64_C(448)<<20)) draining=0;

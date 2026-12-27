@@ -715,7 +715,21 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         } else {
             // Perform depth from/to color copy using the intermediate copy buffer.
 #ifdef GOW3_UWP
-            static constexpr size_t COPY_BUFFER_SIZE = 64_MB;
+            // What the copy needs (CopyImageWithBuffer, the same levels and layers): 64 MiB for each
+            // copy of a frame held up to 256 MiB of the app's 5 GiB.
+            size_t needed = 0;
+            for (u32 mip = 0; mip < std::min(src->info.resources.levels, dst->info.resources.levels);
+                 ++mip) {
+                const vk::BufferImageCopy level{
+                    .imageSubresource{.layerCount = std::min(src->info.resources.layers,
+                                                             dst->info.resources.layers)},
+                    .imageExtent = {
+                        std::max(std::min(src->info.size.width, dst->info.size.width) >> mip, 1u),
+                        std::max(std::min(src->info.size.height, dst->info.size.height) >> mip, 1u),
+                        std::max(std::min(src->info.size.depth, dst->info.size.depth) >> mip, 1u)}};
+                needed += Common::AlignUp(BufferImageCopySize(level, src->info.pixel_format), 16);
+            }
+            const size_t COPY_BUFFER_SIZE = std::clamp<size_t>(needed, 64_KB, 64_MB);
 #else
             static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
 #endif
