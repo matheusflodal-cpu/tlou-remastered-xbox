@@ -252,7 +252,7 @@ index 9d96f3a..fb51650 100644
     alloc_info.descriptorPool = pool;
     result = dzn_AllocateDescriptorSets(dzn_device_to_handle(device), &alloc_info, &set);
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..be6737a 100644
+index 23fa521..cdb07e4 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
 @@ -1398,6 +1398,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
@@ -289,7 +289,19 @@ index 23fa521..be6737a 100644
  
     for (uint32_t i = 0; i < info->command_buffer_count; i++) {
        struct dzn_cmd_buffer* cmd_buffer =
-@@ -3328,6 +3340,14 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
+@@ -3313,6 +3325,11 @@ dzn_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++#ifdef _XBOX_UWP
++static void
++dzn_memory_cache_trim(struct dzn_device *device, uint64_t max_bytes, uint32_t max_count);
++#endif
++
+ static void
+ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllocator)
+ {
+@@ -3328,6 +3345,18 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
        dzn_queue_finish(queue);
     }
  
@@ -300,18 +312,180 @@ index 23fa521..be6737a 100644
 +                                NULL);
 +   }
 +   util_dynarray_fini(&device->push_pool_cache);
++#ifdef _XBOX_UWP
++   dzn_memory_cache_trim(device, 0, 0);
++   simple_mtx_destroy(&device->memory_cache.lock);
++#endif
 +
     dzn_device_query_finish(device);
     dzn_meta_finish(device);
     dzn_device_internal_buf_pool_finish(device);
-@@ -3452,6 +3472,7 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3452,8 +3481,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
        vk_free2(&pdev->vk.instance->alloc, pAllocator, device);
        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
 +   device->push_pool_cache = UTIL_DYNARRAY_INIT;
  
     list_inithead(&device->raw_image_backings);
++#ifdef _XBOX_UWP
++   simple_mtx_init(&device->memory_cache.lock, mtx_plain);
++#endif
  
+    /* Must be done after vk_device_init() because this function memset(0) the
+     * whole struct.
+@@ -3796,6 +3829,91 @@ dzn_device_memory_emit_address_binding_report(
+                              base_address, size, type);
+ }
+ 
++#ifdef _XBOX_UWP
++static bool
++dzn_memory_cache_matches(const struct dzn_cached_memory *entry, const D3D12_HEAP_DESC *desc,
++                         uint64_t buffer_size, D3D12_RESOURCE_FLAGS buffer_flags)
++{
++   return entry->desc.SizeInBytes == desc->SizeInBytes &&
++          entry->desc.Alignment == desc->Alignment &&
++          entry->desc.Flags == desc->Flags &&
++          entry->desc.Properties.Type == desc->Properties.Type &&
++          entry->desc.Properties.CPUPageProperty == desc->Properties.CPUPageProperty &&
++          entry->desc.Properties.MemoryPoolPreference == desc->Properties.MemoryPoolPreference &&
++          entry->buffer_size == buffer_size && entry->buffer_flags == buffer_flags;
++}
++
++static IUnknown *
++dzn_memory_cache_take(struct dzn_device *device, const D3D12_HEAP_DESC *desc,
++                      uint64_t buffer_size, D3D12_RESOURCE_FLAGS buffer_flags)
++{
++   IUnknown *object = NULL;
++   simple_mtx_lock(&device->memory_cache.lock);
++   for (uint32_t i = device->memory_cache.count; i-- > 0;) {
++      struct dzn_cached_memory *entry = &device->memory_cache.entries[i];
++      if (!dzn_memory_cache_matches(entry, desc, buffer_size, buffer_flags))
++         continue;
++      object = entry->object;
++      device->memory_cache.bytes -= entry->desc.SizeInBytes;
++      memmove(entry, entry + 1, (--device->memory_cache.count - i) * sizeof(*entry));
++      ++device->memory_cache.reused;
++      break;
++   }
++   simple_mtx_unlock(&device->memory_cache.lock);
++   return object;
++}
++
++/* Frees the oldest entries until no more than the given amounts are kept. */
++static void
++dzn_memory_cache_trim(struct dzn_device *device, uint64_t max_bytes, uint32_t max_count)
++{
++   while (true) {
++      IUnknown *object = NULL;
++      simple_mtx_lock(&device->memory_cache.lock);
++      if (device->memory_cache.count &&
++          (device->memory_cache.bytes > max_bytes || device->memory_cache.count > max_count)) {
++         object = device->memory_cache.entries[0].object;
++         device->memory_cache.bytes -= device->memory_cache.entries[0].desc.SizeInBytes;
++         memmove(&device->memory_cache.entries[0], &device->memory_cache.entries[1],
++                 --device->memory_cache.count * sizeof(device->memory_cache.entries[0]));
++         ++device->memory_cache.freed;
++      }
++      simple_mtx_unlock(&device->memory_cache.lock);
++      if (!object)
++         return;
++      IUnknown_Release(object);
++   }
++}
++
++static bool
++dzn_memory_cache_keep(struct dzn_device *device, struct dzn_device_memory *mem)
++{
++   IUnknown *object = mem->heap ? (IUnknown *)mem->heap : (IUnknown *)mem->dedicated_res;
++   if (!mem->cacheable || !object || mem->cache_desc.SizeInBytes > DZN_MEMORY_CACHE_BYTES / 2)
++      return false;
++   dzn_memory_cache_trim(device, DZN_MEMORY_CACHE_BYTES - mem->cache_desc.SizeInBytes,
++                         DZN_MEMORY_CACHE_ENTRIES - 1);
++   bool kept = false;
++   simple_mtx_lock(&device->memory_cache.lock);
++   if (device->memory_cache.count < DZN_MEMORY_CACHE_ENTRIES) {
++      device->memory_cache.entries[device->memory_cache.count++] = (struct dzn_cached_memory) {
++         .desc = mem->cache_desc,
++         .buffer_flags = mem->cache_buffer_flags,
++         .buffer_size = mem->cache_buffer_size,
++         .object = object,
++      };
++      device->memory_cache.bytes += mem->cache_desc.SizeInBytes;
++      kept = true;
++   }
++   simple_mtx_unlock(&device->memory_cache.lock);
++   if (kept) {
++      mem->heap = NULL;
++      mem->dedicated_res = NULL;
++   }
++   return kept;
++}
++#endif
++
+ static void
+ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+                           const VkAllocationCallbacks *pAllocator)
+@@ -3821,6 +3939,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+    if (mem->map_res)
+       ID3D12Resource_Release(mem->map_res);
+ 
++#ifdef _XBOX_UWP
++   dzn_memory_cache_keep(device, mem);
++#endif
++
+    if (mem->heap)
+       ID3D12Heap_Release(mem->heap);
+ 
+@@ -4050,6 +4172,23 @@ dzn_device_memory_create(struct dzn_device *device,
+ 
+    VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    HRESULT allocation_hr = S_OK;
++#ifdef _XBOX_UWP
++   if (!image && !imported_memory && !export_flags && !has_memory_priority &&
++       !(mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
++      mem->cacheable = true;
++      mem->cache_desc = heap_desc;
++      mem->cache_buffer_size = buffer ? buffer->desc.Width : 0;
++      mem->cache_buffer_flags = buffer ? buffer->desc.Flags : 0;
++      IUnknown *kept = dzn_memory_cache_take(device, &heap_desc, mem->cache_buffer_size,
++                                             mem->cache_buffer_flags);
++      if (kept && buffer)
++         mem->dedicated_res = (ID3D12Resource *)kept;
++      else
++         mem->heap = (ID3D12Heap *)kept;
++   }
++   bool cache_emptied = false;
++create_memory:;
++#endif
+ 
+ #ifdef _WIN32
+    HANDLE handle_from_name = NULL;
+@@ -4140,6 +4279,10 @@ dzn_device_memory_create(struct dzn_device *device,
+              desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
+             goto cleanup;
+       }
++#ifdef _XBOX_UWP
++   } else if (mem->heap || mem->dedicated_res) {
++      /* From the cache. */
++#endif
+    } else if (image) {
+       if (device->dev10 && image->castable_format_count > 0) {
+          D3D12_RESOURCE_DESC1 desc = {
+@@ -4251,6 +4394,14 @@ dzn_device_memory_create(struct dzn_device *device,
+    return VK_SUCCESS;
+ 
+ cleanup:
++#ifdef _XBOX_UWP
++   if (allocation_hr == E_OUTOFMEMORY && !cache_emptied) {
++      cache_emptied = true;
++      allocation_hr = S_OK;
++      dzn_memory_cache_trim(device, 0, 0);
++      goto create_memory;
++   }
++#endif
+    if (FAILED(allocation_hr)) {
+       _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
+                     "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
 index 548393b..49e8d3d 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
@@ -371,7 +545,7 @@ index 548393b..49e8d3d 100644
                 ralloc_free(variant);
                 return NULL;
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..08e9786 100644
+index 1a0c087..3b85121 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -387,16 +561,47 @@ index 1a0c087..08e9786 100644
  void
  d3d12_enable_gpu_validation(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);
  
-@@ -372,6 +378,8 @@ struct dzn_device_descriptor_heap {
+@@ -372,7 +378,26 @@ struct dzn_device_descriptor_heap {
  struct dzn_device {
     struct vk_device vk;
     mtx_t descriptor_update_lock;
 +   /* Pools of finished command buffers, for later push descriptors. */
 +   struct util_dynarray push_pool_cache;
     struct list_head raw_image_backings;
++#ifdef _XBOX_UWP
++   /* Device-local memory just freed, for the next allocation of the same kind and size: the
++    * kernel calls behind every heap took ever longer on the console, until it froze. */
++#define DZN_MEMORY_CACHE_ENTRIES 32
++#define DZN_MEMORY_CACHE_BYTES (96ull << 20)
++   struct {
++      simple_mtx_t lock;
++      uint32_t count;
++      uint64_t bytes, reused, freed;
++      struct dzn_cached_memory {
++         D3D12_HEAP_DESC desc;
++         D3D12_RESOURCE_FLAGS buffer_flags;
++         uint64_t buffer_size; /* 0: a heap */
++         IUnknown *object;
++      } entries[DZN_MEMORY_CACHE_ENTRIES];
++   } memory_cache;
++#endif
     bool raw_image_lowering;
     struct vk_device_extension_table enabled_extensions;
-@@ -706,6 +714,8 @@ struct dzn_internal_resource {
+    struct vk_device_dispatch_table cmd_dispatch;
+@@ -465,6 +490,12 @@ struct dzn_device_memory {
+ 
+    ID3D12Heap *heap;
+    VkDeviceSize size;
++#ifdef _XBOX_UWP
++   bool cacheable;
++   D3D12_HEAP_DESC cache_desc;
++   D3D12_RESOURCE_FLAGS cache_buffer_flags;
++   uint64_t cache_buffer_size;
++#endif
+    uint64_t memory_report_id;
+    uint32_t heap_index;
+    bool budget_accounted;
+@@ -706,6 +737,8 @@ struct dzn_internal_resource {
     ID3D12Resource *res;
     uint64_t size;
     D3D12_RESOURCE_STATES init_state;
@@ -405,7 +610,7 @@ index 1a0c087..08e9786 100644
  };
  
  void dzn_device_internal_buf_pool_finish(struct dzn_device *device);
-@@ -992,6 +1002,8 @@ struct dzn_descriptor_pool {
+@@ -992,6 +1025,8 @@ struct dzn_descriptor_pool {
     uint32_t desc_count[NUM_POOL_TYPES];
     uint32_t used_desc_count[NUM_POOL_TYPES];
     uint32_t free_offset[NUM_POOL_TYPES];
@@ -414,7 +619,7 @@ index 1a0c087..08e9786 100644
     struct {
        ID3D12Resource *buf;
        uint8_t *map;
-@@ -1173,6 +1185,9 @@ struct dzn_descriptor_update_template {
+@@ -1173,6 +1208,9 @@ struct dzn_descriptor_update_template {
     const struct dzn_descriptor_update_template_entry *entries;
  };
  
@@ -424,7 +629,7 @@ index 1a0c087..08e9786 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
-@@ -1280,7 +1295,10 @@ struct dzn_graphics_pipeline {
+@@ -1280,7 +1318,10 @@ struct dzn_graphics_pipeline {
     VkCullModeFlags static_cull_mode;
     bool use_gs_for_large_points;
     bool large_points_expanded;

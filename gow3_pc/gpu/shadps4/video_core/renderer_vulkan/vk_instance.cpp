@@ -1078,10 +1078,25 @@ void Instance::HogVideoMemoryForTests() {
                 static_cast<unsigned long long>(held >> 20));
 }
 
+#ifdef GOW3_UWP
+// VMA's budget comes from the heap sizes, and the console's 1.25 GiB is no real limit: over it no shared
+// block was made any more, and every image had a heap (and its kernel calls) of its own.
+static VKAPI_ATTR void VKAPI_CALL AllocatorMemoryProperties(
+    VkPhysicalDevice physical_device, VkPhysicalDeviceMemoryProperties* properties) {
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties(physical_device, properties);
+    for (u32 heap = 0; heap < properties->memoryHeapCount; ++heap) {
+        properties->memoryHeaps[heap].size = std::max<VkDeviceSize>(properties->memoryHeaps[heap].size, 6_GB);
+    }
+}
+#endif
+
 void Instance::CreateAllocator() {
     const VmaVulkanFunctions functions = {
         .vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
         .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+#ifdef GOW3_UWP
+        .vkGetPhysicalDeviceMemoryProperties = AllocatorMemoryProperties,
+#endif
     };
 
     const VmaAllocatorCreateInfo allocator_info = {
