@@ -162,6 +162,21 @@ function InstallBuild([string]$Folder) {
     throw 'the build could not be installed'
 }
 
+# The logs of the last run, into a folder; true when boot.log came whole.
+function CopyLogs($Package, [string]$Folder) {
+    $whole = $false
+    try {
+        [void](Portal GET '/')
+        foreach ($name in 'app.log', 'boot.log') {
+            $file = Join-Path $Folder $name
+            $answer = Portal GET '/api/filesystem/apps/file' (StateFile $Package $name) $file
+            $whole = $answer.Status -eq 200 -and $answer.Curl -eq 0
+            if (!$whole) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+        }
+    } catch { $whole = $false }
+    return $whole
+}
+
 function TestBuild([string]$Tag, [string]$Folder) {
     $out = Join-Path $Results ($Tag + '_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Force $out | Out-Null
@@ -174,6 +189,10 @@ function TestBuild([string]$Tag, [string]$Folder) {
         $summary.package = $package.PackageFullName
         StopApp $package
         # Logs of this run only; autoplay.txt makes the app press Play by itself.
+        # The last run's logs are kept here first: after a freeze nothing may have copied them.
+        $kept = Join-Path $Results ('before_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Force $kept | Out-Null
+        if (!(CopyLogs $package $kept)) { Remove-Item -LiteralPath $kept -Recurse -Force -ErrorAction SilentlyContinue }
         foreach ($name in 'app.log', 'boot.log') { [void](Portal DELETE '/api/filesystem/apps/file' (StateFile $package $name)) }
         $flag = Join-Path $Work 'autoplay.txt'
         [IO.File]::WriteAllText($flag, 'play', $Utf8)
@@ -209,11 +228,14 @@ function TestBuild([string]$Tag, [string]$Folder) {
     }
     if ($package) {
         try {
-            foreach ($name in 'app.log', 'boot.log') {
-                $file = Join-Path $out $name
-                $answer = Portal GET '/api/filesystem/apps/file' (StateFile $package $name) $file
-                if ($answer.Status -ne 200) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+            # The console may be frozen or restarting: its logs are waited for.
+            $copied = CopyLogs $package $out
+            if (!$copied) { Say 'the Xbox does not answer: restart it into Dev Mode and leave this window open, the logs are copied by themselves (up to 15 minutes)' }
+            for ($try = 0; !$copied -and $try -lt 90; $try++) {
+                Start-Sleep -Seconds 10
+                $copied = CopyLogs $package $out
             }
+            Say $(if ($copied) { "logs saved in $out" } else { 'the logs could not be copied; use -LogsOnly before playing again' })
             StopApp $package
             [void](Portal DELETE '/api/filesystem/apps/file' (StateFile $package 'autoplay.txt'))
         } catch { Say "$Tag cleanup: $($_.Exception.Message)" }
