@@ -34,7 +34,7 @@ add_executable(TLOUUwp WIN32
 target_include_directories(TLOUUwp PRIVATE src ${GOW3_UWP_INCLUDE})
 target_compile_definitions(TLOUUwp PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(TLOUUwp PRIVATE /EHsc /bigobj /permissive- /Zc:__cplusplus /utf-8 /W3)
-target_link_libraries(TLOUUwp PRIVATE tlou_prep WindowsApp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib xaudio2.lib)
+target_link_libraries(TLOUUwp PRIVATE tlou_prep WindowsApp.lib d3d12.lib dxgi.lib d2d1.lib dwrite.lib xaudio2.lib)
 # The PS4 address range (64 GiB - 1 TiB) must stay free for the game: no high-entropy ASLR.
 target_link_options(TLOUUwp PRIVATE /HIGHENTROPYVA:NO)
 

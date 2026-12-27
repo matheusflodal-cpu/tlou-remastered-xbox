@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.3 (v0.2.2-uwp.6)";
+constexpr wchar_t AppBuild[] = L"0.3.4 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -78,84 +78,45 @@ struct PadNav {
     }
 };
 
+std::string Hex(HRESULT hr) {
+    char text[16];
+    sprintf_s(text, "0x%08lX", static_cast<unsigned long>(hr));
+    return text;
+}
+
+// Direct2D draws in software into a bitmap in memory; Direct3D 12 copies it to the CoreWindow's swap
+// chain. The earlier Direct3D 11 swap chain left a Series S black without any error in app.log.
 class Launcher {
 public:
-    bool Create(const CoreWindow& window) {
-        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-        ComPtr<ID3D11Device> device;
-        ComPtr<ID3D11DeviceContext> context;
-        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, ARRAYSIZE(levels),
-                                       D3D11_SDK_VERSION, &device, nullptr, &context);
-        if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels + 1,
-                                               ARRAYSIZE(levels) - 1, D3D11_SDK_VERSION, &device, nullptr, &context);
-        if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels + 1,
-                                               ARRAYSIZE(levels) - 1, D3D11_SDK_VERSION, &device, nullptr, &context);
-        if (FAILED(hr)) {
-            AppLog("launcher: D3D11CreateDevice failed, hr=" + std::to_string(hr));
-            return false;
-        }
-        d3d = device;
-        d3d_context = context;
-        ComPtr<IDXGIDevice1> dxgi_device;
-        d3d.As(&dxgi_device);
-        ComPtr<IDXGIAdapter> adapter;
-        dxgi_device->GetAdapter(&adapter);
-        ComPtr<IDXGIFactory2> factory;
-        adapter->GetParent(IID_PPV_ARGS(&factory));
+    static constexpr UINT Width = 1920, Height = 1080, Buffers = 2;
 
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.Scaling = DXGI_SCALING_STRETCH;
-        hr = factory->CreateSwapChainForCoreWindow(d3d.Get(), winrt::get_unknown(window), &desc, nullptr, &swap_chain);
-        if (FAILED(hr)) {
-            AppLog("launcher: CreateSwapChainForCoreWindow failed, hr=" + std::to_string(hr));
-            return false;
-        }
-        D2D1_FACTORY_OPTIONS options{};
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory3), &options,
-                                     reinterpret_cast<void**>(d2d_factory.GetAddressOf())))) {
-            return false;
-        }
-        ComPtr<ID2D1Device2> d2d_device;
-        d2d_factory->CreateDevice(dxgi_device.Get(), &d2d_device);
-        d2d_device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &d2d);
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()));
-        dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 46.0f, L"en-us", &title_font);
-        dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 28.0f, L"en-us", &item_font);
-        dwrite->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"en-us", &small_font);
-        d2d->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.94f, 0.90f), &text_brush);
-        d2d->CreateSolidColorBrush(D2D1::ColorF(0.55f, 0.60f, 0.55f), &dim_brush);
-        d2d->CreateSolidColorBrush(D2D1::ColorF(0.33f, 0.62f, 0.38f), &accent_brush);
-        d2d->CreateSolidColorBrush(D2D1::ColorF(0.86f, 0.42f, 0.32f), &warn_brush);
-        d2d->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f), &panel_brush);
-        return Target();
+    bool Create(const CoreWindow& window) {
+        Destroy();
+        if (CreateCanvas() && CreateDisplay(window)) return true;
+        Destroy();
+        return false;
     }
 
     void Destroy() {
-        target.Reset();
-        if (d2d) d2d->SetTarget(nullptr);
+        if (queue && fence) WaitForGpu();
         text_brush.Reset(); dim_brush.Reset(); accent_brush.Reset(); warn_brush.Reset(); panel_brush.Reset();
         title_font.Reset(); item_font.Reset(); small_font.Reset(); dwrite.Reset();
-        d2d.Reset(); d2d_factory.Reset();
-        swap_chain.Reset();
-        if (d3d_context) {
-            d3d_context->ClearState();
-            d3d_context->Flush();
-        }
-        d3d_context.Reset();
-        d3d.Reset();
+        d2d.Reset(); bitmap.Reset(); d2d_factory.Reset();
+        list.Reset(); allocator.Reset(); upload.Reset();
+        for (auto& buffer : back) buffer.Reset();
+        swap_chain.Reset(); fence.Reset(); queue.Reset(); device.Reset();
+        if (fence_event) CloseHandle(fence_event);
+        fence_event = nullptr;
+        fence_value = 0;
+        frames = 0;
     }
 
     bool Valid() const { return swap_chain != nullptr; }
+    uint64_t Frames() const { return frames; }
+    std::string LastResults() const {
+        return "draw " + Hex(last_draw) + ", present " + Hex(last_present) + ", device " +
+               Hex(device ? device->GetDeviceRemovedReason() : E_POINTER);
+    }
 
     struct View {
         int selected = 0;
@@ -167,9 +128,9 @@ public:
     };
 
     void Draw(const View& view) {
-        if (!d2d || !target) return;
+        if (!d2d || !swap_chain) return;
         d2d->BeginDraw();
-        d2d->Clear(D2D1::ColorF(0.055f, 0.07f, 0.06f));
+        d2d->Clear(D2D1::ColorF(0.09f, 0.15f, 0.20f)); // not black: a black TV means no picture arrived
         const D2D1_SIZE_F size = d2d->GetSize();
         const float margin = size.width * 0.06f, top = size.height * 0.07f;
         Text(AppTitle, title_font.Get(), text_brush.Get(), margin, top, size.width - 2 * margin, 70);
@@ -207,34 +168,182 @@ public:
         }
         Text(L"A  select / change      ← →  change      Menu  play", small_font.Get(), dim_brush.Get(), margin,
              size.height - 34, size.width - 2 * margin, 24);
-        if (d2d->EndDraw() == D2DERR_RECREATE_TARGET) {
-            target.Reset();
-        }
-        swap_chain->Present(1, 0);
+        last_draw = d2d->EndDraw();
+        Show();
+        ++frames;
     }
 
 private:
-    bool Target() {
-        ComPtr<IDXGISurface> surface;
-        if (FAILED(swap_chain->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
-        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-        if (FAILED(d2d->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target))) return false;
-        d2d->SetTarget(target.Get());
+    static bool Check(HRESULT hr, const char* step) {
+        if (SUCCEEDED(hr)) return true;
+        AppLog(std::string("launcher: ") + step + " failed, " + Hex(hr));
+        return false;
+    }
+
+    bool CreateCanvas() {
+        // CLSID_WICImagingFactory, spelled out so no extra import library is needed.
+        static const GUID WicFactoryClass = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+        ComPtr<IWICImagingFactory> wic;
+        if (!Check(CoCreateInstance(WicFactoryClass, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
+                                    reinterpret_cast<void**>(wic.GetAddressOf())), "WIC factory")) return false;
+        static const GUID Pbgra = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+        if (!Check(wic->CreateBitmap(Width, Height, Pbgra, WICBitmapCacheOnLoad, &bitmap), "WIC bitmap")) return false;
+        D2D1_FACTORY_OPTIONS options{};
+        if (!Check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &options,
+                                     reinterpret_cast<void**>(d2d_factory.GetAddressOf())), "Direct2D factory")) return false;
+        const auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        if (!Check(d2d_factory->CreateWicBitmapRenderTarget(bitmap.Get(), props, &d2d), "Direct2D target")) return false;
+        d2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        if (!Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(dwrite.GetAddressOf())), "DirectWrite")) return false;
+        auto font = [&](const wchar_t* family, DWRITE_FONT_WEIGHT weight, float size, ComPtr<IDWriteTextFormat>& out) {
+            return Check(dwrite->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                                  DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &out), "font");
+        };
+        if (!font(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 46.0f, title_font) ||
+            !font(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, 28.0f, item_font) ||
+            !font(L"Consolas", DWRITE_FONT_WEIGHT_NORMAL, 17.0f, small_font)) return false;
+        auto brush = [&](D2D1_COLOR_F color, ComPtr<ID2D1SolidColorBrush>& out) {
+            return Check(d2d->CreateSolidColorBrush(color, &out), "brush");
+        };
+        return brush(D2D1::ColorF(0.92f, 0.94f, 0.90f), text_brush) && brush(D2D1::ColorF(0.65f, 0.71f, 0.70f), dim_brush) &&
+               brush(D2D1::ColorF(0.33f, 0.62f, 0.38f), accent_brush) && brush(D2D1::ColorF(0.95f, 0.50f, 0.38f), warn_brush) &&
+               brush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f), panel_brush);
+    }
+
+    bool CreateDisplay(const CoreWindow& window) {
+        if (!Check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice")) return false;
+        D3D12_COMMAND_QUEUE_DESC queue_desc{};
+        queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if (!Check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "command queue") ||
+            !Check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence") ||
+            !Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "command allocator") ||
+            !Check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
+                                             IID_PPV_ARGS(&list)), "command list") ||
+            !Check(list->Close(), "command list close")) return false;
+        fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!fence_event) return Check(HRESULT_FROM_WIN32(GetLastError()), "fence event");
+
+        ComPtr<IDXGIFactory4> factory;
+        if (!Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "DXGI factory")) return false;
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = Width;
+        desc.Height = Height;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = Buffers;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        ComPtr<IDXGISwapChain1> chain;
+        if (!Check(factory->CreateSwapChainForCoreWindow(queue.Get(), winrt::get_unknown(window), &desc, nullptr, &chain),
+                   "CreateSwapChainForCoreWindow")) return false;
+        ComPtr<IDXGISwapChain3> chain3;
+        if (!Check(chain.As(&chain3), "IDXGISwapChain3")) return false;
+        for (UINT i = 0; i < Buffers; ++i) {
+            if (!Check(chain3->GetBuffer(i, IID_PPV_ARGS(&back[i])), "back buffer")) return false;
+        }
+
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = UINT64(Pitch) * Height;
+        buffer.Height = 1;
+        buffer.DepthOrArraySize = 1;
+        buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (!Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr, IID_PPV_ARGS(&upload)), "upload buffer")) return false;
+        swap_chain = chain3;
         return true;
     }
+
+    bool WaitForGpu() {
+        const UINT64 value = ++fence_value;
+        if (FAILED(queue->Signal(fence.Get(), value))) return false;
+        if (fence->GetCompletedValue() >= value) return true;
+        if (FAILED(fence->SetEventOnCompletion(value, fence_event))) return false;
+        return WaitForSingleObject(fence_event, 2000) == WAIT_OBJECT_0;
+    }
+
+    void Show() {
+        last_present = CopyAndPresent();
+    }
+
+    HRESULT CopyAndPresent() {
+        {
+            const WICRect all{0, 0, INT(Width), INT(Height)};
+            ComPtr<IWICBitmapLock> lock;
+            HRESULT hr = bitmap->Lock(&all, WICBitmapLockRead, &lock);
+            if (FAILED(hr)) return hr;
+            UINT stride = 0, bytes = 0;
+            BYTE* pixels = nullptr;
+            if (FAILED(hr = lock->GetStride(&stride)) || FAILED(hr = lock->GetDataPointer(&bytes, &pixels))) return hr;
+            const D3D12_RANGE nothing{0, 0};
+            void* mapped = nullptr;
+            if (FAILED(hr = upload->Map(0, &nothing, &mapped))) return hr;
+            for (UINT y = 0; y < Height; ++y) {
+                const auto* from = reinterpret_cast<const uint32_t*>(pixels + size_t(y) * stride);
+                auto* to = reinterpret_cast<uint32_t*>(static_cast<BYTE*>(mapped) + size_t(y) * Pitch);
+                for (UINT x = 0; x < Width; ++x) { // BGRA to RGBA, opaque
+                    const uint32_t c = from[x];
+                    to[x] = 0xff000000u | (c & 0x0000ff00u) | ((c >> 16) & 0xffu) | ((c & 0xffu) << 16);
+                }
+            }
+            upload->Unmap(0, nullptr);
+        }
+        HRESULT hr = allocator->Reset();
+        if (FAILED(hr) || FAILED(hr = list->Reset(allocator.Get(), nullptr))) return hr;
+        ID3D12Resource* const target = back[swap_chain->GetCurrentBackBufferIndex()].Get();
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = target;
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        list->ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+        to.pResource = target;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.pResource = upload.Get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, Width, Height, 1, Pitch};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        list->ResourceBarrier(1, &barrier);
+        if (FAILED(hr = list->Close())) return hr;
+        ID3D12CommandList* const lists[] = {list.Get()};
+        queue->ExecuteCommandLists(1, lists);
+        hr = swap_chain->Present(1, 0);
+        // One upload buffer and one allocator: the GPU has to be done before the next frame.
+        if (!WaitForGpu() && SUCCEEDED(hr)) hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        return hr;
+    }
+
     void Text(const std::wstring& text, IDWriteTextFormat* font, ID2D1Brush* brush, float x, float y, float w, float h) {
         d2d->DrawText(text.c_str(), UINT32(text.size()), font, D2D1::RectF(x, y, x + w, y + h), brush,
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
-    ComPtr<ID3D11Device> d3d;
-    ComPtr<ID3D11DeviceContext> d3d_context;
-    ComPtr<IDXGISwapChain1> swap_chain;
-    ComPtr<ID2D1Factory3> d2d_factory;
-    ComPtr<ID2D1DeviceContext2> d2d;
-    ComPtr<ID2D1Bitmap1> target;
+    static constexpr UINT Pitch = (Width * 4 + 255) & ~255u;
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D12Resource> upload, back[Buffers];
+    ComPtr<IDXGISwapChain3> swap_chain;
+    HANDLE fence_event = nullptr;
+    UINT64 fence_value = 0;
+    uint64_t frames = 0;
+    HRESULT last_draw = S_OK, last_present = S_OK;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1Factory> d2d_factory;
+    ComPtr<ID2D1RenderTarget> d2d;
     ComPtr<IDWriteFactory> dwrite;
     ComPtr<IDWriteTextFormat> title_font, item_font, small_font;
     ComPtr<ID2D1SolidColorBrush> text_brush, dim_brush, accent_brush, warn_brush, panel_brush;
@@ -388,6 +497,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         StartupStep(L"last run's boot.log");
         AppLog("game folders found: " + std::to_string(roots.size()) +
                (stage.has_stage ? ", stage ready" : ", no stage"));
+        LogFolders();
         // The game closes the app when it stops with an error: show how the last run ended.
         if (fs::exists(local_state / L"boot.log", ignored)) {
             for (const auto& line : tlou::TailLines(local_state / L"boot.log", 14)) log_tail.push_back(tlou::Wide(line));
@@ -419,12 +529,38 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
                 FindGame();
                 last_scan = now;
             }
-            if (!game_started && launcher.Valid()) launcher.Draw(MakeView());
+            if (!game_started && launcher.Valid()) {
+                launcher.Draw(MakeView());
+                LogFrame();
+            }
             else std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
     }
 
 private:
+    // What the TV should be showing: the first frames, then every 10 seconds or so for a minute.
+    void LogFrame() {
+        const uint64_t n = ++menu_frames;
+        if (n != 1 && n != 60 && !(n % 600 == 0 && n <= 3600)) return;
+        gow3_uwp_gamepad pad{};
+        int pads = 0;
+        for (int i = 0; i < 4; ++i) pads += input && input->Gamepad(i, pad) ? 1 : 0;
+        AppLog("menu frame " + std::to_string(n) + ": " + launcher.LastResults() + ", window " +
+               std::to_string(state.width) + "x" + std::to_string(state.height) + ", visible " +
+               std::to_string(int(state.visible)) + ", focused " + std::to_string(int(state.focused)) +
+               ", controllers " + std::to_string(pads));
+    }
+
+    void LogFolders() {
+        for (size_t i = 0; i < roots.size(); ++i) {
+            const auto info = tlou::ReadStage(roots[i], prepared_dir);
+            AppLog(std::string(int(i) == root_index ? "folder (in use): " : "folder: ") + tlou::Utf8(roots[i].wstring()) +
+                   ", game " + (info.has_game ? "found" : "missing") + " " + info.game_sfo.app_ver + ", update " +
+                   (info.has_update ? "found" : "missing") + " " + info.update_sfo.app_ver);
+            for (const auto& problem : info.problems) AppLog("  problem: " + problem);
+        }
+    }
+
     // View + Menu held for 3 seconds: leave the app, whatever the game is doing. The next start
     // shows the end of boot.log on the TV.
     void QuitComboCheck() {
@@ -707,6 +843,7 @@ private:
             }
         }
         const uint32_t pressed = nav.Pressed(buttons);
+        if (pressed) AppLog("controller: buttons " + std::to_string(pressed) + ", item " + std::to_string(selected));
         if (pressed & GOW3_UWP_PAD_DPAD_UP) selected = (selected + count - 1) % count;
         if (pressed & GOW3_UWP_PAD_DPAD_DOWN) selected = (selected + 1) % count;
         if (pressed & GOW3_UWP_PAD_DPAD_LEFT) Change(Item(selected), -1);
@@ -755,6 +892,7 @@ private:
     }
 
     void Fail(const std::wstring& message) {
+        AppLog("message: " + tlou::Utf8(message));
         status = message;
         status_warn = true;
     }
@@ -857,6 +995,7 @@ private:
     PadNav nav;
     std::vector<winrt::Windows::System::VirtualKey> pending_keys;
     int selected = 0;
+    uint64_t menu_frames = 0;
     bool closing = false;
     std::atomic<bool> game_started{false}, game_done{false};
     bool played = false;
