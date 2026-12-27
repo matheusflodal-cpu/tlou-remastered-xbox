@@ -31,6 +31,7 @@ Bytes ReadFile(const fs::path& path) {
 }
 
 void WriteFile(const fs::path& path, const Bytes& data) {
+    if (g_access.write) return g_access.write(path, data);
     if (path.has_parent_path()) fs::create_directories(path.parent_path());
     const fs::path temp = path.u8string() + ".part";
     {

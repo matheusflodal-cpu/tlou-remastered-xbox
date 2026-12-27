@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.6 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.7 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -928,6 +928,13 @@ private:
         status = L"Preparing the game on this console (once; about a minute)\u2026";
         status_warn = false;
         log_tail.clear();
+        ULARGE_INTEGER free{};
+        if (GetDiskFreeSpaceExW(local_state.c_str(), &free, nullptr, nullptr))
+            AppLog("storage: " + std::to_string(free.QuadPart >> 20) + " MiB free for the app");
+        // Left by a preparation that was stopped halfway.
+        std::error_code ignored;
+        for (const auto& entry : fs::directory_iterator(prepared_dir, ignored))
+            if (entry.path().extension() == L".part") DeleteFileW(entry.path().c_str());
         AppLog("prepare: " + tlou::Utf8(roots[root_index].wstring()) + " -> " + tlou::Utf8(prepared_dir.wstring()));
         preparer.Start(roots[root_index], prepared_dir, [](const std::string& line) { AppLog(line); });
         preparing = true;

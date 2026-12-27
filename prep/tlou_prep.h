@@ -40,6 +40,7 @@ struct FileAccess {
     std::function<Bytes(const fs::path&)> read;
     std::function<std::vector<std::pair<std::string, bool>>(const fs::path&)> list;   // (name, is a folder)
     std::function<bool(const fs::path&)> is_file;
+    std::function<void(const fs::path&, const Bytes&)> write; // whole file; throws Error
 };
 void SetFileAccess(FileAccess access);
 

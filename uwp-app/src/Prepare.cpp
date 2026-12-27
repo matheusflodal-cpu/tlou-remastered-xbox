@@ -75,6 +75,12 @@ void Preparer::Start(const fs::path& root, const fs::path& out, std::function<vo
             return out;
         };
         access.is_file = [](const fs::path& file) { return files::IsFile(file); };
+        // A 35 MB write in one call never came back on a Series S: small pieces, a time limit, retries.
+        access.write = [&step](const fs::path& file, const tlouprep::Bytes& data) {
+            std::string error;
+            if (!files::Write(file, data.data(), data.size(), step, error))
+                throw tlouprep::Error("cannot write " + winrt::to_string(file.wstring()) + ": " + error);
+        };
         tlouprep::SetFileAccess(access);
         bool ok = false;
         std::string error;
