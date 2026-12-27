@@ -67,3 +67,134 @@ index 8f604e5..dae12d3 100644
     return VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION);
  }
  
+diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cmd_buffer.c
+index 5a92ba0..7394bde 100644
+--- a/src/microsoft/vulkan/dzn_cmd_buffer.c
++++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
+@@ -852,6 +852,11 @@ dzn_diagnostic_record_error(struct vk_command_buffer *base, VkResult result,
+                 dzn_diagnostic_list_count(&cmdbuf->cbv_srv_uav_pool.free_heaps),
+                 dzn_diagnostic_list_count(&cmdbuf->sampler_pool.active_heaps));
+    }
++   {
++      struct dzn_cmd_buffer *failed = container_of(base, struct dzn_cmd_buffer, vk);
++      struct dzn_device *failed_device = container_of(failed->vk.base.device, struct dzn_device, vk);
++      d3d12_report_removed((ID3D12Device *)failed_device->dev, function);
++   }
+    return __vk_command_buffer_set_error(base, result, file, line);
+ }
+ 
+@@ -2532,7 +2537,7 @@ dzn_EndCommandBuffer(VkCommandBuffer commandBuffer)
+       dzn_cmd_buffer_gather_queries(cmdbuf);
+       HRESULT hres = ID3D12GraphicsCommandList1_Close(cmdbuf->cmdlist);
+       if (FAILED(hres)) {
+-         debug_printf("DZN: command-list Close failed HRESULT=0x%08x\n", (unsigned)hres);
++         mesa_loge("DZN: command-list Close failed HRESULT=0x%08x", (unsigned)hres);
+          struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
+          ID3D12InfoQueue *queue;
+          if (SUCCEEDED(ID3D12Device1_QueryInterface(device->dev, &IID_ID3D12InfoQueue, (void **)&queue))) {
+diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
+index 23fa521..6f6f238 100644
+--- a/src/microsoft/vulkan/dzn_device.c
++++ b/src/microsoft/vulkan/dzn_device.c
+@@ -2778,6 +2778,7 @@ dzn_instance_create(const VkInstanceCreateInfo *pCreateInfo,
+ 
+ #ifndef _XBOX_UWP
+    instance->factory = try_create_device_factory(instance->d3d12_mod);
++   d3d12_enable_dred(instance->d3d12_mod);
+    if (instance->debug_flags & DZN_DEBUG_D3D12)
+       d3d12_enable_debug_layer(instance->d3d12_mod, instance->factory);
+    if (instance->debug_flags & DZN_DEBUG_GBV)
+@@ -3058,7 +3059,11 @@ dzn_queue_submit(struct vk_queue *q,
+    }
+ 
+    for (uint32_t i = 0; i < info->command_buffer_count; i++)
++   {
++      d3d12_report_removed((ID3D12Device *)device->dev, "before a submission");
+       ID3D12CommandQueue_ExecuteCommandLists(queue->cmdqueue, 1, &cmdlists[i]);
++      d3d12_report_removed((ID3D12Device *)device->dev, "after a submission");
++   }
+ 
+    for (uint32_t i = 0; i < info->command_buffer_count; i++) {
+       struct dzn_cmd_buffer* cmd_buffer =
+diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
+index 1a0c087..4078f48 100644
+--- a/src/microsoft/vulkan/dzn_private.h
++++ b/src/microsoft/vulkan/dzn_private.h
+@@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
+ void
+ d3d12_enable_debug_layer(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);
+ 
++void
++d3d12_enable_dred(struct util_dl_library *d3d12_mod);
++
++void
++d3d12_report_removed(ID3D12Device *dev, const char *where);
++
+ void
+ d3d12_enable_gpu_validation(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);
+ 
+diff --git a/src/microsoft/vulkan/dzn_util.c b/src/microsoft/vulkan/dzn_util.c
+index 011abb7..41a0d30 100644
+--- a/src/microsoft/vulkan/dzn_util.c
++++ b/src/microsoft/vulkan/dzn_util.c
+@@ -334,6 +334,60 @@ get_debug_interface(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *fact
+    return debug;
+ }
+ 
++/* TLOU: what the GPU was doing when Direct3D removed the device (DRED), once, on stderr. */
++void
++d3d12_enable_dred(struct util_dl_library *d3d12_mod)
++{
++   typedef HRESULT(WINAPI *PFN_GET)(REFIID riid, void **out);
++   PFN_GET get = (PFN_GET)util_dl_get_proc_address(d3d12_mod, "D3D12GetDebugInterface");
++   ID3D12DeviceRemovedExtendedDataSettings *settings = NULL;
++   const HRESULT hr = get ? get(&IID_ID3D12DeviceRemovedExtendedDataSettings, (void **)&settings) : E_NOTIMPL;
++   if (FAILED(hr)) {
++      mesa_loge("[DRED] not available: 0x%08x", (unsigned)hr);
++      return;
++   }
++   ID3D12DeviceRemovedExtendedDataSettings_SetAutoBreadcrumbsEnablement(settings, D3D12_DRED_ENABLEMENT_FORCED_ON);
++   ID3D12DeviceRemovedExtendedDataSettings_SetPageFaultEnablement(settings, D3D12_DRED_ENABLEMENT_FORCED_ON);
++   ID3D12DeviceRemovedExtendedDataSettings_Release(settings);
++}
++
++void
++d3d12_report_removed(ID3D12Device *dev, const char *where)
++{
++   static volatile LONG reported;
++   const HRESULT reason = ID3D12Device_GetDeviceRemovedReason(dev);
++   if (SUCCEEDED(reason) || InterlockedExchange(&reported, 1))
++      return;
++   mesa_loge("[DRED] device removed, seen at %s: reason 0x%08x", where, (unsigned)reason);
++   ID3D12DeviceRemovedExtendedData *dred = NULL;
++   if (FAILED(ID3D12Device_QueryInterface(dev, &IID_ID3D12DeviceRemovedExtendedData, (void **)&dred))) {
++      mesa_loge("[DRED] no data interface");
++      return;
++   }
++   D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs = {0};
++   const HRESULT hr = ID3D12DeviceRemovedExtendedData_GetAutoBreadcrumbsOutput(dred, &crumbs);
++   unsigned lists = 0;
++   for (const D3D12_AUTO_BREADCRUMB_NODE *node = SUCCEEDED(hr) ? crumbs.pHeadAutoBreadcrumbNode : NULL;
++        node && lists < 64; node = node->pNext, ++lists) {
++      const unsigned done = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
++      if (done >= node->BreadcrumbCount && lists > 8)
++         continue;
++      char text[900];
++      int used = snprintf(text, sizeof(text), "[DRED] list %p queue %p: %u of %u operations done;", (void *)node->pCommandList,
++                          (void *)node->pCommandQueue, done, node->BreadcrumbCount);
++      const unsigned first = done > 24 ? done - 24 : 0;
++      for (unsigned i = first; i < node->BreadcrumbCount && i < done + 8 && used < (int)sizeof(text) - 16; ++i)
++         used += snprintf(text + used, sizeof(text) - used, "%s%d", i == done ? " >>" : " ", (int)node->pCommandHistory[i]);
++      mesa_loge("%s", text);
++   }
++   mesa_loge("[DRED] %u lists, 0x%08x", lists, (unsigned)hr);
++   D3D12_DRED_PAGE_FAULT_OUTPUT fault = {0};
++   if (SUCCEEDED(ID3D12DeviceRemovedExtendedData_GetPageFaultAllocationOutput(dred, &fault)))
++      mesa_loge("[DRED] page fault address 0x%llx, existing %p, freed %p", (unsigned long long)fault.PageFaultVA,
++                (const void *)fault.pHeadExistingAllocationNode, (const void *)fault.pHeadRecentFreedAllocationNode);
++   ID3D12DeviceRemovedExtendedData_Release(dred);
++}
++
+ void
+ d3d12_enable_debug_layer(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory)
+ {

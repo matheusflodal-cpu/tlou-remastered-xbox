@@ -577,6 +577,14 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
 #ifdef GOW3_UWP
     RingEntry *flight=fault_ring_enter(info);
 #endif
+#ifdef GOW3_UWP
+    if (code==0x40010006 /* DBG_PRINTEXCEPTION_C */ && record->NumberParameters>=2) {
+        /* OutputDebugString: Direct3D's own messages. */
+        static int shown;
+        const char *text=(const char *)record->ExceptionInformation[1];
+        if (text && __atomic_add_fetch(&shown,1,__ATOMIC_RELAXED)<=200) printf("Windows: %.*s\n",(int)record->ExceptionInformation[0],text);
+    }
+#endif
     if (code==EXCEPTION_SINGLE_STEP && (info->ContextRecord->Dr6&0xf)) return watch_hit(info);
     if (code==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2) {
         /* GOW3_FAULT_TRACE=1: the first 64 access violations (diagnostics), written directly so

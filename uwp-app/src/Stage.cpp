@@ -203,6 +203,7 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env.emplace("GOW3_STAGING_KEEP_MB", "64");
     env.emplace("GOW3_UPSCALER", "off");
     env.emplace("GOW3_THREAD_SAMPLES", "20"); // bring-up diagnostics (boot.log)
+    env.emplace("DZN_DEBUG", "d3d12"); // Direct3D's checks, where the console has them
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;
 }
