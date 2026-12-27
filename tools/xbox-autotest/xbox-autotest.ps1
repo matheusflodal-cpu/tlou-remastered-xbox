@@ -1,0 +1,262 @@
+<#
+Installs each new build of the TLOU port on an Xbox in Developer Mode, starts it, and keeps its logs
+and screenshots in "results" next to this script. Windows PowerShell 5.1 or newer.
+
+  powershell -NoProfile -ExecutionPolicy Bypass -File xbox-autotest.ps1 -Xbox 192.168.0.10
+
+It downloads only the pre-releases named xbox-<number> of -Repo, checks each file against the digest
+GitHub publishes, and talks only to GitHub and to the console. Ctrl+C stops it. A file called
+test-again.txt in this folder repeats the last build; stop.txt ends the script after the current run.
+The Device Portal login, if there is one, is asked for here and is not saved.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Xbox,
+    [string]$Repo = 'matheusflodal-cpu/tlou-remastered-xbox',
+    [int]$RunSeconds = 240,
+    [int]$PollSeconds = 120,
+    [string]$Api = 'https://api.github.com',
+    [switch]$NoLogin,
+    [switch]$Once
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$App = 'TLOU.UwpPort'
+$Root = $PSScriptRoot
+$Results = Join-Path $Root 'results'
+$Work = Join-Path $Root 'work'
+New-Item -ItemType Directory -Force $Results, $Work | Out-Null
+$Utf8 = New-Object Text.UTF8Encoding($false)
+$OutputEncoding = $Utf8
+$Portal = if ($Xbox -match '^https?://') { $Xbox.TrimEnd('/') } else { "https://${Xbox}:11443" }
+$Cookies = Join-Path $Work 'cookies.txt'
+$script:Login = ''
+$script:Base = ''
+
+function Say([string]$Text) {
+    $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $Text
+    Write-Host $line
+    [IO.File]::AppendAllText((Join-Path $Results 'autotest.log'), $line + "`r`n", $Utf8)
+}
+
+function Query($Values) {
+    ($Values.GetEnumerator() | ForEach-Object { [uri]::EscapeDataString($_.Key) + '=' + [uri]::EscapeDataString([string]$_.Value) }) -join '&'
+}
+
+# One Device Portal request through curl.exe. The login goes in through standard input, never on the
+# command line. The console's certificate is self-signed, hence -k.
+function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile = '', [string[]]$Form = @(), [int]$Seconds = 60) {
+    $url = $Portal + $Path
+    if ($Values.Count) { $url += '?' + (Query $Values) }
+    $body = if ($OutFile) { $OutFile } else { Join-Path $Work 'response.txt' }
+    Remove-Item -LiteralPath $body -ErrorAction SilentlyContinue
+    $arguments = @('-s', '-k', '-K', '-', '-X', $Method, '-m', "$Seconds", '-b', $Cookies, '-c', $Cookies, '-o', $body, '-w', '%{http_code}')
+    if (Test-Path -LiteralPath $Cookies) {
+        $csrf = Select-String -LiteralPath $Cookies -Pattern '\tCSRF-Token\t(\S+)' | Select-Object -Last 1
+        if ($csrf) { $arguments += @('-H', 'X-CSRF-Token: ' + [uri]::UnescapeDataString($csrf.Matches[0].Groups[1].Value)) }
+    }
+    foreach ($file in $Form) {
+        $name = [IO.Path]::GetFileName($file)
+        $arguments += @('-F', "$name=@$name;type=application/octet-stream")
+    }
+    if ($Method -eq 'POST' -and !$Form.Count) { $arguments += @('-H', 'Content-Length: 0') }
+    $arguments += $url
+    # File names without their folders: curl reads , and ; in a path as its own syntax.
+    if ($Form.Count) { Push-Location -LiteralPath ([IO.Path]::GetDirectoryName($Form[0])) }
+    try { $code = $script:Login | & curl.exe @arguments } finally { if ($Form.Count) { Pop-Location } }
+    $status = 0
+    [void][int]::TryParse([string]$code, [ref]$status)
+    $data = $null
+    if (!$OutFile -and (Test-Path -LiteralPath $body)) {
+        $text = [IO.File]::ReadAllText($body, $Utf8)
+        if ($text.TrimStart().StartsWith('{')) { try { $data = $text | ConvertFrom-Json } catch { } }
+    }
+    [pscustomobject]@{ Status = $status; Data = $data }
+}
+
+function Installed {
+    $bases = if ($script:Base) { @($script:Base) } else { @('/api/app/packagemanager', '/api/appx/packagemanager') }
+    foreach ($base in $bases) {
+        $answer = Portal GET "$base/packages"
+        if ($answer.Status -eq 200 -and $answer.Data) {
+            $script:Base = $base
+            return @($answer.Data.InstalledPackages | Where-Object { ([string]$_.PackageFullName).Split('_')[0] -eq $App }) | Select-Object -First 1
+        }
+        if ($answer.Status -in 401, 403) { throw "the Device Portal refused the login (HTTP $($answer.Status))" }
+        if ($answer.Status -eq 0) { throw 'the Xbox did not answer' }
+    }
+    throw 'the Device Portal has no package list'
+}
+
+function Base64([string]$Text) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text)) }
+
+function Running($Package) {
+    $answer = Portal GET '/api/resourcemanager/processes'
+    if (!$answer.Data) { return $null }
+    # The comma keeps an empty list a list: no process and no answer are different things.
+    return ,@($answer.Data.Processes | Where-Object { $_.PackageFullName -eq $Package.PackageFullName -and $_.IsRunning -ne $false })
+}
+
+function StopApp($Package) {
+    foreach ($process in (Running $Package)) {
+        if ($process) { [void](Portal DELETE '/api/taskmanager/process' @{ pid = $process.ProcessId }) }
+    }
+}
+
+function StateFile($Package, [string]$Name) {
+    @{ knownfolderid = 'LocalAppData'; packagefullname = $Package.PackageFullName; path = '\LocalState'; filename = $Name }
+}
+
+function TrySend([string[]]$Files) {
+    $answer = Portal POST "$script:Base/package" @{ package = [IO.Path]::GetFileName($Files[0]) } '' $Files 600
+    if ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status)"; return $false }
+    $limit = (Get-Date).AddMinutes(5)
+    while ((Get-Date) -lt $limit) {
+        Start-Sleep -Seconds 2
+        $state = Portal GET "$script:Base/state"
+        if ($state.Status -eq 200 -and $state.Data) {
+            if ($state.Data.Success -eq $false) { Say "  install failed: $($state.Data.CodeText) $($state.Data.Reason)"; return $false }
+            return $true
+        }
+    }
+    Say '  install: no result after 5 minutes'
+    return $false
+}
+
+function InstallBuild([string]$Folder) {
+    $main = Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Name -match '^TLOU.*\.(msix|appx)$' } | Select-Object -First 1
+    if (!$main) { throw 'the build has no package' }
+    $others = @(Get-ChildItem -LiteralPath $Folder -File | Where-Object { $_.Name -match '\.(msix|appx)$' -and $_.Name -ne $main.Name })
+    $files = @($main.FullName) + @($others | ForEach-Object { $_.FullName })
+    $before = Installed
+    if ($before) { StopApp $before }
+    if (TrySend $files) { return (Installed) }
+    if ($before) {
+        # Another signature is the usual reason. This also drops the app's saved data, and the console may
+        # go back to treating it as an App instead of a Game: "memory ... of N MiB" in app.log shows it.
+        Say '  removing the installed version and trying again (check that its type is still Game)'
+        [void](Portal DELETE "$script:Base/package" @{ package = $before.PackageFullName })
+        Start-Sleep -Seconds 5
+        if (TrySend $files) { return (Installed) }
+    }
+    throw 'the build could not be installed'
+}
+
+function TestBuild([string]$Tag, [string]$Folder) {
+    $out = Join-Path $Results ($Tag + '_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force $out | Out-Null
+    $summary = [ordered]@{ tag = $Tag; started = (Get-Date).ToString('s'); outcome = 'error'; seconds = 0; package = ''; note = '' }
+    $package = $null
+    try {
+        if ($Folder) { Say "$Tag installing"; $package = InstallBuild $Folder } else { $package = Installed }
+        if (!$package) { throw 'the app is not installed' }
+        $summary.package = $package.PackageFullName
+        StopApp $package
+        # Logs of this run only; autoplay.txt makes the app press Play by itself.
+        foreach ($name in 'app.log', 'boot.log') { [void](Portal DELETE '/api/filesystem/apps/file' (StateFile $package $name)) }
+        $flag = Join-Path $Work 'autoplay.txt'
+        [IO.File]::WriteAllText($flag, 'play', $Utf8)
+        $query = StateFile $package 'autoplay.txt'
+        $query.extract = 'false'
+        $sent = Portal POST '/api/filesystem/apps/file' $query '' @($flag)
+        if ($sent.Status -notin 200, 201, 204) { throw "autoplay.txt could not be sent (HTTP $($sent.Status))" }
+        $launch = Portal POST '/api/taskmanager/app' @{ appid = (Base64 $package.PackageRelativeId); package = (Base64 $package.PackageFullName) }
+        if ($launch.Status -notin 200, 202, 204) { throw "the app could not be started (HTTP $($launch.Status))" }
+        Say "$Tag started"
+        $start = Get-Date
+        $shot = 0
+        $seen = $false
+        $summary.outcome = 'still running'
+        while (((Get-Date) - $start).TotalSeconds -lt $RunSeconds) {
+            Start-Sleep -Seconds 5
+            $elapsed = [int]((Get-Date) - $start).TotalSeconds
+            $processes = Running $package
+            if ($null -ne $processes) {
+                if (@($processes).Count) { $seen = $true }
+                elseif ($seen -or $elapsed -gt 30) { $summary.outcome = 'closed by itself'; break }
+            }
+            if ($elapsed -ge $shot * 20) {
+                [void](Portal GET '/ext/screenshot' @{ download = 'true' } (Join-Path $out ('screen-{0:000}s.png' -f $elapsed)))
+                $shot++
+            }
+        }
+        $summary.seconds = [int]((Get-Date) - $start).TotalSeconds
+    } catch {
+        $summary.note = $_.Exception.Message
+        Say "$Tag error: $($summary.note)"
+    }
+    if ($package) {
+        try {
+            foreach ($name in 'app.log', 'boot.log') {
+                $file = Join-Path $out $name
+                $answer = Portal GET '/api/filesystem/apps/file' (StateFile $package $name) $file
+                if ($answer.Status -ne 200) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+            }
+            StopApp $package
+            [void](Portal DELETE '/api/filesystem/apps/file' (StateFile $package 'autoplay.txt'))
+        } catch { Say "$Tag cleanup: $($_.Exception.Message)" }
+    }
+    # Written last: its presence means the run's folder is complete.
+    [IO.File]::WriteAllText((Join-Path $out 'summary.json'), ($summary | ConvertTo-Json), $Utf8)
+    Say "$Tag finished: $($summary.outcome), $($summary.seconds) s"
+}
+
+function NewestBuild {
+    $listing = Join-Path $Work 'releases.json'
+    $code = & curl.exe -s -L -m 60 -H 'Accept: application/vnd.github+json' -A 'tlou-xbox-autotest' -o $listing -w '%{http_code}' "$Api/repos/$Repo/releases?per_page=20"
+    if ($code -ne '200') { Say "GitHub answered HTTP $code; trying again later"; return $null }
+    $parsed = [IO.File]::ReadAllText($listing, $Utf8) | ConvertFrom-Json
+    $parsed | ForEach-Object { $_ } | Where-Object { $_.tag_name -match '^xbox-\d+$' } |
+        Sort-Object { [int]($_.tag_name -replace '\D') } -Descending | Select-Object -First 1
+}
+
+function GetBuild($Release) {
+    $asset = @($Release.assets | Where-Object { $_.name -like 'tlou-uwp-xbox-*.zip' }) | Select-Object -First 1
+    if (!$asset) { throw 'the release has no package' }
+    $zip = Join-Path $Work 'build.zip'
+    $folder = Join-Path $Work 'build'
+    $code = & curl.exe -s -L -m 900 -o $zip -w '%{http_code}' $asset.browser_download_url
+    if ($code -ne '200') { throw "download failed (HTTP $code)" }
+    $hash = 'sha256:' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+    if ($hash -ne $asset.digest) { throw 'the download does not match the digest GitHub published' }
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    Expand-Archive -LiteralPath $zip -DestinationPath $folder
+    return $folder
+}
+
+# Keeps the PC awake while this window is open (closing the lid can still suspend it).
+if ($env:OS -eq 'Windows_NT') {
+    $power = Add-Type -PassThru -Name Power -Namespace Autotest -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
+    [void]$power::SetThreadExecutionState([uint32]2147483649)
+}
+if (!$NoLogin) {
+    $user = Read-Host 'Device Portal user name (Enter if it has no login)'
+    if ($user) {
+        $secret = (New-Object Net.NetworkCredential('', (Read-Host 'Password' -AsSecureString))).Password
+        $script:Login = 'user = "' + (($user + ':' + $secret) -replace '\\', '\\' -replace '"', '\"') + '"'
+        $secret = $null
+    }
+}
+Remove-Item -LiteralPath $Cookies -ErrorAction SilentlyContinue
+[void](Portal GET '/')
+$found = Installed
+Say ("connected to the Xbox; " + $(if ($found) { "installed: $($found.PackageFullName)" } else { 'the app is not installed yet' }))
+$lastFile = Join-Path $Work 'last-tag.txt'
+while ($true) {
+    try {
+        $again = Join-Path $Root 'test-again.txt'
+        $last = if (Test-Path -LiteralPath $lastFile) { [IO.File]::ReadAllText($lastFile).Trim() } else { '' }
+        $release = NewestBuild
+        if ($release -and $release.tag_name -ne $last) {
+            Say "$($release.tag_name) downloading"
+            $folder = GetBuild $release
+            [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8)
+            TestBuild $release.tag_name $folder
+        } elseif (Test-Path -LiteralPath $again) {
+            Remove-Item -LiteralPath $again
+            TestBuild $(if ($last) { $last } else { 'installed' }) ''
+        }
+    } catch { Say "error: $($_.Exception.Message)" }
+    if ($Once -or (Test-Path -LiteralPath (Join-Path $Root 'stop.txt'))) { Say 'stopped'; break }
+    Start-Sleep -Seconds $PollSeconds
+}

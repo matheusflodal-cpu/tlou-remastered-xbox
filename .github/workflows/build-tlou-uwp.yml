@@ -383,6 +383,26 @@ jobs:
           name: tlou-uwp-package
           path: release/
 
+  # Each good build of xbox/njb-base as a pre-release, for tools/xbox-autotest. No game files.
+  test-build:
+    name: Test pre-release
+    needs: [app]
+    if: github.ref == 'refs/heads/xbox/njb-base'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tlou-uwp-package
+          path: release
+      - name: Publish xbox-<run number>
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: xbox-${{ github.run_number }}
+        run: |
+          (cd release && zip -qr "../tlou-uwp-$TAG.zip" .)
+          gh release create "$TAG" "tlou-uwp-$TAG.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Test build $TAG" --notes "Automatic experimental build for Xbox Developer Mode; may not start. Contains no game files."
+
   release:
     name: GitHub Release
     needs: [runtime, dozen, app]

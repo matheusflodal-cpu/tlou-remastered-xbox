@@ -1,0 +1,32 @@
+name: Xbox autotest script
+on:
+  push:
+    branches: ['xbox/njb-base']
+    paths: ['tools/xbox-autotest/**', '.github/workflows/xbox-autotest.yml']
+permissions:
+  contents: read
+jobs:
+  mock:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run it in Windows PowerShell 5.1 against a stand-in console
+        shell: powershell
+        run: |
+          $server = Start-Process python -ArgumentList 'tools/xbox-autotest/mock_portal.py' -PassThru -NoNewWindow
+          Start-Sleep 3
+          # The login prompt is replaced here; everything else runs as it does at home.
+          $code = [IO.File]::ReadAllText("$PWD\\tools\\xbox-autotest\\xbox-autotest.ps1")
+          $code = $code.Replace("Read-Host 'Device Portal user name (Enter if it has no login)'", "'me'").Replace("(Read-Host 'Password' -AsSecureString)", "(ConvertTo-SecureString 'p`"w\1' -AsPlainText -Force)")
+          New-Item -ItemType Directory t | Out-Null
+          [IO.File]::WriteAllText("$PWD\\t\\run.ps1", $code)
+          powershell -NoProfile -ExecutionPolicy Bypass -File t\run.ps1 -Xbox http://127.0.0.1:8123 -Api http://127.0.0.1:8123 -RunSeconds 40 -Once
+          Get-ChildItem -Recurse t\results | ForEach-Object { $_.FullName }
+          $log = (Get-Content t\results\autotest.log -Raw) -replace '\r?\n', ' | '
+          Write-Host "::notice title=Autotest::$log"
+          $run = Get-ChildItem t\results -Directory | Select-Object -First 1
+          $names = @(Get-ChildItem $run.FullName | ForEach-Object { $_.Name })
+          Stop-Process -Id $server.Id
+          foreach ($need in 'app.log', 'boot.log', 'summary.json') { if ($names -notcontains $need) { throw "missing $need" } }
+          if ((Get-Content "$($run.FullName)\summary.json" -Raw) -notmatch 'closed by itself') { throw 'wrong outcome' }

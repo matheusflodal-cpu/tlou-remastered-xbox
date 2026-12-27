@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.8 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.9 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -587,6 +587,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             }
             QuitComboCheck();
             HandleInput();
+            AutoPlay();
             CheckPrepare();
             // Files arrived over Wi-Fi: look at the folders again (at most every 2 seconds).
             const auto now = std::chrono::steady_clock::now();
@@ -614,6 +615,16 @@ private:
                std::to_string(state.width) + "x" + std::to_string(state.height) + ", visible " +
                std::to_string(int(state.visible)) + ", focused " + std::to_string(int(state.focused)) +
                ", controllers " + std::to_string(pads));
+    }
+
+    // LocalState\\autoplay.txt (tools/xbox-autotest): Play by itself a few seconds after the start.
+    void AutoPlay() {
+        if (auto_played || menu_frames < 180) return;
+        auto_played = true;
+        std::error_code ignored;
+        if (!fs::exists(local_state / L"autoplay.txt", ignored)) return;
+        AppLog("autoplay.txt: Play");
+        Play();
     }
 
     void LogMemory(const std::string& when) {
@@ -1101,6 +1112,7 @@ private:
     uint64_t menu_frames = 0;
     std::chrono::steady_clock::time_point next_memory_log{};
     int memory_logs = 0;
+    bool auto_played = false;
     bool closing = false;
     std::atomic<bool> game_started{false}, game_done{false};
     bool played = false;
