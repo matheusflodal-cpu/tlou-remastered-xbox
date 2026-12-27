@@ -104,7 +104,9 @@ static auto UserPaths = [] {
 #elif _WIN32
         // gow3: never shadPS4's %APPDATA% folder (an installed shadPS4 owns it); this runs
         // before main, so the portable folder is created here (run.py sets GOW3_GPU_USER_DIR).
-        std::filesystem::create_directories(user_dir);
+        // No exception either: here it ends the process, or the load of the DLL (UWP), without a word.
+        std::error_code user_error;
+        std::filesystem::create_directories(user_dir, user_error);
 #endif
     }
 

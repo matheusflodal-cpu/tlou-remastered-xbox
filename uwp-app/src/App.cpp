@@ -52,7 +52,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.11 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.12 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -144,8 +144,11 @@ std::string Where(const void* address) {
 // Every exception while a DLL loads: Windows only reports 1114 for the whole load.
 std::atomic<int> g_load_exceptions{0};
 LONG CALLBACK LoadException(EXCEPTION_POINTERS* info) {
-    if (++g_load_exceptions > 12) return EXCEPTION_CONTINUE_SEARCH;
     const auto* r = info->ExceptionRecord;
+    // Debug messages travel as exceptions too, AppLog's own among them.
+    if (r->ExceptionCode == 0x40010006 || r->ExceptionCode == 0x4001000A || r->ExceptionCode == 0x406D1388)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (++g_load_exceptions > 12) return EXCEPTION_CONTINUE_SEARCH;
     char code[96];
     sprintf_s(code, "load: exception 0x%08lX (%llx %llx) at ", r->ExceptionCode,
               static_cast<unsigned long long>(r->NumberParameters > 0 ? r->ExceptionInformation[0] : 0),
@@ -582,21 +585,44 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     // its driver can put anything there, and handed to the runtime when it loads. (Loading the runtime
     // itself this early failed with error 1114 on a Series S.)
     static constexpr uintptr_t GuestFirst = 0x1000000000, GuestEnd = 0xfc00000000;
+    // Windows puts this process's own stacks at a random place inside the range on the console, so it is
+    // the free part below them that is held.
     void HoldGuestRange() {
-        guest_range = VirtualAlloc2FromApp(GetCurrentProcess(), reinterpret_cast<void*>(GuestFirst), GuestEnd - GuestFirst,
-                                           MEM_RESERVE, PAGE_NOACCESS, nullptr, 0);
-        if (!guest_range) LogGuestRange("at start");
-        AppLog(guest_range ? std::string("address range: held")
-                           : "address range: not free at start, error " + std::to_string(GetLastError()));
+        uintptr_t end = GuestFirst;
+        while (end < GuestEnd) {
+            MEMORY_BASIC_INFORMATION m{};
+            if (!VirtualQuery(reinterpret_cast<void*>(end), &m, sizeof(m)) || m.State != MEM_FREE) break;
+            end = std::min(uintptr_t(m.BaseAddress) + m.RegionSize, GuestEnd);
+        }
+        end &= ~uintptr_t(0xffff);
+        if (end > GuestFirst)
+            guest_range = VirtualAlloc2FromApp(GetCurrentProcess(), reinterpret_cast<void*>(GuestFirst), end - GuestFirst,
+                                               MEM_RESERVE, PAGE_NOACCESS, nullptr, 0);
+        char text[96];
+        sprintf_s(text, "address range: %s up to %llx", guest_range ? "held" : "not held,", static_cast<unsigned long long>(end));
+        AppLog(text);
     }
     void HandOverGuestRange() {
         const auto reserve = reinterpret_cast<gow3_uwp_reserve_fn>(GetProcAddress(runtime, "gow3_uwp_reserve"));
-        char blockers[2048] = "";
+        char text[256] = "";
         if (guest_range) VirtualFree(guest_range, 0, MEM_RELEASE);
         guest_range = nullptr;
-        const int32_t error = reserve ? reserve(blockers, sizeof(blockers)) : -1;
-        AppLog(error ? "address range: not free, error " + std::to_string(error) + ", used by" + blockers
-                     : std::string("address range: reserved by the runtime"));
+        const int32_t error = reserve ? reserve(text, sizeof(text)) : -1;
+        AppLog(std::string("address range: ") + (error ? "too small, " : "reserved by the runtime, ") + text);
+        if (error) LogGuestRange("at play");
+    }
+
+    // The runtime reads some settings while it loads (the PC version starts with them set), through the C
+    // runtime's own copy of the environment. The app shares that C runtime, but its headers hide _putenv_s.
+    void SetEnvironmentBeforeLoad() {
+        using PutEnv = int(__cdecl*)(const char*, const char*);
+        const HMODULE crt = GetModuleHandleW(L"ucrtbase.dll");
+        const auto put = crt ? reinterpret_cast<PutEnv>(GetProcAddress(crt, "_putenv_s")) : nullptr;
+        if (!put) AppLog("play: the C runtime's _putenv_s was not found");
+        for (const auto& [name, value] : launch.env) {
+            if (put) put(name.c_str(), value.c_str());
+            SetEnvironmentVariableW(tlou::Wide(name).c_str(), tlou::Wide(value).c_str());
+        }
     }
 
     // A startup step: on the TV and in app.log before it runs, so a stall shows where it is.
@@ -1117,6 +1143,8 @@ private:
         LogMissingImports(install_dir);
         LogFileAccess(roots[root_index] / L"CUSA00552" / L"eboot.bin");
         LogMemory("before the runtime");
+        launch = tlou::BuildLaunch(stage, settings, user_dir, install_dir, state.core_window);
+        SetEnvironmentBeforeLoad();
         AppLog("play: loading gow3-runtime.dll");
         SetEnvironmentVariableW(L"GOW3_LOAD_LOG", (local_state / L"app.log").c_str());
         g_load_exceptions = 0;
@@ -1152,7 +1180,6 @@ private:
             Fail(L"gow3-runtime.dll does not match this app (rebuild both from the same commit).");
             return;
         }
-        launch = tlou::BuildLaunch(stage, settings, user_dir, install_dir, state.core_window);
         for (const auto& [name, value] : launch.env) set_env(name.c_str(), value.c_str());
         log_path = tlou::Utf8((local_state / L"boot.log").wstring());
 

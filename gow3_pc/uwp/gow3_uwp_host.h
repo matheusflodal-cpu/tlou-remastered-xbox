@@ -71,8 +71,8 @@ typedef int32_t (*gow3_uwp_setenv_fn)(const char *name, const char *value);
 typedef int32_t (*gow3_uwp_run_fn)(int32_t argc, const char *const *argv, const char *log_path);
 
 /* Takes the PS4 address range before anything else (a graphics driver) lands in it. Call it first,
- * with the DLL just loaded. 0, or the Windows error; then `blockers` says what is in the way. */
-typedef int32_t (*gow3_uwp_reserve_fn)(char *blockers, int32_t size);
+ * with the DLL just loaded. 0, or a Windows error; `text` says where the free range ends. */
+typedef int32_t (*gow3_uwp_reserve_fn)(char *text, int32_t size);
 
 #ifdef __cplusplus
 }

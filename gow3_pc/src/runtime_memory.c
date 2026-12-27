@@ -43,6 +43,9 @@ static uint64_t pool_size_bytes(void) {
 #define PAGE UINT64_C(16384)
 #define USER_MIN UINT64_C(0x1000000000)
 #define USER_MAX UINT64_C(0xfc00000000)
+/* Where the range that could be reserved ends: USER_MAX, except on an Xbox, where Windows puts the
+ * process's own stacks somewhere inside it (runtime_memory_reserve). */
+static uintptr_t user_max=USER_MAX;
 #define LIMIT 4096
 #define INVALID ((int32_t)UINT32_C(0x80020016))
 #define NO_MEMORY ((int32_t)UINT32_C(0x8002000c))
@@ -205,12 +208,32 @@ static void region_insert(size_t at, HostRegion r) {
 static void region_erase(size_t at, size_t n) {
     memmove(regions+at,regions+at+n,(region_count-at-n)*sizeof(*regions)); region_count-=n;
 }
+/* The end of the free addresses that start at USER_MIN (USER_MAX when nothing is in the way). */
+uintptr_t runtime_memory_free_end(void) {
+    for (uintptr_t at=USER_MIN; at<USER_MAX;) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery((void *)at,&m,sizeof(m))) return at;
+        if (m.State!=MEM_FREE) return at & ~(uintptr_t)0xffff;
+        uintptr_t next=(uintptr_t)m.BaseAddress+m.RegionSize;
+        if (next<=at) return at;
+        at=next;
+    }
+    return USER_MAX;
+}
 /* The guest range is reserved before anything else can be placed there (runtime_start). */
 void runtime_memory_reserve(void) {
     if (region_count) return;
-    if (!VirtualAlloc2(NULL,(void *)USER_MIN,USER_MAX-USER_MIN,MEM_RESERVE|MEM_RESERVE_PLACEHOLDER,PAGE_NOACCESS,NULL,0))
-        win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",USER_MIN,USER_MAX-USER_MIN);
-    region_insert(0,(HostRegion){USER_MIN,USER_MAX,0,0});
+#ifdef GOW3_UWP
+    user_max=runtime_memory_free_end();
+    if (user_max-USER_MIN<UINT64_C(64)<<30) {
+        fprintf(stderr,"STOP: the PS4 address range is only free up to %p; start the app again\n",(void *)user_max);
+        exit(21);
+    }
+    printf("Memory: guest addresses %p to %p\n",(void *)USER_MIN,(void *)user_max);
+#endif
+    if (!VirtualAlloc2(NULL,(void *)USER_MIN,user_max-USER_MIN,MEM_RESERVE|MEM_RESERVE_PLACEHOLDER,PAGE_NOACCESS,NULL,0))
+        win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",USER_MIN,user_max-USER_MIN);
+    region_insert(0,(HostRegion){USER_MIN,user_max,0,0});
 }
 static void view_map(const HostRegion *r, DWORD protect) {
     DWORD initial=protect==PAGE_NOACCESS ? PAGE_READWRITE : protect, old;
@@ -496,7 +519,7 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
     uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
-    for (size_t i=vma_index(at); at+size<=USER_MAX; ++i) {
+    for (size_t i=vma_index(at); at+size<=user_max; ++i) {
         if (i==vma_count || vmas[i].start>=at+size) return at;
         at=align_up(vmas[i].end,alignment);
     }
@@ -949,7 +972,9 @@ uintptr_t runtime_memory_resolve(const char *name) {
  * virtual ranges from 0x1000000000 up without reserving them (their memory areas, whose freed
  * pages leave holes that look free here). */
 void *runtime_map_guest_memory(uint64_t size) {
-    void *address=(void *)UINT64_C(0xf000000000);
+    uintptr_t high=UINT64_C(0xf000000000);
+    if (high>=user_max) high=(user_max-(UINT64_C(16)<<30)) & ~UINT64_C(0x3fffffff);
+    void *address=(void *)high;
     return map_flexible(&address,align_up(size,PAGE),0x33,0)==0 ? address : NULL;
 }
 /* Host-owned memory the guest can see (image, stacks, trampolines) lives in
