@@ -267,7 +267,8 @@ private:
     struct BackgroundWarmup;
     struct WarmStage;
     void ReadWarmEntries(BackgroundWarmup& warm);
-    void ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data);
+    void ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data,
+                       std::shared_ptr<const SavedDrawState> state, bool shaders_only);
     bool MergeWarmStage(WarmStage& stage);
     void PumpWarmUp();
     void StopWarmUp();

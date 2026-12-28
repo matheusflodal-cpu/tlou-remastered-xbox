@@ -89,6 +89,12 @@ struct DrawStateHint {
     const VkVertexInputBindingDescription2EXT* bindings = nullptr;
     const VkVertexInputAttributeDescription2EXT* attributes = nullptr;
 };
+/// A draw state kept with what its pointers point at (vk_pipeline_serialization.cpp keeps it on disk).
+struct SavedDrawState {
+    DrawStateHint hint{};
+    std::vector<VkVertexInputBindingDescription2EXT> bindings;
+    std::vector<VkVertexInputAttributeDescription2EXT> attributes;
+};
 /// As Rasterizer::UpdateDynamicState sets it.
 DrawStateHint MakeDrawStateHint(const AmdGpu::Regs& regs, const Instance& instance);
 
@@ -103,6 +109,9 @@ public:
         std::vector<u32> tes{};
         std::vector<u32> fragment{};
         std::optional<DrawStateHint> draw_state{}; ///< not serialized
+        /// Not serialized here: a warmed-up pipeline's from an earlier session, else (UWP) filled by the
+        /// constructor with the one it built the native pipeline for.
+        std::shared_ptr<const SavedDrawState> saved_state{};
 
         void Serialize(Serialization::Archive& ar) const;
         bool Deserialize(Serialization::Archive& ar);
@@ -126,6 +135,11 @@ public:
     const std::optional<const Shader::Gcn::FetchShaderData>& GetFetchShader() const noexcept {
         return fetch_shader;
     }
+
+    /// The state of the draw about to be made with this pipeline (GPU thread, stages up to date).
+    std::shared_ptr<const SavedDrawState> CaptureDrawState(const DrawStateHint& hint, u32 step_rate_0,
+                                                           u32 step_rate_1) const;
+    mutable bool state_known = false; ///< its draw state is on disk or on its way there
 
     const GraphicsPipelineKey& GetGraphicsKey() const {
         return key;

@@ -15,6 +15,8 @@
 
 namespace Storage {
 
+extern std::atomic<u32> writes_done, writes_failed; ///< blobs written this session
+
 enum class BlobType : u32 {
     ShaderMeta,
     ShaderBinary,
@@ -34,6 +36,9 @@ public:
     bool Flush(std::chrono::milliseconds timeout);
     [[nodiscard]] bool IsOpened() const {
         return opened;
+    }
+    [[nodiscard]] const std::filesystem::path& Path() const {
+        return cache_path;
     }
     void FinishPreload();
     /// gow3: removes every cached blob (an incompatible cache is rebuilt, not ignored).

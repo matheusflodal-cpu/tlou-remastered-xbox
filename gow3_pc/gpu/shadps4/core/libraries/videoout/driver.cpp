@@ -420,8 +420,8 @@ void VideoOutDriver::Flip(const Request& req) {
         // gow3: every frame over 40 ms after the first, at most 10 per 5 s window.
         static bool primed = false;
         static u32 stalls_shown = 0;
-        const bool stall = primed && frame_ms > 40.0 && stalls_shown < 10;
-        stalls_shown += stall;
+        const bool stall = primed && (frame_ms > 150.0 || (frame_ms > 40.0 && stalls_shown < 10));
+        stalls_shown += stall && frame_ms <= 150.0;
         primed = true;
         // Waits and work inside the long frame (window counters are reset every 5 s, so the
         // previous values are reset with them).

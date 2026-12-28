@@ -493,23 +493,23 @@ GraphicsPipeline::GraphicsPipeline(
 
     const void* pipeline_next = &pipeline_rendering_ci;
 #ifdef GOW3_UWP
-    VertexInputs<vk::VertexInputAttributeDescription2EXT> hint_attributes;
-    VertexInputs<vk::VertexInputBindingDescription2EXT> hint_bindings;
+    DrawStateHint hint;
     if (!preloading && sdata.draw_state) {
-        if (instance.IsVertexInputDynamicState()) {
-            VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> hint_divisors;
-            VertexInputs<AmdGpu::Buffer> hint_buffers;
-            const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
-            GetVertexInputs(hint_attributes, hint_bindings, hint_divisors, hint_buffers,
-                            vs_info.step_rate_0, vs_info.step_rate_1);
-        }
-        auto& hint = *sdata.draw_state;
+        const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
+        sdata.saved_state =
+            CaptureDrawState(*sdata.draw_state, vs_info.step_rate_0, vs_info.step_rate_1);
+    }
+    if (sdata.saved_state) {
+        // Built by the driver now, on this thread, instead of at the first draw.
+        const auto& saved = *sdata.saved_state;
+        hint = saved.hint;
         hint.next = pipeline_next;
-        hint.binding_count = u32(hint_bindings.size());
-        hint.bindings = reinterpret_cast<const VkVertexInputBindingDescription2EXT*>(hint_bindings.data());
-        hint.attribute_count = u32(hint_attributes.size());
-        hint.attributes = reinterpret_cast<const VkVertexInputAttributeDescription2EXT*>(hint_attributes.data());
+        hint.binding_count = u32(saved.bindings.size());
+        hint.bindings = saved.bindings.data();
+        hint.attribute_count = u32(saved.attributes.size());
+        hint.attributes = saved.attributes.data();
         pipeline_next = &hint;
+        state_known = true;
     }
 #endif
 
@@ -576,6 +576,23 @@ GraphicsPipeline::GraphicsPipeline(
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
+
+std::shared_ptr<const SavedDrawState> GraphicsPipeline::CaptureDrawState(const DrawStateHint& hint,
+                                                                         u32 step_rate_0,
+                                                                         u32 step_rate_1) const {
+    auto saved = std::make_shared<SavedDrawState>();
+    saved->hint = hint;
+    if (instance.IsVertexInputDynamicState()) {
+        VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
+        VertexInputs<vk::VertexInputBindingDescription2EXT> bindings;
+        VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
+        VertexInputs<AmdGpu::Buffer> buffers;
+        GetVertexInputs(attributes, bindings, divisors, buffers, step_rate_0, step_rate_1);
+        saved->bindings.assign(bindings.begin(), bindings.end());
+        saved->attributes.assign(attributes.begin(), attributes.end());
+    }
+    return saved;
+}
 
 DrawStateHint MakeDrawStateHint(const AmdGpu::Regs& regs, const Instance& instance) {
     DrawStateHint hint;

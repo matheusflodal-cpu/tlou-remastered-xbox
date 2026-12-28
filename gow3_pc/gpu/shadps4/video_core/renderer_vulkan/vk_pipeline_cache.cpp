@@ -1394,7 +1394,19 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     PumpWarmUp();
     NoteWarmupOrder();
     const u64 tick = scheduler.CurrentTick();
-    const auto used = [tick](const GraphicsPipeline* pipeline) {
+    const auto used = [&](const GraphicsPipeline* pipeline) {
+#ifdef GOW3_UWP
+        if (pipeline && !pipeline->state_known && !used_prepared) {
+            // Loaded from the store without the state it is drawn with: noted, so that the next start
+            // builds its native pipeline before it is needed.
+            pipeline->state_known = true;
+            const auto& regs = sel.regs ? *sel.regs : liverpool->regs;
+            NoteNativeState(pipeline->GetGraphicsKey(),
+                            *pipeline->CaptureDrawState(MakeDrawStateHint(regs, instance),
+                                                        regs.vgt_instance_step_rate_0,
+                                                        regs.vgt_instance_step_rate_1));
+        }
+#endif
         if (pipeline) {
             pipeline->last_use = tick;
         }
@@ -1402,7 +1414,13 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     };
     used_prepared = nullptr;
     if (prepared) {
-        if (const auto* pipeline = TryPreparedPipeline(*prepared)) {
+        const auto* pipeline = TryPreparedPipeline(*prepared);
+#ifdef GOW3_UWP
+        if (pipeline && !pipeline->state_known) {
+            pipeline = nullptr; // once: the whole way, which notes the state (`used`)
+        }
+#endif
+        if (pipeline) {
             used_prepared = prepared;
             return used(pipeline);
         }

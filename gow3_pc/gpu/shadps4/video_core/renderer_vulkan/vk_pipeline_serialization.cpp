@@ -749,6 +749,210 @@ private:
     bool closing = false;
 };
 
+#ifdef GOW3_UWP
+extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
+
+// native-states.bin: for each graphics pipeline the state it was first drawn with, and for the ones
+// made this session their key blob too. Direct3D wants that state inside its pipelines, so a pipeline
+// loaded without it was built at its first draw, on the recording thread; and ~700 of the pipelines a
+// level needs came without a key file at every start and were built while their draws were skipped, half
+// a minute of missing objects. One file, appended to by a thread of its own.
+namespace {
+struct NativeStates {
+    struct Entry {
+        std::vector<u8> key_blob;
+        std::shared_ptr<const SavedDrawState> state;
+    };
+    static constexpr u32 Magic = 0x534e3347u, Version = 1u, RecordMagic = 0x44524f43u;
+    /// Built whole during the warm-up: the ones used last. The console has no memory for all of them.
+    static constexpr size_t BuiltAhead = 1500, Loaded = 4000;
+    static constexpr u64 MemoryNeeded = 330ull << 20;
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::unordered_map<u64, Entry> entries; ///< read at the start
+    std::unordered_set<u64> known;          ///< those and this session's
+    std::vector<u8> pending;
+    std::filesystem::path file;
+    std::atomic<u32> noted{0}, written{0}, errors{0}, built{0}, no_memory{0}, without_file{0};
+    std::atomic<u32> registered{0}, registered_again{0};
+};
+NativeStates& Native() {
+    static auto* states = new NativeStates; // its thread outlives the exit
+    return *states;
+}
+
+std::array<u32, 4> NativeHeader() {
+    return {NativeStates::Magic, NativeStates::Version, Serialization::PipelineKeyVersion,
+            u32(sizeof(DrawStateHint))};
+}
+
+void PutBytes(std::vector<u8>& out, const void* data, size_t size) {
+    const auto* bytes = static_cast<const u8*>(data);
+    out.insert(out.end(), bytes, bytes + size);
+}
+
+void AppendNativeState(u64 hash, std::vector<u8> key_blob, const SavedDrawState& state) {
+    auto& native = Native();
+    std::vector<u8> payload;
+    const auto put = [&](const auto& value) { PutBytes(payload, &value, sizeof(value)); };
+    put(hash);
+    put(u32(key_blob.size()));
+    PutBytes(payload, key_blob.data(), key_blob.size());
+    DrawStateHint hint = state.hint;
+    hint.next = nullptr;
+    hint.bindings = nullptr;
+    hint.attributes = nullptr;
+    put(hint);
+    put(u32(state.bindings.size()));
+    for (auto binding : state.bindings) {
+        binding.pNext = nullptr;
+        put(binding);
+    }
+    put(u32(state.attributes.size()));
+    for (auto attribute : state.attributes) {
+        attribute.pNext = nullptr;
+        put(attribute);
+    }
+    std::scoped_lock lock{native.mutex};
+    if (!native.known.insert(hash).second) {
+        return;
+    }
+    native.noted.fetch_add(1, std::memory_order_relaxed);
+    const u32 head[2] = {NativeStates::RecordMagic, u32(payload.size())};
+    const u64 checksum = XXH3_64bits(payload.data(), payload.size());
+    PutBytes(native.pending, head, sizeof(head));
+    PutBytes(native.pending, &checksum, sizeof(checksum));
+    PutBytes(native.pending, payload.data(), payload.size());
+    native.cv.notify_one();
+}
+
+/// Reads the file (dropping a record cut short by a sudden end and all after it), then starts the writer.
+void LoadNativeStates() {
+    auto& native = Native();
+    native.file = Storage::DataBase::Instance().Path() / "native-states.bin";
+    std::vector<u8> data;
+    if (std::ifstream in{native.file, std::ios::binary | std::ios::ate}; in) {
+        const auto size = std::streamoff(in.tellg());
+        if (size > 0 && size < (256 << 20)) {
+            data.resize(size_t(size));
+            in.seekg(0);
+            if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
+                data.clear();
+            }
+        }
+    }
+    const auto header = NativeHeader();
+    size_t valid = 0;
+    if (data.size() >= sizeof(header) && !std::memcmp(data.data(), header.data(), sizeof(header))) {
+        valid = sizeof(header);
+        std::scoped_lock lock{native.mutex};
+        while (data.size() - valid >= 16) {
+            u32 head[2];
+            u64 checksum;
+            std::memcpy(head, data.data() + valid, 8);
+            std::memcpy(&checksum, data.data() + valid + 8, 8);
+            const u8* payload = data.data() + valid + 16;
+            const size_t size = head[1];
+            if (head[0] != NativeStates::RecordMagic || size > data.size() - valid - 16 ||
+                XXH3_64bits(payload, size) != checksum) {
+                break;
+            }
+            valid += 16 + size;
+            size_t at = 0;
+            bool whole = true;
+            const auto get = [&](void* out, size_t bytes) {
+                whole = whole && bytes <= size - at;
+                if (whole) {
+                    std::memcpy(out, payload + at, bytes);
+                    at += bytes;
+                }
+            };
+            u64 hash = 0;
+            u32 blob = 0, count = 0;
+            NativeStates::Entry entry;
+            auto state = std::make_shared<SavedDrawState>();
+            get(&hash, 8);
+            get(&blob, 4);
+            if (!whole || blob > size - at) {
+                continue;
+            }
+            entry.key_blob.assign(payload + at, payload + at + blob);
+            at += blob;
+            get(&state->hint, sizeof(state->hint));
+            get(&count, 4);
+            if (!whole || count > MaxVertexBufferCount) {
+                continue;
+            }
+            state->bindings.resize(count);
+            get(state->bindings.data(), count * sizeof(state->bindings[0]));
+            get(&count, 4);
+            if (!whole || count > MaxVertexBufferCount) {
+                continue;
+            }
+            state->attributes.resize(count);
+            get(state->attributes.data(), count * sizeof(state->attributes[0]));
+            if (!whole) {
+                continue;
+            }
+            entry.state = std::move(state);
+            native.known.insert(hash);
+            native.entries.insert_or_assign(hash, std::move(entry));
+        }
+    }
+    std::error_code error;
+    if (!valid) {
+        std::ofstream out{native.file, std::ios::binary | std::ios::trunc};
+        out.write(reinterpret_cast<const char*>(header.data()), sizeof(header));
+    } else if (valid != data.size()) {
+        std::filesystem::resize_file(native.file, valid, error);
+    }
+    std::printf("Native states: %zu read (%.1f MiB)%s\n", native.entries.size(), valid / 1048576.0,
+                valid && valid != data.size() ? "; the end of the file was damaged and is dropped" : "");
+    std::thread([&native] {
+        Common::SetCurrentThreadName("gow3:NativeStates");
+        for (;;) {
+            std::vector<u8> batch;
+            {
+                std::unique_lock lock{native.mutex};
+                native.cv.wait(lock, [&] { return !native.pending.empty(); });
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(500)); // one write for many
+            {
+                std::scoped_lock lock{native.mutex};
+                batch.swap(native.pending);
+            }
+            std::ofstream out{native.file, std::ios::binary | std::ios::app};
+            out.write(reinterpret_cast<const char*>(batch.data()), std::streamsize(batch.size()));
+            out.close();
+            ++(out ? native.written : native.errors);
+        }
+    }).detach();
+}
+
+/// The hash in a pipeline's blob name ("g_0x..."), 0 for others.
+u64 GraphicsNameHash(const std::string& name) {
+    unsigned long long hash = 0;
+    return std::sscanf(name.c_str(), "g_%llx", &hash) == 1 ? hash : 0;
+}
+} // namespace
+
+void NoteNativeState(const GraphicsPipelineKey& key, const SavedDrawState& state) {
+    AppendNativeState(std::hash<GraphicsPipelineKey>{}(key), {}, state);
+}
+
+void ReportNativeStates() {
+    auto& native = Native();
+    std::printf("Native states: %u noted, %u writes, %u failed; at the start %u pipelines built whole, %u "
+                "not for want of memory, %u had no key file; pipelines made this session %u, %u of them "
+                "known before; cache files written %u, failed %u\n",
+                native.noted.load(), native.written.load(), native.errors.load(), native.built.load(),
+                native.no_memory.load(), native.without_file.load(), native.registered.load(),
+                native.registered_again.load(), Storage::writes_done.load(),
+                Storage::writes_failed.load());
+}
+#endif
+
 void RegisterPipelineData(const ComputePipelineKey& key,
                           ComputePipeline::SerializationSupport& sdata) {
     if (!Storage::DataBase::Instance().IsOpened()) {
@@ -783,8 +987,22 @@ void RegisterPipelineData(const GraphicsPipelineKey& key, u64 hash,
     key.Serialize(ar);
     sdata.Serialize(ar);
 
+    auto blob = ar.TakeOff();
+#ifdef GOW3_UWP
+    {
+        auto& native = Native();
+        ++native.registered;
+        {
+            std::scoped_lock lock{native.mutex};
+            native.registered_again += u32(native.known.contains(hash));
+        }
+        if (sdata.saved_state) {
+            AppendNativeState(hash, blob, *sdata.saved_state);
+        }
+    }
+#endif
     Storage::DataBase::Instance().Save(Storage::BlobType::PipelineKey,
-                                       fmt::format("g_{:#018x}", hash), ar.TakeOff());
+                                       fmt::format("g_{:#018x}", hash), std::move(blob));
 }
 
 // gow3 21 Oct 2026 (a tiled floor drawn flat red on one PC only): a meta and
@@ -1509,6 +1727,7 @@ struct PipelineCache::BackgroundWarmup {
         ComputePipelineKey compute_key{};
         GraphicsPipeline::SerializationSupport sdata{};
         std::array<std::shared_ptr<WarmStage>, MaxShaderStages> stages{};
+        bool shaders_only = false; ///< not used lately: its shaders keep their numbers, no pipeline
     };
     struct Built {
         GraphicsPipelineKey graphics_key{};
@@ -1545,6 +1764,9 @@ bool PipelineCache::StartBackgroundWarmUp() {
         return false;
     }
     if (!CheckCacheProfile()) {
+#ifdef GOW3_UWP
+        LoadNativeStates();
+#endif
         return true; // nothing cached yet
     }
     background = new BackgroundWarmup;
@@ -1564,6 +1786,20 @@ bool PipelineCache::StartBackgroundWarmUp() {
         std::vector<std::string> names;
         db.ForEachBlobName(Storage::BlobType::PipelineKey,
                            [&](const std::string& name) { names.push_back(name); });
+#ifdef GOW3_UWP
+        LoadNativeStates();
+        {
+            auto& native = Native();
+            const std::unordered_set<std::string> with_file{names.begin(), names.end()};
+            for (const auto& [hash, entry] : native.entries) {
+                if (auto name = fmt::format("g_{:#018x}", hash);
+                    !entry.key_blob.empty() && !with_file.contains(name)) {
+                    names.push_back(std::move(name));
+                    ++native.without_file;
+                }
+            }
+        }
+#endif
         warm.total = u32(names.size());
         previous_warm_order = ReadWarmupOrder();
         std::unordered_set<std::string> unread{names.begin(), names.end()};
@@ -1615,11 +1851,27 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
             break;
         }
         std::vector<u8> data;
-        db.Load(Storage::BlobType::PipelineKey, warm.order[i], data);
+        std::shared_ptr<const SavedDrawState> state;
+        bool shaders_only = false;
+#ifdef GOW3_UWP
+        if (const u64 hash = GraphicsNameHash(warm.order[i])) {
+            // (Only read after the start.)
+            const auto& entries = Native().entries;
+            if (const auto it = entries.find(hash); it != entries.end()) {
+                data = it->second.key_blob;
+                if (i < NativeStates::BuiltAhead) {
+                    state = it->second.state;
+                }
+            }
+            shaders_only = i >= NativeStates::Loaded;
+        }
+        if (data.empty())
+#endif
+            db.Load(Storage::BlobType::PipelineKey, warm.order[i], data);
         if (!data.empty()) {
             // gow3: a damaged record is skipped; the reader keeps going.
             try {
-                ReadWarmEntry(warm, std::move(data));
+                ReadWarmEntry(warm, std::move(data), std::move(state), shaders_only);
             } catch (const std::exception&) {
                 warm.done.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1636,7 +1888,8 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
     }
 }
 
-void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data) {
+void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data,
+                                  std::shared_ptr<const SavedDrawState> state, bool shaders_only) {
     const auto entry_started = std::chrono::steady_clock::now();
     SCOPE_EXIT { warm.entry_ns += ElapsedNs(entry_started); ++warm.entries; };
     const auto skip = [&] { warm.done.fetch_add(1, std::memory_order_relaxed); };
@@ -1661,6 +1914,8 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
     } else {
         entry.graphics_key.Deserialize(ar);
         entry.sdata.Deserialize(ar);
+        entry.sdata.saved_state = std::move(state);
+        entry.shaders_only = shaders_only;
         for (u32 i = 0; i < MaxShaderStages; ++i) {
             hashes[i] = entry.graphics_key.stage_hashes[i];
         }
@@ -1831,7 +2086,7 @@ void PipelineCache::PumpWarmUp() {
                 fetch = stage.fetch; // the blocking load keeps the last stage's too
             }
         }
-        if (!usable) {
+        if (!usable || entry.shaders_only) {
             warm.done.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
@@ -1850,6 +2105,16 @@ void PipelineCache::PumpWarmUp() {
                     instance, scheduler, desc_heap, profile, *pipeline_cache, compute_key,
                     *infos[0], modules[0], compute_data, true);
             } else {
+#ifdef GOW3_UWP
+                if (sdata.saved_state) {
+                    if (runtime_memory_app_free() < NativeStates::MemoryNeeded) {
+                        sdata.saved_state.reset();
+                        ++Native().no_memory;
+                    } else {
+                        ++Native().built;
+                    }
+                }
+#endif
                 built.graphics = std::make_unique<GraphicsPipeline>(
                     instance, scheduler, desc_heap, profile, graphics_key, *pipeline_cache, infos,
                     no_runtime_infos, fetch, modules, sdata, true);
@@ -2002,6 +2267,9 @@ void PipelineCache::SaveWarmupOrder() {
                     "saved every minute)\n",
                     used.size(), kept, ElapsedNs(started) / 1e6);
     }
+#ifdef GOW3_UWP
+    ReportNativeStates();
+#endif
 }
 
 void PipelineCache::StopWarmUp() {

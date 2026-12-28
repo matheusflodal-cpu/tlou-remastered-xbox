@@ -38,6 +38,8 @@ bool ar_is_read_only{true};
 
 namespace Storage {
 
+std::atomic<u32> writes_done{0}, writes_failed{0};
+
 void ProcessIO(const std::stop_token& stoken) {
     Common::SetCurrentThreadName("shadPS4:PipelineCacheIO");
 
@@ -171,6 +173,7 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                 {
                     const auto file = IOFile{temp, FileAccessMode::Create};
                     if (!file.IsOpen() || file.Write(v) != v.size()) {
+                        ++writes_failed;
                         return;
                     }
                 }
@@ -194,6 +197,7 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                     std::error_code ignored;
                     std::filesystem::remove(temp, ignored);
                 }
+                ++(error ? writes_failed : writes_done);
             }
         };
         std::scoped_lock lock{m_request};

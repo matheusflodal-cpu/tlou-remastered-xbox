@@ -194,7 +194,10 @@ function InstallBuild([string]$Folder) {
     if ($before) { StopApp $before }
     # The installed version is never removed here: that would take the player's saves with it.
     foreach ($try in 1..4) {
-        if (TrySend $files) { return (InstalledVersion $main.Name) }
+        $began = Get-Date
+        $ok = TrySend $files
+        Say "  sent in $([int]((Get-Date) - $began).TotalSeconds) s"
+        if ($ok) { return (InstalledVersion $main.Name) }
         Start-Sleep -Seconds 10
     }
     throw 'the build could not be installed'

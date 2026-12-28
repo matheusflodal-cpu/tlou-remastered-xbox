@@ -59,6 +59,11 @@ void ReportPipelineBinaryCache();
 
 void RegisterPipelineData(const ComputePipelineKey& key,
                           ComputePipeline::SerializationSupport& sdata);
+#ifdef GOW3_UWP
+/// The state a pipeline of the store was first drawn with, for the next start (native-states.bin).
+void NoteNativeState(const GraphicsPipelineKey& key, const SavedDrawState& state);
+void ReportNativeStates();
+#endif
 void RegisterPipelineData(const GraphicsPipelineKey& key, u64 hash,
                           GraphicsPipeline::SerializationSupport& sdata);
 void RegisterShaderMeta(const Shader::Info& info,
