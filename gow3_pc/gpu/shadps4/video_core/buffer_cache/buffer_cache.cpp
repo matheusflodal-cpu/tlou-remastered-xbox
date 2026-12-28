@@ -726,7 +726,9 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
 #ifdef GOW3_UWP
     // The console's recording thread is the busiest one (Dozen), and every guest-visible write
     // waited for it to reach the copies: 37% of this thread's time. Here nothing is left to wait for.
-    if (item.size <= 256_KB) {
+    // (Every size that comes here, under 1 MiB: one larger copy among them brought the wait back, 9%
+    // of this thread at the copy shaders alone.)
+    if (item.size <= 1_MB) {
         item.run(item);
         return;
     }

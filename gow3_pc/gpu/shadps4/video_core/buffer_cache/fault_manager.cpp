@@ -98,91 +98,96 @@ void FaultManager::ProcessFaultBuffer() {
     u8* mapped = download_buffer.mapped_data.data() + offset;
     std::memset(mapped, 0, PageFaultAreaSize);
 
-    const vk::BufferMemoryBarrier2 pre_barrier = {
-        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
-        .buffer = fault_buffer.Handle(),
-        .offset = 0,
-        .size = fault_buffer_size,
-    };
-    const vk::BufferMemoryBarrier2 post_barrier = {
-        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
-        .buffer = fault_buffer.Handle(),
-        .offset = 0,
-        .size = fault_buffer_size,
-    };
-    const vk::DescriptorBufferInfo fault_buffer_info = {
-        .buffer = fault_buffer.Handle(),
-        .offset = 0,
-        .range = fault_buffer_size,
-    };
-    const vk::DescriptorBufferInfo download_info = {
-        .buffer = download_buffer.Handle(),
-        .offset = offset,
-        .range = PageFaultAreaSize,
-    };
-    const std::array<vk::WriteDescriptorSet, 2> writes = {{
-        {
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo = &fault_buffer_info,
-        },
-        {
-            .dstSet = VK_NULL_HANDLE,
-            .dstBinding = 1,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo = &download_info,
-        },
-    }};
+    // Recorded in order with the rest. Written into the command buffer here (CommandBuffer()), it had this
+    // thread wait for the recording thread to catch up at every submission, and record and submit the
+    // rest itself: 13% of its time on the console.
+    const bool clear = !fault_buffer_cleared;
+    fault_buffer_cleared = true;
     scheduler.EndRendering();
-    const auto cmdbuf = scheduler.CommandBuffer();
-    // gow3 3 Nov 2026: new device memory is not zeroed on every driver (an Intel Arc B580): bits
-    // left in it read as thousands of faults. The first pass clears it instead; the faults
-    // recorded since then are lost once, and their pages are found again the next time.
-    if (!fault_buffer_cleared) {
-        fault_buffer_cleared = true;
-        cmdbuf.fillBuffer(fault_buffer.Handle(), 0, fault_buffer_size, 0);
-        const vk::BufferMemoryBarrier2 clear_barrier = {
-            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
-            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+    scheduler.Record([this, offset, clear](vk::CommandBuffer cmdbuf) {
+        const vk::BufferMemoryBarrier2 pre_barrier = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
             .buffer = fault_buffer.Handle(),
             .offset = 0,
             .size = fault_buffer_size,
         };
+        const vk::BufferMemoryBarrier2 post_barrier = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
+            .buffer = fault_buffer.Handle(),
+            .offset = 0,
+            .size = fault_buffer_size,
+        };
+        const vk::DescriptorBufferInfo fault_buffer_info = {
+            .buffer = fault_buffer.Handle(),
+            .offset = 0,
+            .range = fault_buffer_size,
+        };
+        const vk::DescriptorBufferInfo download_info = {
+            .buffer = download_buffer.Handle(),
+            .offset = offset,
+            .range = PageFaultAreaSize,
+        };
+        const std::array<vk::WriteDescriptorSet, 2> writes = {{
+            {
+                .dstSet = VK_NULL_HANDLE,
+                .dstBinding = 0,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &fault_buffer_info,
+            },
+            {
+                .dstSet = VK_NULL_HANDLE,
+                .dstBinding = 1,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &download_info,
+            },
+        }};
+        // gow3 3 Nov 2026: new device memory is not zeroed on every driver (an Intel Arc B580): bits
+        // left in it read as thousands of faults. The first pass clears it instead; the faults
+        // recorded since then are lost once, and their pages are found again the next time.
+        if (clear) {
+            cmdbuf.fillBuffer(fault_buffer.Handle(), 0, fault_buffer_size, 0);
+            const vk::BufferMemoryBarrier2 clear_barrier = {
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+                .buffer = fault_buffer.Handle(),
+                .offset = 0,
+                .size = fault_buffer_size,
+            };
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .bufferMemoryBarrierCount = 1,
+                .pBufferMemoryBarriers = &clear_barrier,
+            });
+        }
         cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .dependencyFlags = vk::DependencyFlagBits::eByRegion,
             .bufferMemoryBarrierCount = 1,
-            .pBufferMemoryBarriers = &clear_barrier,
+            .pBufferMemoryBarriers = &pre_barrier,
         });
-    }
-    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-        .dependencyFlags = vk::DependencyFlagBits::eByRegion,
-        .bufferMemoryBarrierCount = 1,
-        .pBufferMemoryBarriers = &pre_barrier,
-    });
-    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *fault_process_pipeline);
-    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *fault_process_pipeline_layout, 0,
-                                writes);
-    // 1 bit per page, 32 pages per workgroup
-    const u32 num_threads = sparse_num_pages / 32;
-    const u32 num_workgroups = Common::DivCeil(num_threads, 64u);
-    cmdbuf.dispatch(num_workgroups, 1, 1);
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *fault_process_pipeline);
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *fault_process_pipeline_layout, 0,
+                                    writes);
+        // 1 bit per page, 32 pages per workgroup
+        const u32 num_threads = sparse_num_pages / 32;
+        const u32 num_workgroups = Common::DivCeil(num_threads, 64u);
+        cmdbuf.dispatch(num_workgroups, 1, 1);
 
-    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-        .dependencyFlags = vk::DependencyFlagBits::eByRegion,
-        .bufferMemoryBarrierCount = 1,
-        .pBufferMemoryBarriers = &post_barrier,
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .dependencyFlags = vk::DependencyFlagBits::eByRegion,
+            .bufferMemoryBarrierCount = 1,
+            .pBufferMemoryBarriers = &post_barrier,
+        });
     });
 
     scheduler.DeferOperation([this, mapped, area = current_area] {

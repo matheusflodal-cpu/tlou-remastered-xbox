@@ -1097,8 +1097,9 @@ static void install_tlou_cheats(Segment *segments, uint64_t count) {
         static const unsigned char body[] = {0x66,0x42,0xc7,0x84,0x47,0xf4,0,0,0,0xe7,0x03,0xe9};
         const uint64_t at = 0x894dc;
         int ok = cheat_site(segments, count, at, site, sizeof(site));
+        const int found = ok;
         if (ok) {
-            unsigned char *stub = allocate(page_size);
+            unsigned char *stub = allocate_low_image(page_size); /* a relative jump away from the image */
             const int64_t there = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + at + 5);
             const int64_t back = -there + (int64_t)sizeof(site) - 5 - (int64_t)sizeof(body) - 4;
             ok = there >= INT32_MIN && there <= INT32_MAX && back >= INT32_MIN && back <= INT32_MAX;
@@ -1112,7 +1113,8 @@ static void install_tlou_cheats(Segment *segments, uint64_t count) {
                 memset(image + at + 5, 0x90, sizeof(site) - 5);
             }
         }
-        printf("Cheats: parts, skills and items 999 on use: %s\n", ok ? "on" : "not possible with this eboot.bin");
+        printf("Cheats: parts, skills and items 999 on use: %s\n",
+               ok ? "on" : found ? "no memory near the game's code" : "not possible with this eboot.bin");
     }
     if (strstr(list, "tools")) {
         /* inc dword [rbx+rax*4+...] of the tool level -> a call to code put into the padding before it. */
