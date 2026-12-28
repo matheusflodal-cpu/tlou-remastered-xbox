@@ -6234,6 +6234,11 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     }
                     // Raw storage-buffer writes can also make an aliased cached image stale.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                    // The game's copy shaders move whole textures (streaming): guest memory still has
+                    // what was there before, the GPU's copy is the texture.
+                    if (IsCopyShader(stage.pgm_hash)) {
+                        buffer_cache.NoteDmaCopy(vsharp.base_address, size);
+                    }
                 }
                 {
                     const bool hazard = runtime.IsBufferAccessed(buffer, bound_buffers.back().offset,

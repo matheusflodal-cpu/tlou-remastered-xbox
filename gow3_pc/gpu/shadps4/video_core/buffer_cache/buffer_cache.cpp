@@ -5400,14 +5400,14 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
                                                                  bool block_compressed) {
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
     if (IsRegionGpuModified(device_addr, size)) {
-        // The game's shaders write no block-compressed texels: GPU bytes in such a texture's memory that no
-        // DMA copy put there are left over from what the memory held before (skinned vertices, say), and
+        // Of the game's shaders only the copying ones (IsCopyShader) write block-compressed texels: GPU bytes
+        // in such a texture's memory that neither they nor a DMA copy put there are left over from what the memory held before (skinned vertices, say), and
         // guest memory has the texture the game loaded since. Taken from the GPU they were the rainbow noise
         // in reflection maps, until the area was loaded again.
         const bool dma = dma_copied_ranges.Intersects(device_addr, size);
         const bool from_guest = block_compressed && !dma;
         static u32 noted = 0;
-        if (noted < 200) {
+        if (block_compressed && noted < 200) {
             ++noted;
             u64 bytes = 0;
             gpu_modified_ranges.ForEachInRange(device_addr, size, [&](VAddr lo, VAddr hi) { bytes += hi - lo; });
@@ -5415,7 +5415,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
                         "read from %s\n",
                         static_cast<unsigned long long>(device_addr), size,
                         static_cast<unsigned long long>(bytes), block_compressed ? ", block compressed" : "",
-                        dma ? ", DMA copy" : "", from_guest ? "guest memory" : "the GPU's copy");
+                        dma ? ", copied by the GPU" : "", from_guest ? "guest memory" : "the GPU's copy");
         }
         if (!from_guest) {
             return ObtainBuffer(device_addr, size, false);

@@ -16,6 +16,9 @@ namespace Vulkan {
 
 class Rasterizer;
 
+/// One of the game's compute shaders that only copy memory, textures included.
+bool IsCopyShader(u64 hash);
+
 /// Attempts to execute a shader using HLE if possible.
 bool ExecuteShaderHLE(const Shader::Info& info, const AmdGpu::Regs& regs,
                       const AmdGpu::ComputeProgram& cs_program, Rasterizer& rasterizer);
