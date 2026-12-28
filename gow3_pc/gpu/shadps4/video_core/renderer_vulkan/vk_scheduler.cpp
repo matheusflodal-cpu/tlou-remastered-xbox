@@ -798,7 +798,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     if (info.background && recording_threaded && !direct_mode && !GpuProfiler::Get() &&
         !Gow3Toggle::Disabled(Gow3Toggle::ThreadedRecording)) {
         if (on_submit) {
-            std::scoped_lock lk{submit_mutex};
+            // Without submit_mutex: the recording thread takes it to submit, and the callback may wait for
+            // that thread. (Sparse binds would need it; they go with wait semaphores, which the console,
+            // without sparse buffers, never has.)
             on_submit(info);
         }
         bool query_open;
