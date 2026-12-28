@@ -351,7 +351,11 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
     Platform::IrqC::Instance()->RegisterOnce(
         Platform::InterruptId::GfxFlip, [=](Platform::InterruptId irq) {
             ASSERT_MSG(irq == Platform::InterruptId::GfxFlip, "An unexpected IRQ occured");
+#ifndef GOW3_UWP
+            // On the Xbox the label may still be with the Vulkan recording thread (RunWriteData), which
+            // writes it before it queues this flip (QueueFlipInOrder, handed over after it).
             ASSERT_MSG(port->buffer_labels[buf_id] == 1, "Out of order flip IRQ");
+#endif
             const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true);
             ASSERT_MSG(result, "EOP flip submission failed");
         });
