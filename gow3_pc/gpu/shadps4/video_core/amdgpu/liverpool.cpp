@@ -1324,11 +1324,15 @@ void RunWriteData(Vulkan::Rasterizer& rasterizer, const u8* data) {
         const u32 bytes = (header->type3.count.Value() - 2) * sizeof(u32);
         auto& cache = rasterizer.GetBufferCache();
         const VAddr page = label & ~VAddr{4095};
+        // The flip labels are the port's own memory (VideoOutPort::buffer_labels), past the addresses the
+        // cache keeps tables for: asked about them it read beyond its table, and crashed now and then.
+        constexpr VAddr HostMemory = VAddr{1} << 40;
         const bool small = bytes <= 16 && (label & 4095) + bytes <= 4096;
         const bool deferred = defer && small && Vulkan::DrawPipe::OnStageB() &&
                               !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences) &&
-                              !cache.IsRangeGpuWrittenShared(page, 4096) &&
-                              cache.IsRegionCpuModified(label, bytes);
+                              (label >= HostMemory ||
+                               (!cache.IsRangeGpuWrittenShared(page, 4096) &&
+                                cache.IsRegionCpuModified(label, bytes)));
         static u32 noted[2]{};
         if (noted[deferred]++ < 12) {
             std::printf("Write data: %#llx, %u bytes, value %#x; %s\n",
