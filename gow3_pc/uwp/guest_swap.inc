@@ -396,7 +396,8 @@ static int uwp_swap_keep(UwpPage *page) {
         page->kind=4;
         return -1;
     }
-    for(unsigned i=0;i<4;++i) __atomic_fetch_or((uint64_t *)(page->address+i*4096),0,__ATOMIC_SEQ_CST);
+    // In assembly: the compiler turns an atomic "or 0" into a fence and a read, which copies nothing.
+    for(unsigned i=0;i<4;++i) __asm__ volatile("lock; orq $0,(%0)"::"r"(page->address+i*4096):"memory","cc");
     page->kind=1; page->placed=page->committed=page->copied=1;
     uwp_swap_frames[frame]=0; --uwp_swap_frame_count;
     physical->frame=0; physical->hash_valid=0; physical->stored=0; physical->returns=0; physical->evicted=0;
