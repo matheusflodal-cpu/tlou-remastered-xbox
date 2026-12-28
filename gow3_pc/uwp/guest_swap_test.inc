@@ -57,13 +57,20 @@ static int uwp_swap_test_counters(void) {
         if(pthread_create(&threads[i],NULL,uwp_swap_test_counter,&counters[i])) return 2;
     }
     const uint64_t left=uwp_swap_left,kept=uwp_swap_kept,waits=uwp_swap_waits,until=GetTickCount64()+4000;
-    while(GetTickCount64()<until) { unsigned looked; uwp_swap_view_write_out(&looked); if(!looked) Sleep(1); }
+    // Pages become private again and go back to the disk meanwhile.
+    const uint64_t private_again=uwp_swap_kept_pages;
+    for(unsigned n=0;GetTickCount64()<until;++n) {
+        unsigned looked; uwp_swap_view_write_out(&looked); if(!looked) Sleep(1);
+        if(n%4==0) uwp_swap_keep_some(8,1);
+        if(n%16==0) uwp_swap_reclaim(UINT64_C(1)<<20,0);
+    }
+    printf("UWP swap counters: %" PRIu64 " pages private again\n",uwp_swap_kept_pages-private_again);
     __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
     int error=0; uint64_t rounds=0;
     for(unsigned i=0;i<8;++i) { if(pthread_join(threads[i],NULL)) error=9; if(counters[i].error) error=10+counters[i].error; rounds+=counters[i].rounds; }
     printf("UWP swap counters: %" PRIu64 " rounds, %" PRIu64 " pages written ahead, %" PRIu64 " kept, %" PRIu64 " shared reads, result %d\n",
            rounds,uwp_swap_left-left,uwp_swap_kept-kept,uwp_swap_waits-waits,error);
-    if(!error && (uwp_swap_left==left || !rounds)) error=20;
+    if(!error && (uwp_swap_left==left || !rounds || uwp_swap_kept_pages==private_again)) error=20;
     if(direct_release((uint64_t)physical,mapped)) return 3;
     return error;
 }

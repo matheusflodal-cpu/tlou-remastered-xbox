@@ -9,7 +9,7 @@
  * use private memory; a live physical alias promotes that page to a small section.
  * Unmapped direct-page contents survive in a bounded-to-touched-pages snapshot. */
 typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct; } UwpPhysical;
-typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed; unsigned view_mask; int protection[4]; } UwpPage;
+typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed, copied; unsigned view_mask; int protection[4]; } UwpPage;
 static UwpPhysical *uwp_physical;
 static UwpPage *uwp_pages;
 static size_t uwp_count,uwp_capacity;
@@ -22,6 +22,20 @@ static DWORD win_prot(int prot) {
     if(prot&PROT_EXEC) return PAGE_EXECUTE_READ;
     if(prot&PROT_WRITE) return PAGE_READWRITE;
     return (prot&PROT_READ) ? PAGE_READONLY : PAGE_NOACCESS;
+}
+/* A page back from the window for good (uwp_swap_keep) is the private copy of a copy-on-write view: it is
+ * made writable and given back in that view's terms. Otherwise it is like any other private page. */
+static DWORD uwp_page_prot(const UwpPage *page,int prot) {
+    const DWORD p=win_prot(prot);
+    return page->copied && p==PAGE_READWRITE ? PAGE_WRITECOPY : p;
+}
+static int uwp_same_prot(DWORD is,DWORD wanted) {
+    return is==wanted || (is==PAGE_WRITECOPY && wanted==PAGE_READWRITE) || (is==PAGE_READWRITE && wanted==PAGE_WRITECOPY);
+}
+static BOOL uwp_private_release(UwpPage *page) {
+    if(!page->copied) return VirtualFree((void *)page->address,PAGE,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER);
+    page->copied=0;
+    return UnmapViewOfFile2(GetCurrentProcess(),(void *)page->address,MEM_PRESERVE_PLACEHOLDER);
 }
 /* The end of the free addresses that start at USER_MIN (USER_MAX when nothing is in the way). */
 uintptr_t runtime_memory_free_end(void) {
@@ -38,7 +52,7 @@ uintptr_t runtime_memory_free_end(void) {
 static void uwp_apply_protection(UwpPage *page) {
     for(unsigned i=0;i<4;++i) {
         DWORD old;
-        if(!VirtualProtect((void *)(page->address+i*4096),4096,win_prot(page->protection[i]),&old)) uwp_fail("page protection",page->address+i*4096);
+        if(!VirtualProtect((void *)(page->address+i*4096),4096,uwp_page_prot(page,page->protection[i]),&old)) uwp_fail("page protection",page->address+i*4096);
     }
 }
 static void uwp_fail(const char *what,uintptr_t address) {
@@ -170,7 +184,7 @@ int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest
                 MEMORY_BASIC_INFORMATION info; DWORD old;
                 uintptr_t subpage=address&~(uintptr_t)4095;
                 if(VirtualQuery((void *)subpage,&info,sizeof(info))&&info.State==MEM_COMMIT) {
-                    if(info.Protect!=win_prot(wanted)) handled=VirtualProtect((void *)subpage,4096,win_prot(wanted),&old);
+                    if(!uwp_same_prot(info.Protect,win_prot(wanted))) handled=VirtualProtect((void *)subpage,4096,uwp_page_prot(page,wanted),&old);
                     // Another thread's fault brought it in between this one and the lock: try the access again.
                     else handled=access==1 ? (wanted&PROT_WRITE)!=0 : access==0 && (wanted&(PROT_READ|PROT_WRITE));
                 }
@@ -196,7 +210,7 @@ static int uwp_detach(UwpPage *page,int preserve) {
             memcpy(saved,(void *)page->address,PAGE);
             free(physical->saved); physical->saved=saved; ++uwp_snapshots;
         }
-        if(page->placed && !VirtualFree((void *)page->address,PAGE,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)) uwp_fail("private page release",page->address);
+        if(page->placed && !uwp_private_release(page)) uwp_fail("private page release",page->address);
         page->placed=0;
     } else if(page->kind==3||page->kind==4) {
         physical->hash_valid=0;
@@ -240,7 +254,7 @@ static int uwp_promote(UwpPhysical *physical,uint64_t offset) {
             uwp_commit(owner);
             if(!VirtualProtect((void *)owner->address,PAGE,PAGE_READONLY,&old)) uwp_fail("alias promotion read",owner->address);
             memcpy(alias,(void *)owner->address,PAGE);
-            if(!VirtualFree((void *)owner->address,PAGE,MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)) uwp_fail("alias promotion release",owner->address);
+            if(!uwp_private_release(owner)) uwp_fail("alias promotion release",owner->address);
             owner->placed=0;
         }
         uwp_swap_coalesce(owner);
@@ -310,7 +324,7 @@ static int host_protect(uintptr_t address,uint64_t size,int prot) {
         uintptr_t end=page->address+PAGE<last ? page->address+PAGE : last;
         MEMORY_BASIC_INFORMATION info; DWORD old;
         if(!VirtualQuery((void *)at,&info,sizeof(info))) { result=-1;break; }
-        if(info.State==MEM_COMMIT && !VirtualProtect((void *)at,end-at,win_prot(prot),&old)) { result=-1;break; }
+        if(info.State==MEM_COMMIT && !VirtualProtect((void *)at,end-at,uwp_page_prot(page,prot),&old)) { result=-1;break; }
         for(uintptr_t sub=at;sub<end;sub+=4096) page->protection[(sub-page->address)/4096]=prot;
         at=end;
     }
@@ -435,8 +449,8 @@ static int uwp_backing_write(uintptr_t address,const void *source,uint64_t size)
                 uint64_t bytes=4096-(at-subpage); if(bytes>n-copied) bytes=n-copied;
                 MEMORY_BASIC_INFORMATION info; DWORD old;
                 if(!VirtualQuery((void *)subpage,&info,sizeof(info))) uwp_fail("host copy protection query",subpage);
-                int change=info.Protect!=PAGE_READWRITE && info.Protect!=PAGE_EXECUTE_READWRITE;
-                if(change && !VirtualProtect((void *)subpage,4096,PAGE_READWRITE,&old)) { result=0; break; }
+                int change=!uwp_same_prot(info.Protect,PAGE_READWRITE) && info.Protect!=PAGE_EXECUTE_READWRITE;
+                if(change && !VirtualProtect((void *)subpage,4096,uwp_page_prot(page,PROT_READ|PROT_WRITE),&old)) { result=0; break; }
                 memcpy((void *)at,(const unsigned char *)source+copied,bytes);
                 if(change && !VirtualProtect((void *)subpage,4096,info.Protect,&old)) uwp_fail("host copy protection restore",subpage);
                 copied+=bytes;

@@ -1409,13 +1409,35 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     }
     last_pending.reset();
     sel.draw_indirect_params = params;
-    sync_compile = SmallTargetDraw(liverpool->regs) || FullscreenDraw(liverpool->regs);
+    // Up to so much of these compiles at the draw per two seconds: entering a loaded game on the console
+    // brought 81 of them in one frame, which took six seconds (every sprite of up to two triangles counts
+    // as a pass over the screen). The rest compile in the background, four at a time.
+    using CompileClock = std::chrono::steady_clock;
+    static CompileClock::time_point window{};
+    static double window_ms = 0;
+    const auto began = CompileClock::now();
+    if (began - window > std::chrono::seconds(2)) {
+        window = began;
+        window_ms = 0;
+    }
+    const bool fullscreen = FullscreenDraw(liverpool->regs);
+    const double limit_ms = fullscreen && liverpool->regs.blend_control[0].enable ? 150.0 : 500.0;
+    sync_compile = SmallTargetDraw(liverpool->regs) || (fullscreen && window_ms < limit_ms);
     struct SyncReset {
         bool& flag;
+        CompileClock::time_point began;
+        double& spent_ms;
         ~SyncReset() {
+            if (flag) {
+                const double ms =
+                    std::chrono::duration<double, std::milli>(CompileClock::now() - began).count();
+                if (ms > 2.0) {
+                    spent_ms += ms;
+                }
+            }
             flag = false;
         }
-    } sync_reset{sync_compile};
+    } sync_reset{sync_compile, began, window_ms};
     if (!RefreshGraphicsKey(sel)) {
         if (sel.compilation_pending) {
             ++g_gow3_pending_draws;
