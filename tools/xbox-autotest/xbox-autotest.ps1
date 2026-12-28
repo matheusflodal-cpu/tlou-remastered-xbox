@@ -9,6 +9,8 @@ GitHub publishes, and talks only to GitHub and to the console. Ctrl+C stops it. 
 test-again.txt in this folder repeats the last build; stop.txt ends the script after the current run.
 With -Play it installs the newest build if there is one, opens the game and leaves it open: the logs are
 copied when the game closes, by itself or by the player, and the script ends.
+With -Watch it stays open and does that each time a file called play-now.txt appears in this folder; one that
+appears during a run ends it first. logs-now.txt copies the logs of the last run. Nothing starts without them.
 With -LogsOnly it copies the logs of the last time the game was played, starts nothing, and ends.
 The Device Portal login, if there is one, is asked for here and is not saved.
 #>
@@ -22,17 +24,21 @@ param(
     [switch]$NoLogin,
     [switch]$LogsOnly,
     [switch]$Play,
+    [switch]$Watch,
     [switch]$Once
 )
 $ErrorActionPreference = 'Stop'
 $ShotSeconds = 20
-if ($Play) { $RunSeconds = 8 * 3600; $ShotSeconds = 60; $Once = $true }
+if ($Play -or $Watch) { $RunSeconds = 8 * 3600; $ShotSeconds = 60 }
+if ($Watch) { $Play = $false; $PollSeconds = 10 } elseif ($Play) { $Once = $true }
 $ProgressPreference = 'SilentlyContinue'
 $App = 'TLOU.UwpPort'
 $Root = $PSScriptRoot
 $Results = Join-Path $Root 'results'
 $Work = Join-Path $Root 'work'
 $Inbox = Join-Path $Root 'inbox'
+$PlayNow = Join-Path $Root 'play-now.txt'
+$LogsNow = Join-Path $Root 'logs-now.txt'
 New-Item -ItemType Directory -Force $Results, $Work, $Inbox | Out-Null
 $Utf8 = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = $Utf8
@@ -228,6 +234,7 @@ function TestBuild([string]$Tag, [string]$Folder) {
         while (((Get-Date) - $start).TotalSeconds -lt $RunSeconds) {
             Start-Sleep -Seconds 5
             $elapsed = [int]((Get-Date) - $start).TotalSeconds
+            if ($Watch -and (Test-Path -LiteralPath $PlayNow)) { $summary.outcome = 'ended by play-now.txt'; break }
             $processes = Running $package
             if ($null -ne $processes) {
                 if (@($processes).Count) { $seen = $true }
@@ -335,22 +342,38 @@ Remove-Item -LiteralPath $Cookies -ErrorAction SilentlyContinue
 [void](Portal GET '/')
 $found = Installed
 Say ("connected to the Xbox; " + $(if ($found) { "installed: $($found.PackageFullName)" } else { 'the app is not installed yet' }))
-if ($LogsOnly) {
-    if (!$found) { Say 'no app, no logs'; return }
+function CopyPlayed($Package) {
+    if (!$Package) { Say 'no app, no logs'; return }
     $out = Join-Path $Results ('played_' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Force $out | Out-Null
     foreach ($name in 'app.log', 'boot.log') {
         $file = Join-Path $out $name
-        $answer = Portal GET '/api/filesystem/apps/file' (StateFile $found $name) $file
+        $answer = Portal GET '/api/filesystem/apps/file' (StateFile $Package $name) $file
         if ($answer.Status -eq 200) { Say "$name copied" } else { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue; Say "$name not copied (HTTP $($answer.Status))" }
     }
-    CopyProbe $found $out
+    CopyProbe $Package $out
     Say "logs saved in $out"
-    return
+}
+if ($LogsOnly) { CopyPlayed $found; return }
+if ($Watch) {
+    # Requests left from before this window was opened are not carried out.
+    Remove-Item -LiteralPath $PlayNow, $LogsNow -Force -ErrorAction SilentlyContinue
+    Say 'watching: leave this window open'
 }
 $lastFile = Join-Path $Work 'last-tag.txt'
 while ($true) {
+    $asked = $false
     try {
+        if ($Watch) {
+            [IO.File]::WriteAllText((Join-Path $Results 'watching.txt'), (Get-Date).ToString('s'), $Utf8)
+            if (Test-Path -LiteralPath $LogsNow) {
+                Remove-Item -LiteralPath $LogsNow -Force
+                CopyPlayed (Installed)
+            }
+            $asked = Test-Path -LiteralPath $PlayNow
+            if ($asked) { Remove-Item -LiteralPath $PlayNow -Force }
+        }
+        if (!$Watch -or $asked) {
         $again = Join-Path $Root 'test-again.txt'
         $last = if (Test-Path -LiteralPath $lastFile) { [IO.File]::ReadAllText($lastFile).Trim() } else { '' }
         $local = InboxBuild
@@ -366,9 +389,10 @@ while ($true) {
             $script:TriedTag = $release.tag_name
             TestBuild $release.tag_name $folder
             if ($script:Started -or $script:Tries -ge 3) { [IO.File]::WriteAllText($lastFile, $release.tag_name, $Utf8) }
-        } elseif ($Play -or (Test-Path -LiteralPath $again)) {
+        } elseif ($Play -or $asked -or (Test-Path -LiteralPath $again)) {
             Remove-Item -LiteralPath $again -ErrorAction SilentlyContinue
             TestBuild $(if ($last) { $last } else { 'installed' }) ''
+        }
         }
     } catch { Say "error: $($_.Exception.Message)" }
     if ($Once -or (Test-Path -LiteralPath (Join-Path $Root 'stop.txt'))) { Say 'stopped'; break }
