@@ -81,6 +81,7 @@ struct SubmitInfo {
     vk::Fence fence;
     u32 num_wait_semas;
     u32 num_signal_semas;
+    bool background; ///< the recording thread may submit it; the caller goes on at once
 
     void AddWait(vk::Semaphore semaphore, u64 tick = 1) {
         wait_semas[num_wait_semas] = semaphore;
@@ -1000,6 +1001,12 @@ private:
     // gow3: threaded recording
     std::unique_ptr<RecordChunk> record_chunk;
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
+    /// The recording thread: ends its command buffer, submits it and begins the next.
+    void SubmitFromRecorder(u64 signal_value);
+    void BeginNextCommandBuffer();
+    std::atomic<u64> background_submits{0};
+    bool submit_callback_ran = false;
+
     std::mutex recorder_mutex;
     std::condition_variable_any recorder_cv;
     std::condition_variable_any recorder_idle_cv;

@@ -733,13 +733,49 @@ void Scheduler::PopPendingOperations() {
     }
 }
 
-void Scheduler::AllocateWorkerCommandBuffers() {
+void Scheduler::BeginNextCommandBuffer() {
     const vk::CommandBufferBeginInfo begin_info = {
         .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
     };
 
     current_cmdbuf = command_pool.Commit();
     Check(current_cmdbuf.begin(begin_info));
+}
+
+void Scheduler::SubmitFromRecorder(u64 signal_value) {
+    // Every copy the commands so far read is done or with the copy threads (Gow3Copy::FlushBatch before
+    // this was recorded); those the recording thread itself makes ran before this one.
+    if (!Gow3Copy::Idle()) {
+        Gow3Copy::WaitAsync();
+    }
+    Check(current_cmdbuf.end());
+    const vk::Semaphore timeline = work_semaphore.Handle();
+    const vk::TimelineSemaphoreSubmitInfo timeline_si = {
+        .signalSemaphoreValueCount = 1U,
+        .pSignalSemaphoreValues = &signal_value,
+    };
+    const vk::SubmitInfo submit_info = {
+        .pNext = &timeline_si,
+        .commandBufferCount = 1U,
+        .pCommandBuffers = &current_cmdbuf,
+        .signalSemaphoreCount = 1U,
+        .pSignalSemaphores = &timeline,
+    };
+    {
+        std::scoped_lock lk{submit_mutex};
+        const auto result = instance.GetGraphicsQueue().submit(submit_info, nullptr);
+        if (result == vk::Result::eErrorDeviceLost) {
+            ReportCheckpoints();
+            DumpDeviceFault(instance);
+        }
+        ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    }
+    work_semaphore.Refresh();
+    BeginNextCommandBuffer();
+}
+
+void Scheduler::AllocateWorkerCommandBuffers() {
+    BeginNextCommandBuffer();
     ++record_serial; // gow3: a new command buffer binds nothing (RecordSerial)
 
     // Invalidate dynamic state so it gets applied to the new command buffer.
@@ -756,6 +792,53 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 }
 
 void Scheduler::SubmitExecution(SubmitInfo& info) {
+    // The recording thread submits by itself: waiting here for it to catch up, ~170 times a frame, was 17%
+    // of the draw recording thread's time on the Xbox. Submissions with semaphores of their own, or with an
+    // occlusion query open, take the path below; it waits for the ones still on their way first.
+    if (info.background && recording_threaded && !direct_mode && !GpuProfiler::Get() &&
+        !Gow3Toggle::Disabled(Gow3Toggle::ThreadedRecording)) {
+        if (on_submit) {
+            std::scoped_lock lk{submit_mutex};
+            on_submit(info);
+        }
+        bool query_open;
+        {
+            std::scoped_lock lk{occlusion_mutex};
+            query_open = occlusion_active;
+        }
+        if (!info.num_wait_semas && !info.num_signal_semas && !info.fence && !query_open) {
+            EndRendering();
+            Gow3Copy::FlushBatch();
+            if (host_read_barrier) {
+                Record([](vk::CommandBuffer cmdbuf) {
+#pragma push_macro("MemoryBarrier")
+#undef MemoryBarrier
+                    const vk::MemoryBarrier to_host = {
+                        .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
+                        .dstAccessMask = vk::AccessFlagBits::eHostRead,
+                    };
+                    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                           vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
+#pragma pop_macro("MemoryBarrier")
+                });
+            }
+            // The value it signals is taken before the next command: from here on CurrentTick() is the next
+            // submission's. Waiting for a tick the recording thread has yet to submit is an ordinary wait.
+            const u64 signal_value = work_semaphore.NextTick();
+            Record([this, signal_value](vk::CommandBuffer) { SubmitFromRecorder(signal_value); });
+            KickRecording(true); // last in its chunk: a chunk is replayed into one command buffer
+            ++record_serial;
+            dynamic_state.Invalidate();
+            background_submits.fetch_add(1, std::memory_order_relaxed);
+            PopPendingOperations();
+            return;
+        }
+        info.background = false;
+        submit_callback_ran = true;
+    }
+    const bool callback_ran = std::exchange(submit_callback_ran, false);
+    // Those the recording thread has yet to submit need the lock taken below.
+    SyncRecording();
     std::unique_lock lk{submit_mutex, std::try_to_lock};
     if (!lk.owns_lock()) {
         if (count_lock_waits) {
@@ -777,7 +860,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
 #endif
 
-    if (on_submit) {
+    if (on_submit && !callback_ran) {
         on_submit(info);
     }
 

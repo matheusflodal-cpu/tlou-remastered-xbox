@@ -3487,6 +3487,13 @@ u64 Rasterizer::Flush() {
     flush_count.fetch_add(1, std::memory_order_relaxed);
     const u64 current_tick = scheduler.CurrentTick();
     SubmitInfo info{};
+#ifdef GOW3_UWP
+    static const bool background = [] {
+        const char* env = std::getenv("GOW3_BACKGROUND_SUBMIT");
+        return !(env && env[0] == '0');
+    }();
+    info.background = background;
+#endif
     scheduler.Flush(info);
     return current_tick;
 }
