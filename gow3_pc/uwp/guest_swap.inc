@@ -261,41 +261,79 @@ static uint64_t uwp_swap_take_frame(UwpPage *page,uintptr_t owner) {
         return frame;
     }
 }
+/* Loading an area walks through thousands of pages in a row, and one of 16 KiB takes about as long to read
+ * as eight: a page whose neighbour before it is here brings the ones after it along, while the window has
+ * room. They get their frames only; the game's first touch then maps them without the disk. */
+#define UWP_AHEAD 8
+static unsigned char uwp_ahead_data[4][UWP_AHEAD*PAGE];
+static int uwp_ahead_used[4];
+static uint64_t uwp_swap_ahead;
+static int uwp_ahead_buffer(void) {
+    for(int n=0;n<4;++n) if(!__atomic_exchange_n(&uwp_ahead_used[n],1,__ATOMIC_ACQUIRE)) return n;
+    return -1;
+}
+/* Commit lock held: this page can come along, without taking a frame from another. */
+static int uwp_swap_comes_along(uint64_t index) {
+    if(index>=(POOL_SIZE+FLEX_SPAN)/PAGE) return 0;
+    const UwpPhysical *physical=&uwp_physical[index];
+    if(!physical->disk || physical->section || physical->frame || physical->busy || !physical->owner) return 0;
+    const UwpPage *page=uwp_page(physical->owner);
+    return page && page->mapped && page->kind==4 && page->physical/PAGE==index &&
+           (uwp_swap_frame_count+64<uwp_swap_window_frames() || uwp_swap_window_grows());
+}
 /* The page's bytes in the window. The commit lock is held on entry and on return, and let go while the
  * file is read; the caller also holds the region table's lock. */
 static unsigned char *uwp_swap_bytes(uint64_t offset) {
     UwpPhysical *physical=&uwp_physical[offset/PAGE];
     uwp_swap_wait(physical,0);
     if(!physical->frame) {
-        const uint64_t frame=uwp_swap_take_frame(uwp_page(physical->owner),physical->owner);
+        const uint64_t first=offset/PAGE;
+        uint64_t frame[UWP_AHEAD],hash[UWP_AHEAD]={0}; int check[UWP_AHEAD];
+        unsigned count=0;
+        const int in_a_row=first && uwp_physical[first-1].frame;
+        const int buffer=in_a_row ? uwp_ahead_buffer() : -1;
+        do {
+            UwpPhysical *next=&uwp_physical[first+count];
+            frame[count]=uwp_swap_take_frame(uwp_page(next->owner),next->owner);
+            uwp_swap_frames[frame[count]]=(unsigned)(first+count)+1; // busy: nobody takes the frame away
+            next->busy=UWP_LOADING;
+            check[count]=next->hash_valid;
+            ++count;
+        } while(buffer>=0 && count<UWP_AHEAD && uwp_swap_comes_along(first+count));
         const uint64_t frames=uwp_swap_window_frames();
-        unsigned char *data=uwp_swap_alias+frame*PAGE;
-        uwp_swap_frames[frame]=(unsigned)(offset/PAGE)+1; // busy: nobody takes the frame away
-        physical->busy=UWP_LOADING;
-        const int check=physical->hash_valid;
         ReleaseSRWLockExclusive(&uwp_commit_lock);
         LARGE_INTEGER start,end;
         QueryPerformanceCounter(&start);
-        if(!uwp_swap_transfer(offset,data,0)) uwp_fail("swap frame read",physical->owner);
-        const uint64_t hash=check ? uwp_swap_hash(data) : 0;
+        if(count==1) {
+            if(!uwp_swap_transfer(offset,uwp_swap_alias+frame[0]*PAGE,0)) uwp_fail("swap frame read",physical->owner);
+        } else {
+            if(!uwp_swap_read(offset,uwp_ahead_data[buffer],count*PAGE)) uwp_fail("swap frames read",physical->owner);
+            for(unsigned n=0;n<count;++n) memcpy(uwp_swap_alias+frame[n]*PAGE,uwp_ahead_data[buffer]+n*PAGE,PAGE);
+        }
+        if(buffer>=0) __atomic_store_n(&uwp_ahead_used[buffer],0,__ATOMIC_RELEASE);
+        for(unsigned n=0;n<count;++n) if(check[n]) hash[n]=uwp_swap_hash(uwp_swap_alias+frame[n]*PAGE);
         QueryPerformanceCounter(&end);
         AcquireSRWLockExclusive(&uwp_commit_lock);
         ++uwp_swap_loads; uwp_swap_load_ticks+=(uint64_t)(end.QuadPart-start.QuadPart);
-        if(check) {
-            ++uwp_swap_hash_checks;
-            if(hash!=physical->hash) {
-                ++uwp_swap_hash_errors;
-                uwp_fail("swap integrity check",physical->owner);
+        uwp_swap_ahead+=count-1;
+        for(unsigned n=0;n<count;++n) {
+            UwpPhysical *loaded=&uwp_physical[first+n];
+            if(check[n]) {
+                ++uwp_swap_hash_checks;
+                if(hash[n]!=loaded->hash) {
+                    ++uwp_swap_hash_errors;
+                    uwp_fail("swap integrity check",loaded->owner);
+                }
+                loaded->hash_valid=0;
             }
-            physical->hash_valid=0;
+            // Back within two rounds of the window: used all the time.
+            if(!n && loaded->evicted) {
+                const unsigned away=(unsigned)uwp_swap_view_evictions-loaded->evicted;
+                loaded->returns=away<2*frames ? (loaded->returns<3 ? loaded->returns+1 : 3) : 0;
+            }
+            loaded->frame=(unsigned)frame[n]+1; uwp_swap_in+=PAGE;
+            loaded->busy=0;
         }
-        // Back within two rounds of the window: used all the time.
-        if(physical->evicted) {
-            const unsigned away=(unsigned)uwp_swap_view_evictions-physical->evicted;
-            physical->returns=away<2*frames ? (physical->returns<3 ? physical->returns+1 : 3) : 0;
-        }
-        physical->frame=(unsigned)frame+1; uwp_swap_in+=PAGE;
-        physical->busy=0;
         WakeAllConditionVariable(&uwp_swap_idle);
     }
     return uwp_swap_alias+(physical->frame-1)*PAGE;
@@ -423,7 +461,7 @@ static void uwp_swap_report(void) {
     uint64_t out=uwp_swap_out,in=uwp_swap_in,disk=uwp_swap_disk_pages,views=uwp_swap_views;
     uint64_t checks=uwp_swap_hash_checks,errors=uwp_swap_hash_errors,evictions=uwp_swap_view_evictions;
     LARGE_INTEGER frequency; QueryPerformanceFrequency(&frequency);
-    const uint64_t loads=uwp_swap_loads,ticks=uwp_swap_load_ticks,waits=uwp_swap_waits,left=uwp_swap_left,kept=uwp_swap_kept,forced=uwp_swap_forced;
+    const uint64_t ahead=uwp_swap_ahead,loads=uwp_swap_loads,ticks=uwp_swap_load_ticks,waits=uwp_swap_waits,left=uwp_swap_left,kept=uwp_swap_kept,forced=uwp_swap_forced;
     ReleaseSRWLockShared(&uwp_commit_lock); read_unlock();
     const char *profile=getenv("GOW3_IO_STATS");
     static unsigned reports;
@@ -432,8 +470,8 @@ static void uwp_swap_report(void) {
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
     printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB, read past it %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20,uwp_swap_direct>>20);
-    printf("UWP swap: %" PRIu64 " page reads, %" PRIu64 " us each; %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault\n",
-           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,waits,left,kept,forced);
+    printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead; %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault\n",
+           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,waits,left,kept,forced);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -445,7 +483,8 @@ static void *uwp_pager(void *unused) {
         uint64_t out=0;
         if(limit>(UINT64_C(1024)<<20)) {
             if(free_bytes<(UINT64_C(300)<<20)) draining=1;
-            if(free_bytes>=(UINT64_C(400)<<20)) draining=0;
+            // Private pages never come back once out: no more of them than the moment needs.
+            if(free_bytes>=(UINT64_C(340)<<20)) draining=0;
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
             // Small steps: the lock is held for each, and faults and the GPU's reads wait for it.
@@ -458,9 +497,9 @@ static void *uwp_pager(void *unused) {
         unsigned emptied=0;
         AcquireSRWLockShared(&uwp_commit_lock);
         const uint64_t frames=uwp_swap_window_frames();
-        int low=frames>=1024 && frames-uwp_swap_frame_count<256 && !uwp_swap_window_grows();
+        int low=frames>=4096 && frames-uwp_swap_frame_count<768 && !uwp_swap_window_grows();
         ReleaseSRWLockShared(&uwp_commit_lock);
-        for(unsigned looked=1,tried=0;low && emptied<512 && looked && tried<2048;tried+=looked)
+        for(unsigned looked=1,tried=0;low && emptied<1024 && looked && tried<2048;tried+=looked)
             emptied+=uwp_swap_view_write_out(&looked);
         uint64_t now=GetTickCount64();
         if(now-reported>=5000) {
