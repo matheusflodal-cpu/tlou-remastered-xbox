@@ -177,6 +177,9 @@ static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
     printf("Runtime: guest requested exit(%d)\n", status);
     runtime_finalize(NULL);
     runtime_report();
+#ifdef GOW3_UWP
+    uwp_log_flush();
+#endif
     exit(status);
 }
 /* Imports are spelled NID#library by link_modules.py, the same for every game. libScePosix

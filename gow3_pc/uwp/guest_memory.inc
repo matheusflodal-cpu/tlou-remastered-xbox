@@ -55,9 +55,10 @@ static void uwp_apply_protection(UwpPage *page) {
         if(!VirtualProtect((void *)(page->address+i*4096),4096,uwp_page_prot(page,page->protection[i]),&old)) uwp_fail("page protection",page->address+i*4096);
     }
 }
+void uwp_log_flush(void); /* uwp_entry.c */
 static void uwp_fail(const char *what,uintptr_t address) {
     fprintf(stderr,"STOP: UWP %s at %p, error %lu\n",what,(void *)address,GetLastError());
-    fflush(stderr); TerminateProcess(GetCurrentProcess(),21); abort();
+    fflush(stderr); uwp_log_flush(); TerminateProcess(GetCurrentProcess(),21); abort();
 }
 #define UWP_READ_RUN 16 /* pages */
 #include "guest_swap.inc"

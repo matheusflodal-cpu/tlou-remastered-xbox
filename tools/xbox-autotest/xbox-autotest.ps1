@@ -84,7 +84,11 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
     $arguments += $url
     # File names without their folders: curl reads , and ; in a path as its own syntax.
     if ($Form.Count) { Push-Location -LiteralPath ([IO.Path]::GetDirectoryName($Form[0])) }
+    $began = Get-Date
     try { $code = if ($script:Login) { $script:Login | & curl.exe @arguments } else { & curl.exe @arguments } } finally { if ($Form.Count) { Pop-Location } }
+    $took = [int]((Get-Date) - $began).TotalSeconds
+    $sent = $LASTEXITCODE
+    if ($took -ge 8 -and !$OutFile) { Say "  the Xbox took $took s for $Method $Path (HTTP $code, curl $sent)" }
     $status = 0
     [void][int]::TryParse([string]$code, [ref]$status)
     $data = $null
@@ -92,7 +96,7 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
         $text = [IO.File]::ReadAllText($body, $Utf8)
         if ($text.TrimStart().StartsWith('{')) { try { $data = $text | ConvertFrom-Json } catch { } }
     }
-    [pscustomobject]@{ Status = $status; Data = $data; Curl = $LASTEXITCODE }
+    [pscustomobject]@{ Status = $status; Data = $data; Curl = $sent }
 }
 
 function Installed {

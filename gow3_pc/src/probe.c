@@ -55,7 +55,13 @@ static int gpu_enabled;
 int vulkan_smoke(void);
 #endif
 
-static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+static void fail(const char *message) {
+    fprintf(stderr, "ERROR: %s\n", message);
+#ifdef GOW3_UWP
+    uwp_log_flush();
+#endif
+    exit(1);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -121,6 +127,9 @@ static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argu
     puts(entered_game ? "Original guest entry instructions executed; game initialization is incomplete." :
                         "Native libc initialization is incomplete; game entry has not run.");
     fflush(NULL);
+#ifdef GOW3_UWP
+    uwp_log_flush();
+#endif
     _exit(20); /* no destructors: GPU, audio and guest threads are still running */
 }
 #ifndef _WIN32
@@ -447,6 +456,9 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         rbp=frame[0];
     }
     fflush(NULL);
+#ifdef GOW3_UWP
+    uwp_log_flush();
+#endif
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1338,6 +1350,7 @@ void runtime_restart(void) {
     /* gow3 UWP: an app cannot start itself again. The app's launcher starts the game anew. */
     puts("Runtime: restart requested; close the game and press Play again (UWP)");
     fflush(stdout);
+    uwp_log_flush();
     _exit(0);
 #endif
     /* run.py sets GOW3_RESTART_COMMAND: the launch command line, started again (new patches). */

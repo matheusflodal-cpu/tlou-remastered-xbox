@@ -1,6 +1,8 @@
 // TLOU.Uwp: the launcher (drawn with Direct2D, driven by the controller) and the host of
 // gow3-runtime.dll, which runs the game in this app's CoreWindow.
 #include "pch.h"
+#include <condition_variable>
+#include <deque>
 #include "Host.h"
 #include "Stage.h"
 #include "Receiver.h"
@@ -52,7 +54,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.64 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.65 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
 
@@ -809,6 +811,7 @@ private:
         if (quit_since == std::chrono::steady_clock::time_point{}) quit_since = now;
         if (now - quit_since > std::chrono::seconds(3)) {
             AppLog("View + Menu held: quitting");
+            Sleep(300); // boot.log's own thread writes its last lines
             TerminateProcess(GetCurrentProcess(), 0);
         }
     }
@@ -819,7 +822,32 @@ private:
         return static_cast<App*>(context)->AttachSwapChain(swapchain);
     }
     static void __cdecl DozenLog(void*, const char* message) {
-        if (message) AppLog(std::string("dozen: ") + message);
+        if (!message) return;
+        // On a thread of its own: a line was written by the thread that hands the game's commands to the
+        // console, and with the disk busy that one write held the whole game for four seconds.
+        static std::mutex mutex;
+        static std::condition_variable ready;
+        static std::deque<std::string> lines;
+        static std::once_flag started;
+        std::call_once(started, [] {
+            std::thread([] {
+                for (;;) {
+                    std::string line;
+                    {
+                        std::unique_lock lock(mutex);
+                        ready.wait(lock, [] { return !lines.empty(); });
+                        line = std::move(lines.front());
+                        lines.pop_front();
+                    }
+                    AppLog(line);
+                }
+            }).detach();
+        });
+        {
+            std::lock_guard lock(mutex);
+            if (lines.size() < 1000) lines.push_back(std::string("dozen: ") + message);
+        }
+        ready.notify_one();
     }
 
     long AttachSwapChain(void* swapchain) {

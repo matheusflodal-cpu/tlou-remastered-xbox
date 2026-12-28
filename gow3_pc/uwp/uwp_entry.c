@@ -7,6 +7,7 @@
  * gow3_probe_main for this build (CMakeLists.txt). */
 #if defined(_WIN32) && defined(GOW3_UWP)
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,61 @@ EXPORT int32_t gow3_uwp_reserve(char *text, int32_t size) {
     return 0;
 }
 
+/* boot.log is written by a thread of its own. Unbuffered output straight to the file made every line wait
+ * for the disk, whichever thread said it; with the disk busy with guest memory that held the drawing
+ * threads for half a second to four seconds. Lines go through a pipe now, which only waits when full.
+ * A byte 1 asks for word that everything before it is in the file (uwp_log_flush). */
+#define LOG_PIPE (4u << 20)
+#define LOG_MARK '\x01'
+static HANDLE log_read, log_file, log_flushed;
+static DWORD log_thread_id;
+static volatile LONG log_marks;
+static DWORD WINAPI log_writer(LPVOID argument) {
+    static char data[65536];
+    (void)argument;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    DWORD size;
+    while (ReadFile(log_read, data, sizeof(data), &size, NULL)) {
+        DWORD kept = 0;
+        LONG marks = 0;
+        for (DWORD i = 0; i < size; ++i) {
+            if (data[i] == LOG_MARK) ++marks;
+            else data[kept++] = data[i];
+        }
+        DWORD written;
+        if (kept) WriteFile(log_file, data, kept, &written, NULL);
+        if (marks) { InterlockedAdd(&log_marks, marks); SetEvent(log_flushed); }
+    }
+    return 0;
+}
+/* Before the process ends: waits (3 s at most) until what was printed so far is in boot.log. */
+void uwp_log_flush(void) {
+    if (!log_thread_id || GetCurrentThreadId() == log_thread_id) return;
+    static volatile LONG asked;
+    const char mark = LOG_MARK;
+    const LONG mine = InterlockedIncrement(&asked);
+    if (_write(_fileno(stdout), &mark, 1) != 1) return;
+    for (int i = 0; i < 300 && log_marks < mine; ++i) WaitForSingleObject(log_flushed, 10);
+}
+static void log_through_a_thread(void) {
+    const int file = _dup(_fileno(stdout));
+    HANDLE write_end = NULL;
+    if (file < 0) return;
+    log_file = (HANDLE)_get_osfhandle(file);
+    log_flushed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!log_flushed || !CreatePipe(&log_read, &write_end, NULL, LOG_PIPE)) {
+        printf("UWP: boot.log is written directly (error %lu)\n", GetLastError());
+        return;
+    }
+    const int out = _open_osfhandle((intptr_t)write_end, _O_TEXT);
+    HANDLE thread = out < 0 ? NULL : CreateThread(NULL, 0, log_writer, NULL, CREATE_SUSPENDED, &log_thread_id);
+    if (!thread) { log_thread_id = 0; return; }
+    if (_dup2(out, _fileno(stdout))) { log_thread_id = 0; return; }
+    ResumeThread(thread);
+    CloseHandle(thread);
+    _close(out);
+}
+
 typedef struct { int argc; char **argv; int code; } MainCall;
 static DWORD WINAPI main_thread(LPVOID argument) {
     MainCall *call = argument;
@@ -91,6 +147,7 @@ EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *l
             /* Unbuffered: a sudden end keeps every line. (_IOLBF with size 0 is an invalid
              * parameter in the UCRT, which ends the process without a word.) */
             setvbuf(stdout, NULL, _IONBF, 0);
+            log_through_a_thread();
             /* stderr into the same file, as `> boot.log 2>&1` does on the PC. An app has no
              * console: stderr has no descriptor until it is opened on something. */
             if (freopen("NUL", "w", stderr) || freopen(log_path, "a", stderr)) {
@@ -113,6 +170,7 @@ EXPORT int32_t gow3_uwp_run(int32_t argc, const char *const *argv, const char *l
     const int code = call.code;
     printf("UWP: gow3-runtime returned %d\n", code);
     fflush(stdout);
+    uwp_log_flush();
     return code;
 }
 

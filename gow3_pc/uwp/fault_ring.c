@@ -8,6 +8,7 @@
 #define ENTRIES 4096u
 typedef struct { uint64_t next, pad[7]; RingEntry entries[ENTRIES]; } Ring;
 static Ring *ring;
+void uwp_log_flush(void); /* uwp_entry.c */
 
 static void on_abort(int signal_number) {
     (void)signal_number;
@@ -23,6 +24,7 @@ static void on_abort(int signal_number) {
     }
     puts("");
     fault_ring_note("abort", 0);
+    uwp_log_flush();
 }
 
 void fault_ring_open(void) {
