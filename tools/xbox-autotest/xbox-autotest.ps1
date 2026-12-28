@@ -256,7 +256,8 @@ function TestBuild([string]$Tag, [string]$Folder) {
                 if (@($processes).Count) { $seen = $true }
                 elseif ($seen -or $elapsed -gt 30) { $summary.outcome = 'closed by itself'; break }
             }
-            if ($elapsed -ge $shot * $ShotSeconds) {
+            # Each picture holds the game for half a second: none while somebody plays.
+            if (!$Play -and !$Watch -and $elapsed -ge $shot * $ShotSeconds) {
                 [void](Portal GET '/ext/screenshot' @{ download = 'true' } (Join-Path $out ('screen-{0:000}s.png' -f $elapsed)))
                 $shot++
             }

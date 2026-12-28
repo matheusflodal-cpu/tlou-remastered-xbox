@@ -809,6 +809,27 @@ static void QueueFlipInOrder(Vulkan::Rasterizer& rasterizer, const u8* data) {
         rasterizer.SignalAfterHostCopies(run);
         return;
     }
+#ifdef GOW3_UWP
+    // On the console this waited here for the recording thread to catch up: a quarter of the draw
+    // recording thread's time in play. As for a fence chained behind a deferred one
+    // (RunComputeReleaseMem), what must precede the flip is noted now and checked when the last
+    // readback has landed, by when it is nearly always done. GOW3_FLIP_ORDER_LATER=0: waits here.
+    static const bool later = [] {
+        const char* env = std::getenv("GOW3_FLIP_ORDER_LATER");
+        return !(env && env[0] == '0');
+    }();
+    if (later && cache.HasDeferredSignals()) {
+        auto& scheduler = rasterizer.GetRuntime().GetScheduler();
+        if (cache.DeferUntilLastReadback(
+                [run, order = scheduler.GuestOrderNow(), &scheduler] {
+                    scheduler.WaitGuestOrder(order);
+                    run();
+                },
+                0)) {
+            return;
+        }
+    }
+#endif
     rasterizer.WaitHostCopies();
     rasterizer.WaitDeferredSignals();
     if (!cache.HasDeferredSignals() || !cache.DeferUntilLastReadback(run, 0)) {
