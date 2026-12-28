@@ -840,6 +840,10 @@ public:
     /// submission that reads them. Waits for all.
     void WaitHostCopies();
 
+    /// Waits until the submission signalling `tick` is with the driver. A wait for that value queued
+    /// before it on the same Direct3D queue would never end.
+    void WaitSubmitted(u64 tick) const;
+
     /// gow3: advances before every guest-visible GPU write (WaitHostCopies, deferred signals):
     /// guest memory may change once the guest has seen one.
     u64 GuestWriteEpoch() const {
@@ -1005,6 +1009,7 @@ private:
     void SubmitFromRecorder(u64 signal_value);
     void BeginNextCommandBuffer();
     std::atomic<u64> background_submits{0};
+    std::atomic<u64> submitted_tick{0};
     bool submit_callback_ran = false;
 
     std::mutex recorder_mutex;

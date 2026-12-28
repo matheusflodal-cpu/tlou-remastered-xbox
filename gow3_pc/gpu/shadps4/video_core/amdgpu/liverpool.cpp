@@ -1297,7 +1297,11 @@ void RunDmaData(Vulkan::Rasterizer& rasterizer, const u8* data) {
 }
 
 void SignalFlip(Vulkan::Rasterizer& rasterizer, const u8*) {
+#ifndef GOW3_UWP
+    // On the Xbox not here: the only listener is the end-of-pipe flip, which queues what the guest sees
+    // behind those signals itself (QueueFlipInOrder).
     rasterizer.WaitDeferredSignals();
+#endif
     NoteOvertake(rasterizer, "flip interrupt", 0);
     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
 }

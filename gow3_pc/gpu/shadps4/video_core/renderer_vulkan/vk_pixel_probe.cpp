@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
 
 namespace Vulkan {
@@ -345,15 +346,12 @@ void PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
         // The same picture with other samplers, lookups, views and textures: which of them cures it.
         struct Experiment {
             const char* name;
-            int sampler, refresh;
+            int sampler, view;
         };
         static constexpr std::array list{
-            Experiment{"0_as_is", 0, -1},      Experiment{"1_no_aniso", 1, -1},
-            Experiment{"2_max_lod2", 2, -1},   Experiment{"3_lod0", 16, -1},
-            Experiment{"4_lod3", 19, -1},      Experiment{"5_lod5", 21, -1},
-            Experiment{"6_lod7", 23, -1},      Experiment{"7_as_is", 0, -1},
-            Experiment{"8_lookups", 0, 0},     Experiment{"9_views", 0, 1},
-            Experiment{"A_images", 0, 2},      Experiment{"B_as_is", 0, -1},
+            Experiment{"0_as_is", 0, 0},     Experiment{"1_all_levels", 0, 1},
+            Experiment{"2_all_layers", 0, 2}, Experiment{"3_all_layers_lod3", 19, 2},
+            Experiment{"4_as_is", 0, 0},
         };
         if (now - mode_since < 200ms) {
             return;
@@ -367,9 +365,8 @@ void PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
         }
         if (++experiment < list.size()) {
             VideoCore::sampler_experiment.store(list[experiment].sampler);
-            if (list[experiment].refresh >= 0) {
-                refresh(list[experiment].refresh);
-            }
+            VideoCore::view_experiment.store(list[experiment].view);
+            refresh(1); // new views
             mode_since = std::chrono::steady_clock::now();
             return;
         }

@@ -144,6 +144,25 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
+    u32 levels = info.range.extent.levels, layers = info.range.extent.layers;
+#ifdef GOW3_UWP
+    // The Xbox samples the small levels (32 pixels and less) of block-compressed arrays elsewhere than
+    // copies put them: level 3 and up of the game's 256x256 reflection maps read memory nobody wrote
+    // (specks of any colour on metal, wood and wet ground), although copied back they are right. Not used.
+    // Seen with level by level sampling (PixelProbe); levels of 64 pixels and more are right.
+    const int trial = view_experiment.load(std::memory_order_relaxed);
+    if (!info.is_storage && image.info.props.is_block && image.info.resources.layers > 1) {
+        const u32 side = std::min(image.info.size.width, image.info.size.height);
+        while (trial == 0 && levels > 1 && (side >> (info.range.base.level + levels - 1)) < 64) {
+            --levels;
+        }
+        min_lod_ci.minLod = std::min(min_lod_ci.minLod, float(info.range.base.level + levels - 1));
+        if (trial == 2) {
+            layers = image.info.resources.layers - info.range.base.layer;
+        }
+    }
+#endif
+
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),
@@ -153,9 +172,9 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         .subresourceRange{
             .aspectMask = aspect,
             .baseMipLevel = info.range.base.level,
-            .levelCount = info.range.extent.levels,
+            .levelCount = levels,
             .baseArrayLayer = info.range.base.layer,
-            .layerCount = info.range.extent.layers,
+            .layerCount = layers,
         },
     };
     if (!IsViewTypeCompatible(info.type, image.info.type)) {

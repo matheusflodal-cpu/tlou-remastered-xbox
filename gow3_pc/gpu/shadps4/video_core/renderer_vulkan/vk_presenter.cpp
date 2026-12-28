@@ -460,7 +460,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
 
     draw_scheduler.EndRendering();
-    const auto cmdbuf = draw_scheduler.CommandBuffer();
+    // On the Xbox the frame's last commands are recorded like all others and submitted by the recording
+    // thread: CommandBuffer() waits for that thread to catch up, about a tenth of the draw recording
+    // thread's time. GOW3_BACKGROUND_FLIP=0: as before.
+#ifdef GOW3_UWP
+    static const bool background_flip = [] {
+        const char* env = std::getenv("GOW3_BACKGROUND_FLIP");
+        return !(env && env[0] == '0');
+    }();
+#else
+    constexpr bool background_flip = false;
+#endif
+    const bool in_background = background_flip && !frame_dump && !upscaled;
+    const auto cmdbuf = in_background ? vk::CommandBuffer{} : draw_scheduler.CommandBuffer();
     // Optional one-shot request: guest address and exact guest size per line, or
     // "size <width> <height>" for every cached image of that size, "max <width> <height>" for every
     // one up to that size, "range <lo> <hi>" (hex) for every one in those guest addresses (up to 256
@@ -577,10 +589,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             std::filesystem::remove(request);
         }
     }
-    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &pre_barrier,
-    });
+    if (in_background) {
+        draw_scheduler.Record([pre_barrier](vk::CommandBuffer recorded) {
+            recorded.pipelineBarrier2(vk::DependencyInfo{
+                .imageMemoryBarrierCount = 1,
+                .pImageMemoryBarriers = &pre_barrier,
+            });
+        });
+    } else {
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &pre_barrier,
+        });
+    }
 
     VideoCore::ImageViewInfo view_info{};
     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
@@ -656,14 +677,25 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         fsr_settings.use_rcas &&
         Gow3Graphics::FsrPassRuns(fsr_settings.enable, true, int(image_size.width), int(image_size.height),
                                   int(frame->width), int(frame->height));
-    image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
-                                 fsr_settings, frame->is_hdr);
+    if (!in_background) {
+        image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
+                                     fsr_settings, frame->is_hdr);
+    }
 
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    if (in_background) {
+        draw_scheduler.Record([this, frame, image_view, image_size, fsr = fsr_settings,
+                               pp = pp_settings](vk::CommandBuffer recorded) {
+            const vk::ImageView input = fsr_pass.Render(
+                recorded, image_view, image_size, {frame->width, frame->height}, fsr, frame->is_hdr);
+            pp_pass.Render(recorded, input, image_size, *frame, pp);
+        });
+    } else {
+        pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    }
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
         const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -683,6 +715,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     frame->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
     frame->ready_tick = draw_scheduler.CurrentTick();
     SubmitInfo info{};
+    info.background = in_background;
     draw_scheduler.Flush(info);
 
     // gow3: the GPU command thread runs at most GOW3_FRAMES_AHEAD (default 1) guest frames
@@ -1105,6 +1138,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
     SubmitInfo info{};
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
+    if (frame->ready_semaphore == draw_scheduler.GetWorkSemaphore()->Handle()) {
+        draw_scheduler.WaitSubmitted(frame->ready_tick);
+    }
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);

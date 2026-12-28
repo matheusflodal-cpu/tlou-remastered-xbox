@@ -375,6 +375,16 @@ void Scheduler::WaitGuestOrder(const GuestOrder& order) {
     }
 }
 
+void Scheduler::WaitSubmitted(u64 tick) const {
+    for (u32 spins = 0; submitted_tick.load(std::memory_order_acquire) < tick; ++spins) {
+        if (spins < 64) {
+            std::this_thread::yield();
+        } else {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+    }
+}
+
 void Scheduler::WaitHostCopies() {
     guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
     if (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
@@ -769,6 +779,7 @@ void Scheduler::SubmitFromRecorder(u64 signal_value) {
             DumpDeviceFault(instance);
         }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+        submitted_tick.store(signal_value, std::memory_order_release);
     }
     work_semaphore.Refresh();
     BeginNextCommandBuffer();
@@ -954,6 +965,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
     if (submit_result==vk::Result::eErrorDeviceLost) { ReportCheckpoints(); DumpDeviceFault(instance); }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    submitted_tick.store(signal_value, std::memory_order_release);
 
     work_semaphore.Refresh();
     AllocateWorkerCommandBuffers();

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -41,6 +43,9 @@ struct ImageViewInfo {
 };
 
 struct Image;
+
+/// PixelProbe: 0 as played, 1 every level of reflection arrays, 2 also every layer.
+inline std::atomic<int> view_experiment{0};
 
 struct ImageView {
     ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info, const Image& image);
