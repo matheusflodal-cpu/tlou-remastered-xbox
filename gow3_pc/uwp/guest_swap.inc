@@ -42,11 +42,14 @@ enum { UWP_LOADING=1, UWP_LEAVING=2, UWP_KEPT=3 /* used again while it was being
 static CONDITION_VARIABLE uwp_swap_idle=CONDITION_VARIABLE_INIT;
 static uint64_t uwp_swap_loads,uwp_swap_load_ticks,uwp_swap_waits,uwp_swap_left,uwp_swap_kept,uwp_swap_forced;
 /* Commit lock held; another thread's read of this page (with leaving also its write) is over on return. */
-static int uwp_swap_wait(const UwpPhysical *physical,int leaving) {
+static int uwp_swap_wait(UwpPhysical *physical,int leaving) {
     int waited=0;
     while(physical->busy==UWP_LOADING || (leaving && physical->busy)) {
         if(!waited++) ++uwp_swap_waits;
+        // Who waits goes on as if the page were still the window's: it must not become private meanwhile.
+        ++physical->waiters;
         SleepConditionVariableSRW(&uwp_swap_idle,&uwp_commit_lock,INFINITE,0);
+        --physical->waiters;
     }
     return waited!=0;
 }
@@ -377,7 +380,7 @@ static int uwp_swap_page_in(UwpPage *page) {
 static uint64_t uwp_swap_kept_pages;
 static int uwp_swap_keep(UwpPage *page) {
     UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
-    if(!page->mapped || page->kind!=3 || !physical->frame || physical->busy || physical->pinned ||
+    if(!page->mapped || page->kind!=3 || !physical->frame || physical->busy || physical->waiters || physical->pinned ||
        physical->section || physical->references!=1 || page->view_mask!=15) return 0;
     for(unsigned i=0;i<4;++i) if(page->protection[i]!=(PROT_READ|PROT_WRITE)) return 0;
     for(unsigned i=0;i<4;++i)

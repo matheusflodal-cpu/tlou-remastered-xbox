@@ -8,7 +8,7 @@
  * UWP host mappings. Physical pages are backed only when touched. Single mappings
  * use private memory; a live physical alias promotes that page to a small section.
  * Unmapped direct-page contents survive in a bounded-to-touched-pages snapshot. */
-typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct; } UwpPhysical;
+typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct,waiters; } UwpPhysical;
 typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed, copied; unsigned view_mask; int protection[4]; } UwpPage;
 static UwpPhysical *uwp_physical;
 static UwpPage *uwp_pages;
