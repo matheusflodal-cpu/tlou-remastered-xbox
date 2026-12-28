@@ -212,6 +212,15 @@ function CopyLogs($Package, [string]$Folder) {
             $file = Join-Path $Folder $name
             $answer = Portal GET '/api/filesystem/apps/file' (StateFile $Package $name) $file
             $whole = $answer.Status -eq 200 -and $answer.Curl -eq 0
+            # The console gave half of a log with no error: copied again until two copies are as long.
+            foreach ($try in 1..5) {
+                if (!$whole) { break }
+                $size = (Get-Item -LiteralPath $file).Length
+                Start-Sleep -Seconds 2
+                $answer = Portal GET '/api/filesystem/apps/file' (StateFile $Package $name) $file
+                $whole = $answer.Status -eq 200 -and $answer.Curl -eq 0
+                if ($whole -and (Get-Item -LiteralPath $file).Length -eq $size) { break }
+            }
             if (!$whole) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
         }
     } catch { $whole = $false }

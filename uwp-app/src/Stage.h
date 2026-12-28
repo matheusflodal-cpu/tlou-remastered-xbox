@@ -11,6 +11,8 @@ struct Settings {
     bool background_shaders = true;
     bool draw_pipe = true;
     bool frame_stats = true;
+    // Cheats (GoldHEN repository, by Celogamez), off unless turned on here.
+    bool cheat_items = false, cheat_tools = false, cheat_dev_menu = false;
     bool quarter_depth = true; // v0.2.2: align contact shadows with object edges
     int vulkan_driver = 0; // 0: auto (Mesa Dozen when the package has it), 1: the Khronos loader (vulkan-1.dll)
     std::wstring root;     // the chosen TLOU folder; empty: the first one found

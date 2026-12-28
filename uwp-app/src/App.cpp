@@ -54,9 +54,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.68 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.69 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -272,13 +272,13 @@ public:
         for (size_t i = 0; i < view.items.size(); ++i) {
             const bool on = int(i) == view.selected;
             if (on) {
-                d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(margin - 14, y - 4, margin + list_w, y + 46), 8, 8),
+                d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(margin - 14, y - 4, margin + list_w, y + 42), 8, 8),
                                           accent_brush.Get());
             }
             Text(view.items[i].first, item_font.Get(), text_brush.Get(), margin, y, list_w * 0.55f, 44);
             Text(view.items[i].second, item_font.Get(), on ? text_brush.Get() : dim_brush.Get(),
                  margin + list_w * 0.55f, y, list_w * 0.45f - 10, 44);
-            y += 56;
+            y += 48;
         }
         const float px = margin + list_w + 40, pw = size.width - px - margin;
         d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(px, top + 106, px + pw, y), 10, 10), panel_brush.Get());
@@ -731,7 +731,13 @@ private:
 
     // LocalState\\autoplay.txt (tools/xbox-autotest): Play by itself a few seconds after the start.
     void AutoPlay() {
-        if (auto_played || menu_frames < 180) return;
+        if (auto_played) return;
+        if (selected != 0) { // somebody is using the menu: Play is theirs to press
+            auto_played = true;
+            AppLog("autoplay.txt: the menu is in use, not pressed");
+            return;
+        }
+        if (menu_frames < 300) return;
         auto_played = true;
         std::error_code ignored;
         if (!fs::exists(local_state / L"autoplay.txt", ignored)) return;
@@ -987,6 +993,9 @@ private:
             case Item::VulkanDriver:
                 v.items.push_back({L"Vulkan driver", settings.vulkan_driver ? L"Khronos loader" : L"Auto (Mesa Dozen)"});
                 break;
+            case Item::CheatItems: v.items.push_back({L"Cheat: items x999 on use", OnOff(settings.cheat_items)}); break;
+            case Item::CheatTools: v.items.push_back({L"Cheat: tools level 5", OnOff(settings.cheat_tools)}); break;
+            case Item::CheatDevMenu: v.items.push_back({L"Cheat: developer menu", OnOff(settings.cheat_dev_menu)}); break;
             case Item::Exit: v.items.push_back({L"Exit", L""}); break;
             default: break;
             }
@@ -1063,6 +1072,9 @@ private:
         case Item::BackgroundShaders: settings.background_shaders = !settings.background_shaders; break;
         case Item::DrawPipe: settings.draw_pipe = !settings.draw_pipe; break;
         case Item::FrameStats: settings.frame_stats = !settings.frame_stats; break;
+        case Item::CheatItems: settings.cheat_items = !settings.cheat_items; break;
+        case Item::CheatTools: settings.cheat_tools = !settings.cheat_tools; break;
+        case Item::CheatDevMenu: settings.cheat_dev_menu = !settings.cheat_dev_menu; break;
         case Item::VulkanDriver: settings.vulkan_driver = settings.vulkan_driver ? 0 : 1; break;
         default: return;
         }

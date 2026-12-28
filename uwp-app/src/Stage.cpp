@@ -42,6 +42,9 @@ Settings Settings::Load(const fs::path& file) {
     s.background_shaders = json.GetNamedBoolean(L"background_shaders", s.background_shaders);
     s.draw_pipe = json.GetNamedBoolean(L"draw_pipe", s.draw_pipe);
     s.frame_stats = json.GetNamedBoolean(L"frame_stats", s.frame_stats);
+    s.cheat_items = json.GetNamedBoolean(L"cheat_items", s.cheat_items);
+    s.cheat_tools = json.GetNamedBoolean(L"cheat_tools", s.cheat_tools);
+    s.cheat_dev_menu = json.GetNamedBoolean(L"cheat_dev_menu", s.cheat_dev_menu);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
     s.root = std::wstring(json.GetNamedString(L"root", L""));
@@ -54,6 +57,9 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"background_shaders", JsonValue::CreateBooleanValue(background_shaders));
     json.SetNamedValue(L"draw_pipe", JsonValue::CreateBooleanValue(draw_pipe));
     json.SetNamedValue(L"frame_stats", JsonValue::CreateBooleanValue(frame_stats));
+    json.SetNamedValue(L"cheat_items", JsonValue::CreateBooleanValue(cheat_items));
+    json.SetNamedValue(L"cheat_tools", JsonValue::CreateBooleanValue(cheat_tools));
+    json.SetNamedValue(L"cheat_dev_menu", JsonValue::CreateBooleanValue(cheat_dev_menu));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
     json.SetNamedValue(L"root", JsonValue::CreateStringValue(root));
@@ -186,6 +192,8 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     }
     env["GOW3_DRAW_PIPE"] = settings.draw_pipe ? "1" : "0";
     env["GOW3_FRAME_STATS"] = settings.frame_stats ? "1" : "0";
+    env["GOW3_TLOU_CHEATS"] = std::string(settings.cheat_items ? "items," : "") +
+                              (settings.cheat_tools ? "tools," : "") + (settings.cheat_dev_menu ? "devmenu" : "");
     env["GOW3_QUARTER_DEPTH"] = settings.quarter_depth ? "1" : "0";
     // A packaged app has no installed Vulkan driver: the package's. Mesa's Dozen (Vulkan on Direct3D 12,
     // the Xbox UWP build of mesa-uwp) hands its swapchain to the app, which shows it (App.cpp).

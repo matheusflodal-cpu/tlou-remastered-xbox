@@ -534,7 +534,7 @@ index 23fa521..17ee511 100644
            !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
  }
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..9acf502 100644
+index 548393b..581ee13 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -881,18 +881,20 @@ index 548393b..9acf502 100644
  static VkResult
  dzn_graphics_pipeline_create(struct dzn_device *device,
                               VkPipelineCache cache,
-@@ -3658,6 +3900,10 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+@@ -3658,6 +3900,12 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     ret = VK_SUCCESS;
 +#ifdef _XBOX_UWP
++   pipeline->has_identity = pipeline->variants &&
++      dzn_pso_stream_hash(&pipeline->templates.stream_desc, pipeline->identity);
 +   dzn_graphics_pipeline_warm(pipeline, pCreateInfo);
 +   dzn_graphics_pipeline_release_code(pipeline);
 +#endif
  
  out:
     if (ret != VK_SUCCESS) {
-@@ -3862,9 +4108,107 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+@@ -3862,9 +4110,278 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
        ds->StencilEnable = false;
  }
  
@@ -993,6 +995,177 @@ index 548393b..9acf502 100644
 +}
 +#endif
 +
++#ifdef _XBOX_UWP
++/* The states a pipeline was drawn with that had to be built at the draw, kept from one start to the next: a
++ * pipeline is drawn in several passes, each with a native pipeline of its own, and entering a level built
++ * hundreds of them on the recording thread. Whoever creates the pipeline with a draw state builds them all. */
++#define DZN_VARIANT_FILE_MAGIC 0x3156445au
++#define DZN_VARIANT_FILE_VERSION 1u /* another number whenever the key or the stream changes */
++#define DZN_VARIANTS_KEPT 8
++#define DZN_VARIANT_BUCKETS 4096
++struct dzn_variant_record {
++   uint32_t magic, size;
++   uint8_t identity[16];
++   uint8_t check[8];
++   struct dzn_graphics_pipeline_variant_key key;
++};
++struct dzn_variant_node {
++   struct dzn_variant_node *next;
++   struct dzn_variant_record record;
++};
++static struct {
++   once_flag once;
++   simple_mtx_t lock;
++   FILE *file;
++   struct dzn_variant_node *buckets[DZN_VARIANT_BUCKETS];
++   struct dzn_variant_node **unwritten; /* written by a thread of its own: the disk can take seconds */
++   uint32_t unwritten_count, unwritten_capacity, count;
++} variant_file = { .once = ONCE_FLAG_INIT };
++
++static struct dzn_variant_node **
++dzn_variant_bucket(const uint8_t *identity)
++{
++   uint32_t at;
++   memcpy(&at, identity, sizeof(at));
++   return &variant_file.buckets[at % DZN_VARIANT_BUCKETS];
++}
++
++/* Under the lock (or before anybody else can see the file). NULL when it is there or there are enough. */
++static struct dzn_variant_node *
++dzn_variant_insert(const struct dzn_variant_record *record)
++{
++   struct dzn_variant_node **bucket = dzn_variant_bucket(record->identity);
++   uint32_t same = 0;
++   for (struct dzn_variant_node *node = *bucket; node; node = node->next) {
++      if (memcmp(node->record.identity, record->identity, sizeof(record->identity)))
++         continue;
++      if (++same >= DZN_VARIANTS_KEPT || !memcmp(&node->record.key, &record->key, sizeof(record->key)))
++         return NULL;
++   }
++   struct dzn_variant_node *node = malloc(sizeof(*node));
++   if (!node)
++      return NULL;
++   node->record = *record;
++   node->next = *bucket;
++   *bucket = node;
++   variant_file.count++;
++   return node;
++}
++
++static int
++dzn_variant_writer(void *unused)
++{
++   (void)unused;
++   for (;;) {
++      Sleep(1000);
++      simple_mtx_lock(&variant_file.lock);
++      struct dzn_variant_node **nodes = variant_file.unwritten;
++      const uint32_t count = variant_file.unwritten_count;
++      variant_file.unwritten = NULL;
++      variant_file.unwritten_count = variant_file.unwritten_capacity = 0;
++      simple_mtx_unlock(&variant_file.lock);
++      for (uint32_t i = 0; i < count; i++)
++         fwrite(&nodes[i]->record, sizeof(nodes[i]->record), 1, variant_file.file);
++      if (count)
++         fflush(variant_file.file);
++      free(nodes);
++   }
++   return 0;
++}
++
++static void
++dzn_variant_file_open(void)
++{
++   simple_mtx_init(&variant_file.lock, mtx_plain);
++   char directory[MAX_PATH * 2], path[MAX_PATH * 2 + 32];
++   if (!uwp_get_cache_directory(directory, sizeof(directory)))
++      return;
++   snprintf(path, sizeof(path), "%s/dozen-variants-v%u.bin", directory, DZN_VARIANT_FILE_VERSION);
++   FILE *file = dzn_pso_lib_open(path, L"r+b");
++   if (!file)
++      file = dzn_pso_lib_open(path, L"w+b");
++   if (!file)
++      return;
++   struct dzn_variant_record *record = calloc(1, sizeof(*record));
++   int64_t at = 0;
++   /* A record cut off by a sudden end is the last one: the next goes over it. */
++   while (record && fread(record, sizeof(*record), 1, file) == 1 &&
++          record->magic == DZN_VARIANT_FILE_MAGIC && record->size == sizeof(*record)) {
++      uint8_t check[8];
++      dzn_dxil_check(&record->key, sizeof(record->key), check);
++      if (memcmp(check, record->check, sizeof(check)))
++         break;
++      dzn_variant_insert(record);
++      at += sizeof(*record);
++   }
++   free(record);
++   thrd_t writer;
++   if (_fseeki64(file, at, SEEK_SET) == 0) {
++      variant_file.file = file;
++      if (thrd_create(&writer, dzn_variant_writer, NULL) == thrd_success)
++         thrd_detach(writer);
++      else
++         variant_file.file = NULL;
++   }
++   debug_printf("DZN: %u pipeline states kept from before\n", variant_file.count);
++}
++
++static void
++dzn_variant_note(const struct dzn_graphics_pipeline *pipeline,
++                 const struct dzn_graphics_pipeline_variant_key *masked,
++                 const struct dzn_graphics_pipeline_variant_key *key)
++{
++   call_once(&variant_file.once, dzn_variant_file_open);
++   if (!variant_file.file || !pipeline->has_identity)
++      return;
++   struct dzn_variant_record *record = calloc(1, sizeof(*record));
++   if (!record)
++      return;
++   record->magic = DZN_VARIANT_FILE_MAGIC;
++   record->size = sizeof(*record);
++   memcpy(record->identity, pipeline->identity, sizeof(record->identity));
++   memcpy(&record->key, masked, sizeof(*masked));
++   /* Not part of the finished key, but what decides its strip cut value. */
++   record->key.extended.restart = key->extended.restart;
++   dzn_dxil_check(&record->key, sizeof(record->key), record->check);
++   simple_mtx_lock(&variant_file.lock);
++   struct dzn_variant_node *node = dzn_variant_insert(record);
++   if (node) {
++      if (variant_file.unwritten_count == variant_file.unwritten_capacity) {
++         const uint32_t capacity = MAX2(64, variant_file.unwritten_capacity * 2);
++         void *more = realloc(variant_file.unwritten, capacity * sizeof(*variant_file.unwritten));
++         if (more) {
++            variant_file.unwritten = more;
++            variant_file.unwritten_capacity = capacity;
++         }
++      }
++      if (variant_file.unwritten_count < variant_file.unwritten_capacity)
++         variant_file.unwritten[variant_file.unwritten_count++] = node;
++   }
++   simple_mtx_unlock(&variant_file.lock);
++   free(record);
++}
++
++/* The states noted for this pipeline, copied out: building takes a while. */
++static uint32_t
++dzn_variants_of(const struct dzn_graphics_pipeline *pipeline,
++                struct dzn_graphics_pipeline_variant_key *keys)
++{
++   call_once(&variant_file.once, dzn_variant_file_open);
++   if (!variant_file.file || !pipeline->has_identity)
++      return 0;
++   uint32_t count = 0;
++   simple_mtx_lock(&variant_file.lock);
++   for (struct dzn_variant_node *node = *dzn_variant_bucket(pipeline->identity);
++        node && count < DZN_VARIANTS_KEPT; node = node->next) {
++      if (!memcmp(node->record.identity, pipeline->identity, sizeof(node->record.identity)))
++         keys[count++] = node->record.key;
++   }
++   simple_mtx_unlock(&variant_file.lock);
++   return count;
++}
++#endif
++
  static ID3D12PipelineState *
  dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
 -                                const struct dzn_graphics_pipeline_variant_key *key)
@@ -1001,7 +1174,7 @@ index 548393b..9acf502 100644
  {
     if (!pipeline->variants)
        return pipeline->base.state;
-@@ -3913,6 +4257,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3913,6 +4430,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        }
     }
  
@@ -1010,7 +1183,7 @@ index 548393b..9acf502 100644
     struct hash_entry *he =
        _mesa_hash_table_search(pipeline->variants, &masked_key);
  
-@@ -3931,6 +4277,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3931,6 +4450,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        };
  
        memcpy(stream_buf, pipeline->templates.stream_buf, stream_desc.SizeInBytes);
@@ -1025,7 +1198,7 @@ index 548393b..9acf502 100644
  
        D3D12_INDEX_BUFFER_STRIP_CUT_VALUE *ib_strip_cut =
           dzn_graphics_pipeline_get_desc(pipeline, stream_buf, ib_strip_cut);
-@@ -4054,16 +4408,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4054,16 +4581,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -1057,7 +1230,7 @@ index 548393b..9acf502 100644
                 ralloc_free(variant);
                 return NULL;
              }
-@@ -4101,8 +4468,23 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4101,8 +4641,25 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           }
        }
  
@@ -1075,6 +1248,8 @@ index 548393b..9acf502 100644
 +                         "%u other variants of this one\n", at_draw ? "at the draw" : "ahead", (int)ms,
 +                         p_atomic_read(&at_draw_count), p_atomic_read(&early_count),
 +                         _mesa_hash_table_num_entries(pipeline->variants));
++         if (at_draw && SUCCEEDED(hres))
++            dzn_variant_note(pipeline, &masked_key, key);
 +      }
 +#endif
        free((void *)dynamic_vs.pShaderBytecode);
@@ -1082,7 +1257,7 @@ index 548393b..9acf502 100644
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
           ralloc_free(variant);
-@@ -4128,11 +4510,91 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4128,11 +4685,100 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
     if (!pipeline->variants)
        return pipeline->base.state;
     mtx_lock(&pipeline->variants_lock);
@@ -1169,13 +1344,22 @@ index 548393b..9acf502 100644
 +   dzn_graphics_pipeline_get_state_locked(pipeline, key, false);
 +   mtx_unlock(&pipeline->variants_lock);
 +   free(key);
++
++   struct dzn_graphics_pipeline_variant_key *keys = malloc(DZN_VARIANTS_KEPT * sizeof(*keys));
++   const uint32_t count = keys ? dzn_variants_of(pipeline, keys) : 0;
++   for (uint32_t i = 0; i < count; i++) {
++      mtx_lock(&pipeline->variants_lock);
++      dzn_graphics_pipeline_get_state_locked(pipeline, &keys[i], false);
++      mtx_unlock(&pipeline->variants_lock);
++   }
++   free(keys);
 +}
 +#endif
 +
  #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
  
  ID3D12CommandSignature *
-@@ -4529,7 +4991,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
+@@ -4529,7 +5175,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
        }
     }
  
@@ -1185,7 +1369,7 @@ index 548393b..9acf502 100644
        goto out;
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..c5ef3b3 100644
+index 1a0c087..5bdb5e4 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -1269,7 +1453,7 @@ index 1a0c087..c5ef3b3 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
-@@ -1280,11 +1318,19 @@ struct dzn_graphics_pipeline {
+@@ -1280,11 +1318,21 @@ struct dzn_graphics_pipeline {
     VkCullModeFlags static_cull_mode;
     bool use_gs_for_large_points;
     bool large_points_expanded;
@@ -1281,6 +1465,8 @@ index 1a0c087..c5ef3b3 100644
     nir_shader_compiler_options dynamic_vs_options;
 +#ifdef _XBOX_UWP
 +   uint8_t dynamic_vs_key[BLAKE3_KEY_LEN];
++   uint8_t identity[BLAKE3_KEY_LEN]; /* what it is made of, the same in every session */
++   bool has_identity;
 +#endif
     uint32_t input_count;
     uint32_t input_locations[D3D12_VS_INPUT_REGISTER_COUNT];
@@ -1291,7 +1477,7 @@ index 1a0c087..c5ef3b3 100644
     uint32_t so_strides[D3D12_SO_BUFFER_SLOT_COUNT];
     struct {
        unsigned count;
-@@ -1369,6 +1415,11 @@ struct dzn_graphics_pipeline {
+@@ -1369,6 +1417,11 @@ struct dzn_graphics_pipeline {
        struct {
           D3D12_SHADER_BYTECODE *bc;
           nir_shader *nir;

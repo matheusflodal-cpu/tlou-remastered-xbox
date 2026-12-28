@@ -1080,6 +1080,66 @@ static void install_cheats(Segment *segments, uint64_t count, uint64_t size) {
     }
 }
 
+#ifdef GOW3_UWP
+/* GOW3_TLOU_CHEATS=items,tools,devmenu: The Last of Us Remastered 1.11 (CUSA00552), from the GoldHEN cheat
+ * repository, by Celogamez: json/CUSA00552_01.11.json (https://github.com/GoldHEN/GoldHEN_Cheat_Repository).
+ * Off unless asked for; a site whose bytes are not the expected ones is left alone. */
+static int cheat_site(Segment *segments, uint64_t count, uint64_t at, const void *expected, uint64_t length) {
+    return mapped(segments, count, at, length) && !memcmp(image + at, expected, length);
+}
+static void install_tlou_cheats(Segment *segments, uint64_t count) {
+    const char *list = getenv("GOW3_TLOU_CHEATS");
+    if (!list || !*list) return;
+    if (strstr(list, "items")) {
+        /* Parts, skills and items become 999 when used: mov word [rdi+r8*2+0xf4],ax -> the constant,
+         * three bytes longer, so in a stub. */
+        static const unsigned char site[] = {0x66,0x42,0x89,0x84,0x47,0xf4,0,0,0};
+        static const unsigned char body[] = {0x66,0x42,0xc7,0x84,0x47,0xf4,0,0,0,0xe7,0x03,0xe9};
+        const uint64_t at = 0x894dc;
+        int ok = cheat_site(segments, count, at, site, sizeof(site));
+        if (ok) {
+            unsigned char *stub = allocate(page_size);
+            const int64_t there = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + at + 5);
+            const int64_t back = -there + (int64_t)sizeof(site) - 5 - (int64_t)sizeof(body) - 4;
+            ok = there >= INT32_MIN && there <= INT32_MAX && back >= INT32_MIN && back <= INT32_MAX;
+            if (ok) {
+                const int32_t to = (int32_t)there, from = (int32_t)back;
+                memcpy(stub, body, sizeof(body));
+                memcpy(stub + sizeof(body), &from, 4);
+                protect(stub, page_size, 5);
+                image[at] = 0xe9;
+                memcpy(image + at + 1, &to, 4);
+                memset(image + at + 5, 0x90, sizeof(site) - 5);
+            }
+        }
+        printf("Cheats: parts, skills and items 999 on use: %s\n", ok ? "on" : "not possible with this eboot.bin");
+    }
+    if (strstr(list, "tools")) {
+        /* inc dword [rbx+rax*4+...] of the tool level -> a call to code put into the padding before it. */
+        static const unsigned char site[] = {0xff,0x84,0xbb,0x48,0x64,0x01,0x00};
+        static const unsigned char call[] = {0xe8,0x1b,0xfd,0xff,0xff,0x90,0x90};
+        static const unsigned char body[] = {0xc7,0x84,0xbb,0x48,0x64,0x01,0x00,0x05,0,0,0,0xc3};
+        const uint64_t at = 0x68742, room = 0x68462;
+        int ok = cheat_site(segments, count, at, site, sizeof(site)) && mapped(segments, count, room, 14);
+        for (unsigned i = 0; ok && i < 14; ++i) ok = image[room + i] == 0x90 || image[room + i] == 0xcc;
+        if (ok) {
+            memcpy(image + room, body, sizeof(body));
+            memcpy(image + at, call, sizeof(call));
+        }
+        printf("Cheats: tools level 5 when gained: %s\n", ok ? "on" : "not possible with this eboot.bin");
+    }
+    if (strstr(list, "devmenu")) {
+        /* cmp byte [rcx+0x2e81],0 -> mov byte [rcx+0x2e81],1 (the original's stub did no more). */
+        static const unsigned char site[] = {0x80,0xb9,0x81,0x2e,0,0,0};
+        static const unsigned char body[] = {0xc6,0x81,0x81,0x2e,0,0,1};
+        const uint64_t at = 0x4108;
+        const int ok = cheat_site(segments, count, at, site, sizeof(site));
+        if (ok) memcpy(image + at, body, sizeof(body));
+        printf("Cheats: the game's developer menu: %s\n", ok ? "on" : "not possible with this eboot.bin");
+    }
+}
+#endif
+
 /* Damage hook for the enemy health bar (src/actor_hook.h). Always
  * installed when the code matches: it only records values; the overlay decides what to show. */
 static void install_actor_watch(Segment *segments, uint64_t count, uint64_t size) {
@@ -1694,6 +1754,9 @@ int main(int argc, char **argv) {
         install_actor_watch(segments, ns, size);
         install_stat_multipliers(segments, ns, size);
     }
+#ifdef GOW3_UWP
+    install_tlou_cheats(segments, ns);
+#endif
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
