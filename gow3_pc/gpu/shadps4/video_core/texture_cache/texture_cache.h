@@ -132,6 +132,9 @@ public:
     /// mip and layer with guest memory (1D thin tiling). Reports to the log; returns the array textures and
     /// the wrong ones.
     std::vector<DebugImage> DebugCheckImages();
+    /// PixelProbe's experiments: 0 every remembered lookup is made again, 1 also new views, 2 the
+    /// reflection arrays (several layers, block compressed) are made anew.
+    void DebugRefresh(int what);
     bool DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes, std::string& layout);
 
     /// Marks an image as dirty if it exists at the provided address.

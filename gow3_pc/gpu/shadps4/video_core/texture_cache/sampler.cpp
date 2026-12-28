@@ -15,8 +15,10 @@ namespace VideoCore {
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
                  const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth, float extra_lod_bias) {
     using namespace Vulkan;
+    // PixelProbe's experiments: 1 no anisotropy, 2 no level past 2, 16 + n level n alone.
     const int experiment = is_depth ? 0 : sampler_experiment.load();
-    const bool anisotropy_enable = experiment != 1 && experiment != 3 && instance.IsAnisotropicFilteringSupported() &&
+    const float lod = experiment >= 16 ? float(experiment - 16) : -1.0f;
+    const bool anisotropy_enable = experiment != 1 && instance.IsAnisotropicFilteringSupported() &&
                                    (AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
                                     AmdGpu::IsAnisoFilter(sampler.xy_min_filter));
     const float max_anisotropy =
@@ -117,9 +119,9 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         .compareOp = sampler_compare_override == 1   ? vk::CompareOp::eNever
                      : sampler_compare_override == 2 ? vk::CompareOp::eAlways
                                                       : LiverpoolToVK::DepthCompare(sampler.depth_compare_func),
-        .minLod = experiment == 3 ? 4.0f : sampler.MinLod(),
+        .minLod = lod >= 0.0f ? lod : sampler.MinLod(),
         .maxLod = experiment == 2   ? std::min(sampler.MaxLod(), std::max(sampler.MinLod(), 2.0f))
-                  : experiment == 3 ? std::max(sampler.MaxLod(), 4.0f)
+                  : lod >= 0.0f     ? lod
                                     : sampler.MaxLod(),
         .borderColor = border_color,
         .unnormalizedCoordinates = false, // Handled in shader due to Vulkan limitations.

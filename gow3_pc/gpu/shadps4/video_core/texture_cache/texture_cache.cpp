@@ -615,6 +615,37 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     });
 }
 
+void TextureCache::DebugRefresh(int what) {
+    std::scoped_lock lock{mutex};
+    std::vector<ImageId> anew;
+    for (u32 index = 0; index < slot_images.capacity() && what > 0; ++index) {
+        ImageId id{};
+        id.index = index;
+        if (!slot_images.is_allocated(id)) {
+            continue;
+        }
+        Image& image = slot_images[id];
+        if (False(image.flags & ImageFlagBits::Registered) ||
+            True(image.flags & ImageFlagBits::GpuModified) || !image.info.props.is_block ||
+            image.info.resources.layers < 2) {
+            continue;
+        }
+        if (what == 2) {
+            anew.push_back(id);
+            continue;
+        }
+        // The old views stay alive (a few, once per probe).
+        image.backing->image_view_infos.clear();
+        image.backing->image_view_ids.clear();
+        image.backing->last_view = 0;
+    }
+    ++registry_generation;
+    for (const ImageId id : anew) {
+        FreeImage(id);
+    }
+    std::printf("Pixel probe: refresh %d, %zu images made anew\n", what, anew.size());
+}
+
 std::vector<TextureCache::DebugImage> TextureCache::DebugCheckImages() {
     std::vector<ImageId> ids, others;
     for (u32 index = 0; index < slot_images.capacity(); ++index) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "video_core/renderer_vulkan/vk_pixel_probe.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +69,7 @@ std::chrono::steady_clock::time_point first_draw;
 u64 done_tick;
 std::atomic<int> writer_state{0}; ///< 1 writing, 2 written
 std::chrono::steady_clock::time_point mode_since;
+size_t experiment;
 std::vector<std::pair<VideoCore::ImageId, VAddr>> scene_images;
 enum { Idle, Recording, Waiting, Experiments, Writing } stage = Idle;
 
@@ -261,8 +264,8 @@ void PixelProbe::Dispatch(u64 cs_hash) {
     }
 }
 
-bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
-                      const CheckImages& check) {
+void PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
+                      const CheckImages& check, const Refresh& refresh) {
     using namespace std::chrono_literals;
     const auto now = std::chrono::steady_clock::now();
     const auto device = instance.GetDevice();
@@ -271,12 +274,12 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
         static const char* trigger = std::getenv("GOW3_PROBE_FILE");
         static auto polled = now;
         if (!trigger || !trigger[0] || now - polled < 250ms) {
-            return false;
+            return;
         }
         polled = now;
         std::error_code ec;
         if (!std::filesystem::exists(trigger, ec)) {
-            return false;
+            return;
         }
         std::filesystem::remove(trigger, ec);
         if (!pool) {
@@ -284,7 +287,7 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
                 {.queryType = vk::QueryType::eOcclusion, .queryCount = MaxDraws});
             if (created.result != vk::Result::eSuccess) {
                 std::printf("Pixel probe: no query pool\n");
-                return false;
+                return;
             }
             pool = std::move(created.value);
         }
@@ -295,21 +298,21 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
         active.store(true, std::memory_order_relaxed);
         FrameCapture::Request();
         std::printf("Pixel probe: started\n");
-        return false;
+        return;
     }
     case Recording:
         // Long enough for a whole frame, whichever submission it began in.
         if (session->draws.empty() ||
             (now - first_draw < 200ms && session->draws.size() < MaxDraws)) {
-            return false;
+            return;
         }
         active.store(false, std::memory_order_relaxed);
         done_tick = scheduler.CurrentTick();
         stage = Waiting;
-        return false;
+        return;
     case Waiting:
         if (done_tick >= scheduler.CurrentTick() || !scheduler.IsFree(done_tick)) {
-            return false;
+            return;
         }
         for (u32 i = 0; i < session->draws.size(); ++i) {
             u64 samples = 0;
@@ -318,11 +321,63 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
                 session->draws[i].samples = samples;
             }
         }
+        // The light picture first, then the experiments, a few frames each: the player stands still.
+        scene_images.clear();
+        for (auto d = session->draws.rbegin(); d != session->draws.rend(); ++d) {
+            if (!d->samples) {
+                continue;
+            }
+            for (const auto& [id, address] : d->images) {
+                const auto same = [&](const auto& other) { return other.second == address; };
+                const bool sampled = std::ranges::any_of(d->textures, [&](const Texture& t) {
+                    return t.info.guest_address == address;
+                });
+                if (!sampled && std::ranges::none_of(scene_images, same)) {
+                    scene_images.emplace_back(id, address);
+                }
+            }
+        }
+        experiment = 0;
+        mode_since = now;
+        stage = Experiments;
+        return;
+    case Experiments: {
+        // The same picture with other samplers, lookups, views and textures: which of them cures it.
+        struct Experiment {
+            const char* name;
+            int sampler, refresh;
+        };
+        static constexpr std::array list{
+            Experiment{"0_as_is", 0, -1},      Experiment{"1_no_aniso", 1, -1},
+            Experiment{"2_max_lod2", 2, -1},   Experiment{"3_lod0", 16, -1},
+            Experiment{"4_lod3", 19, -1},      Experiment{"5_lod5", 21, -1},
+            Experiment{"6_lod7", 23, -1},      Experiment{"7_as_is", 0, -1},
+            Experiment{"8_lookups", 0, 0},     Experiment{"9_views", 0, 1},
+            Experiment{"A_images", 0, 2},      Experiment{"B_as_is", 0, -1},
+        };
+        if (now - mode_since < 200ms) {
+            return;
+        }
+        for (const auto& [id, address] : scene_images) {
+            Session::Readback r{.name = fmt::format("mode{}_{:x}.bin", list[experiment].name, address)};
+            if (read(id, address, r.bytes, r.layout) &&
+                r.layout.find("16Sfloat 1920x1080") != std::string::npos) {
+                session->readbacks.push_back(std::move(r));
+            }
+        }
+        if (++experiment < list.size()) {
+            VideoCore::sampler_experiment.store(list[experiment].sampler);
+            if (list[experiment].refresh >= 0) {
+                refresh(list[experiment].refresh);
+            }
+            mode_since = std::chrono::steady_clock::now();
+            return;
+        }
+        VideoCore::sampler_experiment.store(0);
         {
             // The same images on the GPU: with the bytes above it shows which side is wrong.
             std::set<VAddr> seen;
             u64 total = 0;
-            scene_images.clear();
             for (auto d = session->draws.rbegin(); d != session->draws.rend(); ++d) {
                 for (const auto& [id, address] : d->images) {
                     if (!d->samples || total > (48ull << 20) || !seen.insert(address).second) {
@@ -331,9 +386,6 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
                     Session::Readback r{.name = fmt::format("gpu_{:x}.bin", address)};
                     if (read(id, address, r.bytes, r.layout)) {
                         total += r.bytes.size();
-                        if (r.layout.find("16Sfloat 1920x1080") != std::string::npos) {
-                            scene_images.emplace_back(id, address);
-                        }
                         session->readbacks.push_back(std::move(r));
                     }
                 }
@@ -342,39 +394,17 @@ bool PixelProbe::Poll(const Instance& instance, Scheduler& scheduler, const Read
         for (auto& [name, bytes] : check()) {
             session->readbacks.push_back({.name = std::move(name), .layout = "checked", .bytes = std::move(bytes)});
         }
-        VideoCore::sampler_experiment.store(1);
-        mode_since = now;
-        stage = Experiments;
-        return false;
-    case Experiments: {
-        // The same picture with other samplers: which of them makes the defect.
-        if (now - mode_since < 1500ms) {
-            return false;
-        }
-        const int mode = VideoCore::sampler_experiment.load();
-        for (const auto& [id, address] : scene_images) {
-            Session::Readback r{.name = fmt::format("mode{}_{:x}.bin", mode, address)};
-            if (read(id, address, r.bytes, r.layout)) {
-                session->readbacks.push_back(std::move(r));
-            }
-        }
-        VideoCore::sampler_experiment.store(mode < 3 ? (mode ? mode + 1 : 0) : 0);
-        mode_since = now;
-        if (mode != 0) {
-            return false;
-        }
         writer_state.store(1, std::memory_order_relaxed);
         std::thread(Write, std::move(session)).detach();
         stage = Writing;
-        return false;
+        return;
     }
     case Writing:
         if (writer_state.load(std::memory_order_acquire) == 2) {
             stage = Idle;
         }
-        return false;
+        return;
     }
-    return false;
 }
 
 } // namespace Vulkan

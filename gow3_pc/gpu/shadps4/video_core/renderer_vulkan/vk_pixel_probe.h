@@ -48,9 +48,11 @@ public:
     using ReadImage = std::function<bool(VideoCore::ImageId, VAddr, std::vector<u8>&, std::string&)>;
     /// Named blobs of the textures that were compared with guest memory.
     using CheckImages = std::function<std::vector<std::pair<std::string, std::vector<u8>>>()>;
-    /// Once per guest submission, with nothing left to record. True: read all textures again.
-    static bool Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
-                     const CheckImages& check);
+    /// TextureCache::DebugRefresh.
+    using Refresh = std::function<void(int)>;
+    /// Once per guest submission, with nothing left to record.
+    static void Poll(const Instance& instance, Scheduler& scheduler, const ReadImage& read,
+                     const CheckImages& check, const Refresh& refresh);
 
 private:
     static inline std::atomic<bool> active{false};

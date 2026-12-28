@@ -3584,7 +3584,7 @@ void Rasterizer::OnSubmit() {
         std::filesystem::remove(retexture, ec);
         std::printf("Texture cache: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
     }
-    if (PixelProbe::Poll(instance, scheduler,
+    PixelProbe::Poll(instance, scheduler,
                          [this](VideoCore::ImageId id, VAddr address, std::vector<u8>& bytes,
                                 std::string& layout) {
                              return texture_cache.DebugReadImage(id, address, bytes, layout);
@@ -3599,9 +3599,8 @@ void Rasterizer::OnSubmit() {
                                  blobs.emplace_back(image.name + "_guest.bin", std::move(image.guest));
                              }
                              return blobs;
-                         })) {
-        std::printf("Pixel probe: %zu textures marked for re-upload\n", texture_cache.DebugInvalidateAll());
-    }
+                         },
+                         [this](int what) { texture_cache.DebugRefresh(what); });
     texture_cache.RunGarbageCollector();
     runtime.TickFrame();
     // gow3 statistics: container sizes, to find what grows while the frame rate falls.
