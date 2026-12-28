@@ -762,6 +762,7 @@ struct NativeStates {
     struct Entry {
         std::vector<u8> key_blob;
         std::shared_ptr<const SavedDrawState> state;
+        u64 named = 0; ///< the hash its record has: another one when it counted stray bits
     };
     static constexpr u32 Magic = 0x534e3347u, Version = 1u, RecordMagic = 0x44524f43u;
     /// Built whole during the warm-up: the ones used last. The console has no memory for all of them.
@@ -775,7 +776,10 @@ struct NativeStates {
     std::vector<u8> pending;
     std::filesystem::path file;
     std::atomic<u32> noted{0}, written{0}, errors{0}, built{0}, no_memory{0}, without_file{0};
-    std::atomic<u32> registered{0}, registered_again{0};
+    std::atomic<u32> registered{0}, registered_again{0}, renamed_keys{0};
+    /// Blobs written under a name that counted stray bits: their names now (under `mutex`).
+    std::unordered_map<std::string, std::string> renamed;
+    std::unordered_set<u64> claimed; ///< pipelines a reader has taken (under `mutex`)
 };
 NativeStates& Native() {
     static auto* states = new NativeStates; // its thread outlives the exit
@@ -825,6 +829,17 @@ void AppendNativeState(u64 hash, std::vector<u8> key_blob, const SavedDrawState&
     PutBytes(native.pending, &checksum, sizeof(checksum));
     PutBytes(native.pending, payload.data(), payload.size());
     native.cv.notify_one();
+}
+
+/// Clears the stray bits of the key in a graphics pipeline's blob and returns the hash it is found by.
+u64 CleanKeyBlob(std::vector<u8>& blob) {
+    constexpr size_t at = 2 * sizeof(u32); // version, kind
+    if (blob.size() < at + sizeof(GraphicsPipelineKey::Words)) {
+        return 0;
+    }
+    const auto words = GraphicsPipelineKey::Used(blob.data() + at);
+    std::memcpy(blob.data() + at, words.data(), sizeof(words));
+    return XXH3_64bits(words.data(), sizeof(words));
 }
 
 /// Reads the file (dropping a record cut short by a sudden end and all after it), then starts the writer.
@@ -896,6 +911,13 @@ void LoadNativeStates() {
                 continue;
             }
             entry.state = std::move(state);
+            entry.named = hash;
+            if (!entry.key_blob.empty()) {
+                hash = CleanKeyBlob(entry.key_blob);
+                if (hash != entry.named) {
+                    native.entries.insert_or_assign(entry.named, entry); // its file may have that name
+                }
+            }
             native.known.insert(hash);
             native.entries.insert_or_assign(hash, std::move(entry));
         }
@@ -945,10 +967,10 @@ void ReportNativeStates() {
     auto& native = Native();
     std::printf("Native states: %u noted, %u writes, %u failed; at the start %u pipelines built whole, %u "
                 "not for want of memory, %u had no key file; pipelines made this session %u, %u of them "
-                "known before; cache files written %u, failed %u\n",
+                "known before; %u blobs renamed; cache files written %u, failed %u\n",
                 native.noted.load(), native.written.load(), native.errors.load(), native.built.load(),
                 native.no_memory.load(), native.without_file.load(), native.registered.load(),
-                native.registered_again.load(), Storage::writes_done.load(),
+                native.registered_again.load(), native.renamed_keys.load(), Storage::writes_done.load(),
                 Storage::writes_failed.load());
 }
 #endif
@@ -1387,13 +1409,17 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
 void GraphicsPipelineKey::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer key{ar};
 
-    key.Write(this, sizeof(*this));
+    const auto words = Used(this);
+    key.Write(words.data(), sizeof(words));
 }
 
 bool GraphicsPipelineKey::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader key{ar};
 
-    key.Read(this, sizeof(*this));
+    Words words;
+    key.Read(words.data(), sizeof(words));
+    words = Used(words.data());
+    std::memcpy(static_cast<void*>(this), words.data(), sizeof(words));
     return true;
 }
 
@@ -1793,7 +1819,11 @@ bool PipelineCache::StartBackgroundWarmUp() {
             const std::unordered_set<std::string> with_file{names.begin(), names.end()};
             for (const auto& [hash, entry] : native.entries) {
                 if (auto name = fmt::format("g_{:#018x}", hash);
-                    !entry.key_blob.empty() && !with_file.contains(name)) {
+                    !entry.key_blob.empty() && !with_file.contains(name) &&
+                    (hash == entry.named ||
+                     (!with_file.contains(fmt::format("g_{:#018x}", entry.named)) &&
+                      XXH3_64bits(entry.key_blob.data() + 8, sizeof(GraphicsPipelineKey::Words)) ==
+                          hash))) {
                     names.push_back(std::move(name));
                     ++native.without_file;
                 }
@@ -1868,6 +1898,34 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
         if (data.empty())
 #endif
             db.Load(Storage::BlobType::PipelineKey, warm.order[i], data);
+#ifdef GOW3_UWP
+        // Earlier builds named a blob by a hash that counted stray bits: moved to its name now.
+        u32 kind[2] = {};
+        std::memcpy(kind, data.data(), std::min(data.size(), sizeof(kind)));
+        if (const u64 named = GraphicsNameHash(warm.order[i]);
+            named && kind[0] == Serialization::PipelineKeyVersion && kind[1] == 0) {
+            auto& native = Native();
+            const u64 hash = CleanKeyBlob(data);
+            if (hash && hash != named) {
+                auto name = fmt::format("g_{:#018x}", hash);
+                if (!db.Exists(Storage::BlobType::PipelineKey, name)) {
+                    db.Save(Storage::BlobType::PipelineKey, name, std::vector<u8>(data));
+                }
+                db.Remove(Storage::BlobType::PipelineKey, warm.order[i]);
+                if (const auto it = native.entries.find(named); it != native.entries.end()) {
+                    AppendNativeState(hash, data, *it->second.state);
+                }
+                ++native.renamed_keys;
+                std::scoped_lock lock{native.mutex};
+                native.renamed.emplace(warm.order[i], std::move(name));
+            }
+            std::scoped_lock lock{native.mutex};
+            if (!native.claimed.insert(hash).second) {
+                warm.done.fetch_add(1, std::memory_order_relaxed); // the same under another name
+                continue;
+            }
+        }
+#endif
         if (!data.empty()) {
             // gow3: a damaged record is skipped; the reader keeps going.
             try {
@@ -2251,7 +2309,14 @@ void PipelineCache::SaveWarmupOrder() {
         }
     }
     u32 kept = 0;
-    for (const auto& name : previous_warm_order) {
+    for (const auto& previous : previous_warm_order) {
+        std::string_view name = previous;
+#ifdef GOW3_UWP
+        // (The warm-up is over: nothing is added to it now.)
+        if (const auto it = Native().renamed.find(previous); it != Native().renamed.end()) {
+            name = it->second;
+        }
+#endif
         if (listed.insert(name).second) {
             text += name;
             text += '\n';

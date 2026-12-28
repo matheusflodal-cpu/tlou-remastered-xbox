@@ -64,13 +64,54 @@ struct GraphicsPipelineKey {
         std::memset(this, 0, sizeof(*this));
     }
 
+    using Words = std::array<u64, 44>;
+    /// The key's bytes without the bits that belong to no field. Those hold whatever was there (the
+    /// game's blend registers, a copy's leftovers): compared and hashed, one pipeline had several keys,
+    /// was built again for each, and the one loaded from the store was not found.
+    static Words Used(const void* key) noexcept;
+
     bool operator==(const GraphicsPipelineKey& key) const noexcept {
-        return std::memcmp(this, &key, sizeof(key)) == 0;
+        return Used(this) == Used(&key);
     }
 
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
+static_assert(sizeof(GraphicsPipelineKey) == sizeof(GraphicsPipelineKey::Words));
+static_assert(sizeof(Shader::PsColorBuffer) == 8 && sizeof(AmdGpu::CompMapping) == 4);
+
+namespace key_bits {
+constexpr GraphicsPipelineKey::Words UsedKeyBits() {
+    std::array<u32, sizeof(GraphicsPipelineKey) / 4> words{};
+    words.fill(~0u);
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        words[offsetof(GraphicsPipelineKey, color_buffers) / 4 + cb * 2] = (1u << 18) - 1;
+        words[offsetof(GraphicsPipelineKey, blend_controls) / 4 + cb] = ~(7u << 13);
+    }
+    words[offsetof(GraphicsPipelineKey, mrt_mask) / 4 - 1] = 0xffffu; // the last two color_samples
+    const size_t bits = offsetof(GraphicsPipelineKey, motion_vectors) / 4 + 1;
+    words[bits] = 0xfu;
+    words[bits + 1] = 0x3ffu;
+    words[bits + 2] = 0; // the end
+    GraphicsPipelineKey::Words mask{};
+    for (size_t i = 0; i < mask.size(); ++i) {
+        mask[i] = words[i * 2] | u64(words[i * 2 + 1]) << 32;
+    }
+    return mask;
+}
+static_assert(offsetof(GraphicsPipelineKey, motion_vectors) + 16 == sizeof(GraphicsPipelineKey));
+static_assert(offsetof(GraphicsPipelineKey, color_samples) + 10 == offsetof(GraphicsPipelineKey, mrt_mask));
+} // namespace key_bits
+
+inline GraphicsPipelineKey::Words GraphicsPipelineKey::Used(const void* key) noexcept {
+    static constexpr Words mask = key_bits::UsedKeyBits();
+    Words words;
+    std::memcpy(words.data(), key, sizeof(words));
+    for (size_t i = 0; i < words.size(); ++i) {
+        words[i] &= mask[i];
+    }
+    return words;
+}
 
 /// The dynamic state of the draw a pipeline is built for. The console's native pipelines hold it, and
 /// Dozen built every one at its first draw, on the recording thread, for up to half a second; told the
@@ -186,7 +227,8 @@ struct ClipDistanceShaderKey {
 template <>
 struct std::hash<Vulkan::GraphicsPipelineKey> {
     std::size_t operator()(const Vulkan::GraphicsPipelineKey& key) const noexcept {
-        return XXH3_64bits(&key, sizeof(key));
+        const auto words = Vulkan::GraphicsPipelineKey::Used(&key);
+        return XXH3_64bits(words.data(), sizeof(words));
     }
 };
 
