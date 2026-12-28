@@ -5396,10 +5396,30 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     return {arena, arena->Offset(device_addr)};
 }
 
-std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
+std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size,
+                                                                 bool block_compressed) {
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
     if (IsRegionGpuModified(device_addr, size)) {
-        return ObtainBuffer(device_addr, size, false);
+        // The game's shaders write no block-compressed texels: GPU bytes in such a texture's memory that no
+        // DMA copy put there are left over from what the memory held before (skinned vertices, say), and
+        // guest memory has the texture the game loaded since. Taken from the GPU they were the rainbow noise
+        // in reflection maps, until the area was loaded again.
+        const bool dma = dma_copied_ranges.Intersects(device_addr, size);
+        const bool from_guest = block_compressed && !dma;
+        static u32 noted = 0;
+        if (noted < 200) {
+            ++noted;
+            u64 bytes = 0;
+            gpu_modified_ranges.ForEachInRange(device_addr, size, [&](VAddr lo, VAddr hi) { bytes += hi - lo; });
+            std::printf("Image upload over GPU data: %#llx size %#x, %llu bytes written by the GPU%s%s; "
+                        "read from %s\n",
+                        static_cast<unsigned long long>(device_addr), size,
+                        static_cast<unsigned long long>(bytes), block_compressed ? ", block compressed" : "",
+                        dma ? ", DMA copy" : "", from_guest ? "guest memory" : "the GPU's copy");
+        }
+        if (!from_guest) {
+            return ObtainBuffer(device_addr, size, false);
+        }
     }
     const auto staging = staging_pool.Request(size, VideoCore::MemoryType::HostUncached,
                                               instance.StorageMinAlignment());

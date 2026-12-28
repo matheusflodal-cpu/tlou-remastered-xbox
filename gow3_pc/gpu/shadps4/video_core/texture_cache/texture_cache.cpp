@@ -1714,7 +1714,8 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     const auto [in_buffer, in_offset] =
-        buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+        buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size,
+                                          image.info.props.is_block);
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info,
                                                                image_copies);
 

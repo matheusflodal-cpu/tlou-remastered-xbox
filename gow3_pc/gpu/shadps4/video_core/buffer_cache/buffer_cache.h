@@ -351,7 +351,12 @@ public:
                                                              bool is_texel_buffer = false);
 
     /// Attempts to obtain a buffer without modifying the cache contents.
-    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
+    [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size,
+                                                                       bool block_compressed = false);
+    /// A copy made by the GPU alone: guest memory lacks these bytes.
+    void NoteDmaCopy(VAddr address, u64 size) {
+        dma_copied_ranges.Add(address, size);
+    }
 
     /// Return true when a region is modified from the CPU
     [[nodiscard]] bool IsRegionCpuModified(VAddr addr, size_t size);
@@ -487,6 +492,7 @@ private:
     int UseArenaForStatic(VAddr device_addr, u32 size);
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
+    RangeSet dma_copied_ranges;
     /// gow3: 64 KiB windows of the 40-bit guest address space a GPU write ever reached.
     static constexpr u64 GpuWindowBits = u64(1) << 24;
     std::unique_ptr<std::atomic<u64>[]> gpu_window_bits{new std::atomic<u64>[GpuWindowBits / 64]{}};
