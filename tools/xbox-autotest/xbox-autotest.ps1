@@ -76,7 +76,9 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
         $arguments += @('-F', "$name=@$name;type=application/octet-stream")
     }
     # Without waiting for "100 Continue": the portal can leave an upload hanging there.
-    if ($Form.Count) { $arguments += @('-H', 'Expect:') }
+    # Nor for an answer that never comes: the console installed a build in seconds and left the request
+    # open for minutes. No byte either way for 20 seconds ends it; TrySend then looks at what is installed.
+    if ($Form.Count) { $arguments += @('-H', 'Expect:', '--speed-limit', '1', '--speed-time', '20') }
     if ($Method -eq 'POST' -and !$Form.Count) { $arguments += @('-H', 'Content-Length: 0') }
     if ($script:Login) { $arguments += @('-K', '-') }
     $arguments += $url
@@ -96,7 +98,7 @@ function Portal([string]$Method, [string]$Path, $Values = @{}, [string]$OutFile 
 function Installed {
     $bases = if ($script:Base) { @($script:Base) } else { @('/api/app/packagemanager', '/api/appx/packagemanager') }
     foreach ($base in $bases) {
-        $answer = Portal GET "$base/packages"
+        $answer = Portal GET "$base/packages" -Seconds 20
         if ($answer.Status -eq 200 -and $answer.Data) {
             $script:Base = $base
             return @($answer.Data.InstalledPackages | Where-Object { ([string]$_.PackageFullName).Split('_')[0] -eq $App }) | Select-Object -First 1
@@ -142,13 +144,23 @@ function CopyProbe($Package, [string]$Folder) {
     Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
 }
 
+# The version just sent is the one installed.
+function HasVersion([string]$FileName) {
+    if ($FileName -notmatch '_(\d+\.\d+\.\d+\.\d+)_') { return $false }
+    $version = $Matches[1]
+    try { $package = Installed } catch { return $false }
+    return [bool]($package -and ([string]$package.PackageFullName).Split('_')[1] -eq $version)
+}
+
 function TrySend([string[]]$Files) {
     $answer = Portal POST "$script:Base/package" @{ package = [IO.Path]::GetFileName($Files[0]) } '' $Files 600
-    if ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status), curl $($answer.Curl)"; return $false }
+    if ($answer.Status -notin 200, 202, 204 -and $answer.Curl -eq 28) { Say '  sent; the Xbox gave no answer, looking at what is installed' }
+    elseif ($answer.Status -notin 200, 202, 204) { Say "  install request: HTTP $($answer.Status), curl $($answer.Curl)"; return $false }
     $limit = (Get-Date).AddMinutes(5)
     while ((Get-Date) -lt $limit) {
         Start-Sleep -Seconds 2
-        $state = Portal GET "$script:Base/state"
+        if (HasVersion ([IO.Path]::GetFileName($Files[0]))) { return $true }
+        $state = Portal GET "$script:Base/state" -Seconds 10
         if ($state.Status -eq 200 -and $state.Data) {
             if ($state.Data.Success -eq $false) { Say "  install failed: $($state.Data.CodeText) $($state.Data.Reason)"; return $false }
             return $true
