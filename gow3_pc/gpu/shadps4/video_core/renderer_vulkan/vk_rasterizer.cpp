@@ -6233,7 +6233,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         }
                     }
                     // Raw storage-buffer writes can also make an aliased cached image stale.
-                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size,
+                                                          IsCopyShader(stage.pgm_hash));
                     // The game's copy shaders move whole textures (streaming): guest memory still has
                     // what was there before, the GPU's copy is the texture.
                     if (IsCopyShader(stage.pgm_hash)) {
@@ -7614,7 +7615,7 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
             return;
         }
     }
-    texture_cache.InvalidateMemoryFromGPU(dst, num_bytes);
+    texture_cache.InvalidateMemoryFromGPU(dst, num_bytes, true);
     if (!dst_gds) {
         buffer_cache.NoteDmaCopy(dst, num_bytes);
     }

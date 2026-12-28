@@ -1305,6 +1305,49 @@ void SignalFlip(Vulkan::Rasterizer& rasterizer, const u8*) {
 void RunWriteData(Vulkan::Rasterizer& rasterizer, const u8* data) {
     const auto* header = reinterpret_cast<const PM4Header*>(data);
     const auto* write_data = reinterpret_cast<const PM4CmdWriteData*>(data);
+#ifdef GOW3_UWP
+    // The Last of Us writes its frame labels with WRITE_DATA: waiting here for the copies recorded before
+    // them was 11% of the draw recording thread. Like the other fences they are handed to the Vulkan
+    // recording thread, which writes them after those copies. Only labels (up to 16 bytes) in a page the
+    // GPU neither wrote nor has a current copy of: anything else may be data a later draw reads.
+    // GOW3_DEFER_WRITE_DATA=0: as before.
+    static const bool defer = [] {
+        const char* env = std::getenv("GOW3_DEFER_WRITE_DATA");
+        return !(env && env[0] == '0');
+    }();
+    {
+        const VAddr label = write_data->Address<VAddr>();
+        const u32 bytes = (header->type3.count.Value() - 2) * sizeof(u32);
+        auto& cache = rasterizer.GetBufferCache();
+        const VAddr page = label & ~VAddr{4095};
+        const bool small = bytes <= 16 && (label & 4095) + bytes <= 4096;
+        const bool deferred = defer && small && Vulkan::DrawPipe::OnStageB() &&
+                              !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences) &&
+                              !cache.IsRangeGpuWrittenShared(page, 4096) &&
+                              cache.IsRegionCpuModified(label, bytes);
+        static u32 noted[2]{};
+        if (noted[deferred]++ < 12) {
+            std::printf("Write data: %#llx, %u bytes, value %#x; %s\n",
+                        static_cast<unsigned long long>(label), bytes, write_data->data[0],
+                        deferred ? "handed to the recording thread" : "written here");
+        }
+        if (deferred) {
+            NoteOvertake(rasterizer, "write data (recorder)", label);
+            Gow3WriteLog::Note(label, write_data->data, bytes, Gow3WriteLog::WriteData);
+            Gow3WatchRange::Note("write data", 0, 0, label, bytes);
+            rasterizer.NoteLabelAfterDma(0);
+            std::array<u8, 16> value{};
+            std::memcpy(value.data(), write_data->data, bytes);
+            rasterizer.SignalAfterHostCopies([label, bytes, value] {
+                if (!Core::Memory::Instance()->TryWriteBacking(reinterpret_cast<void*>(label),
+                                                               value.data(), bytes)) {
+                    std::memcpy(reinterpret_cast<void*>(label), value.data(), bytes);
+                }
+            });
+            return;
+        }
+    }
+#endif
     // Copies deferred to the recording thread, and fences deferred to it (RecorderFences),
     // precede writes the guest sees.
     rasterizer.WaitHostCopies();

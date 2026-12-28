@@ -495,7 +495,7 @@ static bool ExecuteScalarCopyHLE(const Shader::Info& info, const AmdGpu::Compute
                 runtime.CopyBuffer(src_buffer, dst_buffer, copies);
                 // As the shader's storage write does (Rasterizer::BindBuffers): images aliasing
                 // the destination are stale now.
-                texture_cache.InvalidateMemoryFromGPU(dst_addr, size);
+                texture_cache.InvalidateMemoryFromGPU(dst_addr, size, true);
                 buffer_cache.NoteDmaCopy(dst_addr, size);
                 // Every 5 s while it happens: how many large copies took the transfer path.
                 static std::atomic<u32> transfers{0};

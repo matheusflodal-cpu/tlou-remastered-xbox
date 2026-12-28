@@ -135,7 +135,7 @@ public:
     bool DebugReadImage(ImageId image_id, VAddr address, std::vector<u8>& bytes, std::string& layout);
 
     /// Marks an image as dirty if it exists at the provided address.
-    void InvalidateMemoryFromGPU(VAddr address, size_t max_size);
+    void InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool copied = false);
 
     /// Evicts any images that overlap the unmapped range.
     void UnmapMemory(VAddr cpu_addr, size_t size);

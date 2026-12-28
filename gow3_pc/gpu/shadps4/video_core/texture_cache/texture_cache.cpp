@@ -781,7 +781,7 @@ size_t TextureCache::DebugInvalidateAll() {
     return count;
 }
 
-void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
+void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool copied) {
     // Partial buffer writes still need the image's untouched bytes in guest memory.
     ResolveReadbacks(address, max_size, true, ReadbackSource::GpuPartialWrite);
     std::scoped_lock lock{mutex};
@@ -789,7 +789,23 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
         // Only consider images that match base address.
         // TODO: Maybe also consider subresources
         if (image.info.guest_address != address) {
-            return;
+            // A copy moves whole blocks of textures (streaming): those further inside the block are new
+            // too, and one the block only partly covers has new mips. Kept as they were, they showed the
+            // texture that had been there: blue specks in reflections until the area was entered again.
+            if (!copied || True(image.flags & ImageFlagBits::GpuModified) || image.info.props.is_depth) {
+                return;
+            }
+            static u32 noted = 0;
+            if (False(image.flags & ImageFlagBits::GpuDirty) && noted++ < 200) {
+                std::printf("Copied over a texture inside: copy %#llx size %#llx, texture %#llx size %#x, "
+                            "%ux%u, %u layers, %u levels, %s\n",
+                            static_cast<unsigned long long>(address),
+                            static_cast<unsigned long long>(max_size),
+                            static_cast<unsigned long long>(image.info.guest_address),
+                            image.info.guest_size, image.info.size.width, image.info.size.height,
+                            image.info.resources.layers, image.info.resources.levels,
+                            vk::to_string(image.info.pixel_format).c_str());
+            }
         }
         // Ensure image is reuploaded when accessed again.
         InvalidateAlias(image);
