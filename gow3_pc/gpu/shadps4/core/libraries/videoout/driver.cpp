@@ -30,6 +30,7 @@
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/videoout/driver.h"
+#include "gow3_own_core.h"
 #include "gow3_profiler.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "imgui/renderer/imgui_core.h"
@@ -644,6 +645,9 @@ void VideoOutDriver::Flip(const Request& req) {
                         Gow3Stats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(Gow3Stats::reduced_draws.exchange(0)) / frames : 0.0,
                         frames ? double(Gow3Stats::scene_draws.exchange(0)) / frames : 0.0);
+#ifdef GOW3_UWP
+            Gow3OwnCore::Window(frames / window, draws_per_frame);
+#endif
             // gow3 20 Oct 2026: the presentation waits of the window (share of its wall time).
             std::printf("Presentation waits: frames %.1f%%, submit lock %.1f%%; swap thread acquire "
                         "%.1f%%, present %.1f%%\n",

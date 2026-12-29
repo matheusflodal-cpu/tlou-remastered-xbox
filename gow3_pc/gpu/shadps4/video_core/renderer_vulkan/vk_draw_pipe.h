@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdlib>
+#include "gow3_own_core.h"
 #include "gow3_threads.h"
 #include "gow3_profiler.h"
 
@@ -183,6 +184,9 @@ private:
 #ifdef _WIN32
         Gow3Profiler::Start(GetCurrentThreadId(), "draw recording thread");
         Gow3Threads::ApplyGpuThreadPriority("draw recording thread");
+#ifdef GOW3_UWP
+        Gow3OwnCore::Start();
+#endif
 #endif
         on_stage_b = true;
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);

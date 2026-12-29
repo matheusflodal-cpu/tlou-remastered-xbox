@@ -166,14 +166,79 @@ index 5a92ba0..a31fd98 100644
     return VK_SUCCESS;
  }
 diff --git a/src/microsoft/vulkan/dzn_descriptor_set.c b/src/microsoft/vulkan/dzn_descriptor_set.c
-index 9d96f3a..fb51650 100644
+index 9d96f3a..79b57e4 100644
 --- a/src/microsoft/vulkan/dzn_descriptor_set.c
 +++ b/src/microsoft/vulkan/dzn_descriptor_set.c
-@@ -1362,9 +1362,11 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+@@ -450,6 +450,9 @@ dzn_descriptor_set_layout_create(struct dzn_device *device,
+          for (uint32_t j = 0; j < pCreateInfo->bindingCount; j++) {
+             if (bindings[j].binding == binding) {
+                binfos[binding].flags = binding_flags->pBindingFlags[j];
++               if (binfos[binding].flags & (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
++                                            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT))
++                  device->late_descriptor_updates = true;
+                break;
+             }
+          }
+@@ -1243,7 +1246,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
+    if (!heap->device || !count)
+       return;
+    struct dzn_device *device = heap->device;
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    list_for_each_entry(struct dzn_descriptor_watch, watch, &heap->watches, source_link) {
+       uint32_t first = MAX2(offset, watch->source_offset);
+       uint32_t end = MIN2(offset + count, watch->source_offset + watch->count);
+@@ -1275,7 +1278,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
+          ID3D12Resource_Unmap(watch->metadata, 0, &written);
+       }
+    }
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ void
+@@ -1284,14 +1287,14 @@ dzn_cmd_buffer_clear_descriptor_watches(struct dzn_cmd_buffer *cmdbuf)
+    if (!cmdbuf->descriptor_watches.next)
+       return;
+    struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    list_for_each_entry_safe(struct dzn_descriptor_watch, watch, &cmdbuf->descriptor_watches, command_link) {
+       if (watch->source)
+          list_del(&watch->source_link);
+       list_del(&watch->command_link);
+       free(watch);
+    }
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ void
+@@ -1302,7 +1305,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
  {
     struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
-    mtx_lock(&device->descriptor_update_lock);
+    struct dzn_descriptor_heap *source = dzn_descriptor_set_heap(set, type);
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    dzn_descriptor_heap_copy_raw(device, destination, destination_offset, source,
+                                  set->heap_offsets[type], count, type);
+    dzn_descriptor_heap_apply_feedback(device, feedback_scope, destination, destination_offset,
+@@ -1352,7 +1355,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
+          list_addtail(&watch->command_link, &cmdbuf->descriptor_watches);
+       }
+    }
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ void
+@@ -1361,12 +1364,14 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+                                uint64_t metadata_offset)
+ {
+    struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
+-   mtx_lock(&device->descriptor_update_lock);
 -   void *mapped;
++   const bool locked = dzn_descriptor_lock(device);
 +   void *kept = cmdbuf->cur_upload_buf && cmdbuf->cur_upload_buf->res == metadata ?
 +      cmdbuf->cur_upload_buf->cpu : NULL;
 +   void *mapped = kept;
@@ -181,19 +246,234 @@ index 9d96f3a..fb51650 100644
 -   if (FAILED(ID3D12Resource_Map(metadata, 0, &read, &mapped))) {
 +   if (!kept && FAILED(ID3D12Resource_Map(metadata, 0, &read, &mapped))) {
        vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_MEMORY_MAP_FAILED);
-       mtx_unlock(&device->descriptor_update_lock);
+-      mtx_unlock(&device->descriptor_update_lock);
++      dzn_descriptor_unlock(device, locked);
        return;
-@@ -1392,7 +1394,8 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+    }
+    memcpy((char *)mapped + metadata_offset, heap->format_defaults + base, count * sizeof(uint32_t));
+@@ -1392,8 +1397,9 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
     }
     D3D12_RANGE written = {metadata_offset, raw_offset +
        (heap->raw_metadata ? count * sizeof(*heap->raw_metadata) : 0)};
 -   ID3D12Resource_Unmap(metadata, 0, &written);
+-   mtx_unlock(&device->descriptor_update_lock);
 +   if (!kept)
 +      ID3D12Resource_Unmap(metadata, 0, &written);
-    mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
  }
  
-@@ -2799,6 +2802,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
+ 
+@@ -1535,7 +1541,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
+                                        uint32_t desc_offset,
+                                        const struct dzn_sampler *sampler)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
+    if (device->dev11 && pdev->options14.AdvancedTextureOpsSupported)
+       ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
+@@ -1544,7 +1550,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
+       ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
+                                   dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
+    dzn_descriptor_heap_notify(heap, desc_offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void dzn_descriptor_heap_reset_raw(struct dzn_descriptor_heap *heap, uint32_t offset);
+@@ -1555,7 +1561,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
+                                     uint32_t offset, bool writable,
+                                     bool buffer)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    if (heap->feedback)
+       memset(&heap->feedback[offset], 0, sizeof(*heap->feedback));
+ 
+@@ -1591,7 +1597,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
+       ID3D12Device1_CreateShaderResourceView(device->dev, NULL, &desc, handle);
+    }
+    dzn_descriptor_heap_notify(heap, offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void
+@@ -1609,12 +1615,12 @@ dzn_descriptor_heap_sampler_metadata(struct dzn_descriptor_heap *heap, uint32_t
+ {
+    if (!heap->raw_metadata || offset == ~0u)
+       return;
+-   mtx_lock(&heap->device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(heap->device);
+    if (dummy)
+       dzn_descriptor_heap_write_null_desc(heap->device, heap, offset, false, true);
+    heap->raw_metadata[offset].sampler = *metadata;
+    dzn_descriptor_heap_notify(heap, offset, 1);
+-   mtx_unlock(&heap->device->descriptor_update_lock);
++   dzn_descriptor_unlock(heap->device, locked);
+ }
+ 
+ static void
+@@ -1693,7 +1699,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+                                           bool writeable, bool cube_as_2darray,
+                                           const struct dzn_image_view *iview, bool null_resource)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    if (heap->feedback)
+       memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
+ 
+@@ -1726,7 +1732,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+    }
+    if (!iview) {
+       dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, false);
+-      mtx_unlock(&device->descriptor_update_lock);
++      dzn_descriptor_unlock(device, locked);
+       return;
+    }
+ 
+@@ -1784,7 +1790,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+       ID3D12Device1_CreateShaderResourceView(device->dev, (null_resource || raw_only) ? NULL : image->res, &iview->srv_desc, view_handle);
+    }
+    dzn_descriptor_heap_notify(heap, desc_offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ void
+@@ -1794,7 +1800,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+                                            bool writeable,
+                                            const struct dzn_buffer_view *bview)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    dzn_descriptor_heap_reset_raw(heap, desc_offset);
+    if (heap->feedback)
+       memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
+@@ -1803,7 +1809,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+        bview ? dzn_format_defaults(bview->format, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) : 0;
+    if (!bview) {
+       dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, true);
+-      mtx_unlock(&device->descriptor_update_lock);
++      dzn_descriptor_unlock(device, locked);
+       return;
+    }
+ 
+@@ -1815,7 +1821,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+    else
+       ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
+    dzn_descriptor_heap_notify(heap, desc_offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ void
+@@ -1825,7 +1831,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+                                       bool writeable,
+                                       const struct dzn_buffer_desc *info)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    dzn_descriptor_heap_reset_raw(heap, desc_offset);
+    if (heap->feedback)
+       memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
+@@ -1838,7 +1844,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+       else
+          dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, true);
+       dzn_descriptor_heap_notify(heap, desc_offset, 1);
+-      mtx_unlock(&device->descriptor_update_lock);
++      dzn_descriptor_unlock(device, locked);
+       return;
+    }
+ 
+@@ -1883,7 +1889,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+       ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
+    }
+    dzn_descriptor_heap_notify(heap, desc_offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void
+@@ -2129,10 +2135,10 @@ dzn_descriptor_heap_copy(struct dzn_device *device, struct dzn_descriptor_heap *
+                          uint32_t destination_offset, const struct dzn_descriptor_heap *source,
+                          uint32_t source_offset, uint32_t count, D3D12_DESCRIPTOR_HEAP_TYPE type)
+ {
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    dzn_descriptor_heap_copy_raw(device, destination, destination_offset, source, source_offset, count, type);
+    dzn_descriptor_heap_notify(destination, destination_offset, count);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ struct dzn_descriptor_set_ptr {
+@@ -2335,13 +2341,13 @@ dzn_descriptor_heap_write_raw_image(struct dzn_device *device, struct dzn_descri
+    D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS,
+       .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+       .Buffer = {.NumElements = buffer ? image->raw->size / 4 : 1, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    ID3D12Device1_CreateUnorderedAccessView(device->dev, buffer ? buffer->res : NULL, NULL, &desc,
+       dzn_descriptor_heap_get_cpu_handle(heap, offset));
+    dzn_descriptor_heap_reset_raw(heap, offset);
+    heap->format_defaults[offset] = 0;
+    dzn_descriptor_heap_notify(heap, offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void
+@@ -2351,7 +2357,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
+ {
+    struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
+    DXGI_FORMAT format = iview ? dzn_image_get_integer_uav_format(pdev, iview->vk.format) : DXGI_FORMAT_UNKNOWN;
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC desc = iview ? iview->uav_desc :
+       (D3D12_UNORDERED_ACCESS_VIEW_DESC) {.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    desc.Format = format == DXGI_FORMAT_UNKNOWN ? DXGI_FORMAT_R32G32B32A32_UINT : format;
+@@ -2372,7 +2378,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
+    if (heap->feedback)
+       memset(&heap->feedback[offset], 0, sizeof(*heap->feedback));
+    dzn_descriptor_heap_notify(heap, offset, 1);
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void
+@@ -2408,7 +2414,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
+                dzn_descriptor_heap_write_integer_image(device, dzn_descriptor_set_heap(set, type),
+                   set->heap_offsets[type] + 2 * alt_heap_offset - heap_offset + mip, view, !valid);
+             if (!valid && iview) {
+-               mtx_lock(&device->descriptor_update_lock);
++               const bool locked = dzn_descriptor_lock(device);
+                dzn_descriptor_set_heap(set, type)->format_defaults[set->heap_offsets[type] + heap_offset + mip] =
+                   dzn_format_defaults(iview->vk.format, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+                if (alt_heap_offset != ~0)
+@@ -2417,7 +2423,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
+                dzn_descriptor_heap_notify(dzn_descriptor_set_heap(set, type), set->heap_offsets[type] + heap_offset + mip, 1);
+                if (alt_heap_offset != ~0)
+                   dzn_descriptor_heap_notify(dzn_descriptor_set_heap(set, type), set->heap_offsets[type] + alt_heap_offset + mip, 1);
+-               mtx_unlock(&device->descriptor_update_lock);
++               dzn_descriptor_unlock(device, locked);
+             }
+          }
+       }
+@@ -2469,10 +2475,10 @@ dzn_descriptor_set_image_layout(struct dzn_device *device, struct dzn_descriptor
+    struct dzn_descriptor_heap *heap = dzn_descriptor_set_heap(set, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    uint32_t count = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+       device->vk.enabled_extensions.AMD_shader_image_load_store_lod ? DZN_IMAGE_MIP_DESCRIPTORS : 1;
+-   mtx_lock(&device->descriptor_update_lock);
++   const bool locked = dzn_descriptor_lock(device);
+    for (uint32_t i = 0; i < count; i++)
+       heap->raw_descriptors[set->heap_offsets[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV] + heap_offset + i].layout = layout;
+-   mtx_unlock(&device->descriptor_update_lock);
++   dzn_descriptor_unlock(device, locked);
+ }
+ 
+ static void
+@@ -2799,6 +2805,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
     if (set->private_heaps) {
        dzn_foreach_pool_type(type)
           dzn_descriptor_heap_finish(&set->heaps[type]);
@@ -201,7 +481,17 @@ index 9d96f3a..fb51650 100644
     }
     vk_object_base_finish(&set->base);
     set->pool = NULL;
-@@ -3638,6 +3642,44 @@ dzn_UpdateDescriptorSets(VkDevice _device,
+@@ -3068,7 +3075,8 @@ dzn_ResetDescriptorPool(VkDevice device,
+ {
+    VK_FROM_HANDLE(dzn_descriptor_pool, pool, descriptorPool);
+ 
+-   for (uint32_t s = 0; s < pool->set_count; s++)
++   /* No live set above it (AllocateDescriptorSets, FreeDescriptorSets); as WWHD-UWP does. */
++   for (uint32_t s = 0; s < pool->used_set_count; s++)
+       dzn_descriptor_set_finish(&pool->sets[s]);
+ 
+    dzn_foreach_pool_type(type) {
+@@ -3638,6 +3646,44 @@ dzn_UpdateDescriptorSets(VkDevice _device,
        dzn_descriptor_set_copy(device, &pDescriptorCopies[i]);
  }
  
@@ -246,7 +536,7 @@ index 9d96f3a..fb51650 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
-@@ -3672,7 +3714,13 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3672,7 +3718,13 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
     if (total_push_descriptors > DZN_MAX_PUSH_DESCRIPTORS)
        return vk_error(device, VK_ERROR_OUT_OF_POOL_MEMORY);
  
@@ -261,7 +551,7 @@ index 9d96f3a..fb51650 100644
     VkDescriptorPoolSize pool_sizes[VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT + 1];
     uint32_t pool_size_count = 0;
     for (uint32_t type = 0; type < ARRAY_SIZE(descriptor_counts); type++) {
-@@ -3714,9 +3762,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3714,9 +3766,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
        if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
           return result;
     }
@@ -280,7 +570,7 @@ index 9d96f3a..fb51650 100644
     alloc_info.descriptorPool = pool;
     result = dzn_AllocateDescriptorSets(dzn_device_to_handle(device), &alloc_info, &set);
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..17ee511 100644
+index 23fa521..4174436 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
 @@ -1398,6 +1398,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
@@ -361,7 +651,7 @@ index 23fa521..17ee511 100644
  
     /* Must be done after vk_device_init() because this function memset(0) the
      * whole struct.
-@@ -3796,6 +3829,91 @@ dzn_device_memory_emit_address_binding_report(
+@@ -3796,6 +3829,93 @@ dzn_device_memory_emit_address_binding_report(
                               base_address, size, type);
  }
  
@@ -431,7 +721,9 @@ index 23fa521..17ee511 100644
 +                         DZN_MEMORY_CACHE_ENTRIES - 1);
 +   bool kept = false;
 +   simple_mtx_lock(&device->memory_cache.lock);
-+   if (device->memory_cache.count < DZN_MEMORY_CACHE_ENTRIES) {
++   /* Another thread may have kept memory since the trim above. */
++   if (device->memory_cache.count < DZN_MEMORY_CACHE_ENTRIES &&
++       device->memory_cache.bytes + mem->cache_desc.SizeInBytes <= DZN_MEMORY_CACHE_BYTES) {
 +      device->memory_cache.entries[device->memory_cache.count++] = (struct dzn_cached_memory) {
 +         .desc = mem->cache_desc,
 +         .buffer_flags = mem->cache_buffer_flags,
@@ -453,7 +745,7 @@ index 23fa521..17ee511 100644
  static void
  dzn_device_memory_destroy(struct dzn_device_memory *mem,
                            const VkAllocationCallbacks *pAllocator)
-@@ -3821,6 +3939,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+@@ -3821,6 +3941,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
     if (mem->map_res)
        ID3D12Resource_Release(mem->map_res);
  
@@ -464,7 +756,7 @@ index 23fa521..17ee511 100644
     if (mem->heap)
        ID3D12Heap_Release(mem->heap);
  
-@@ -4050,6 +4172,23 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4050,6 +4174,23 @@ dzn_device_memory_create(struct dzn_device *device,
  
     VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     HRESULT allocation_hr = S_OK;
@@ -488,7 +780,7 @@ index 23fa521..17ee511 100644
  
  #ifdef _WIN32
     HANDLE handle_from_name = NULL;
-@@ -4140,6 +4279,10 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4140,6 +4281,10 @@ dzn_device_memory_create(struct dzn_device *device,
               desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
              goto cleanup;
        }
@@ -499,7 +791,7 @@ index 23fa521..17ee511 100644
     } else if (image) {
        if (device->dev10 && image->castable_format_count > 0) {
           D3D12_RESOURCE_DESC1 desc = {
-@@ -4251,6 +4394,14 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4251,6 +4396,14 @@ dzn_device_memory_create(struct dzn_device *device,
     return VK_SUCCESS;
  
  cleanup:
@@ -514,7 +806,7 @@ index 23fa521..17ee511 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
-@@ -4846,8 +4997,18 @@ bool
+@@ -4846,8 +4999,18 @@ bool
  dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
                                  const D3D12_TEXTURE_COPY_LOCATION *loc)
  {
@@ -534,7 +826,7 @@ index 23fa521..17ee511 100644
            !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
  }
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..581ee13 100644
+index 548393b..9b4c673 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -547,7 +839,30 @@ index 548393b..581ee13 100644
  #include "util/u_debug.h"
  #include "vk_common_entrypoints.h"
  #ifdef _XBOX_UWP
-@@ -958,6 +960,11 @@ dzn_pipeline_get_nir_shader(struct dzn_device *device,
+@@ -610,7 +612,22 @@ dzn_create_pso(struct dzn_device *device, const D3D12_PIPELINE_STATE_STREAM_DESC
+                ID3D12PipelineState **out, bool at_draw)
+ {
+    const uint64_t diagnostic = DZN_COMPILE_BEGIN("pso");
++#ifdef _XBOX_UWP
++   /* The console's shader compiler takes few at a time: a pipeline a draw is waiting for goes before those
++    * built ahead (what xbased found on the same driver). */
++   static uint32_t wanted_now;
++   if (at_draw) {
++      p_atomic_inc(&wanted_now);
++   } else {
++      for (unsigned i = 0; i < 200 && p_atomic_read(&wanted_now); i++)
++         os_time_sleep(500);
++   }
++#endif
+    HRESULT result = dzn_create_pso_impl(device, desc, out, at_draw);
++#ifdef _XBOX_UWP
++   if (at_draw)
++      p_atomic_dec(&wanted_now);
++#endif
+    if (result == E_INVALIDARG)
+       dzn_diagnose_pso_stream(desc);
+    DZN_COMPILE_END(diagnostic, result);
+@@ -958,6 +975,11 @@ dzn_pipeline_get_nir_shader(struct dzn_device *device,
        container_of(device->vk.physical, struct dzn_physical_device, vk);
     struct spirv_to_nir_options spirv_opts =
        *dxil_spirv_nir_get_spirv_options();
@@ -559,7 +874,7 @@ index 548393b..581ee13 100644
     spirv_opts.amd_gcn_shader = device->vk.enabled_extensions.AMD_gcn_shader;
     spirv_opts.amd_trinary_minmax =
        device->vk.enabled_extensions.AMD_shader_trinary_minmax;
-@@ -1322,14 +1329,225 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
+@@ -1322,14 +1344,248 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
     return VK_SUCCESS;
  }
  
@@ -579,6 +894,7 @@ index 548393b..581ee13 100644
 +   int64_t offset;
 +   uint32_t size;
 +   uint8_t check[8];
++   bool damaged; /* its bytes were not what was written: the next store replaces it */
 +};
 +static struct {
 +   once_flag once;
@@ -629,6 +945,7 @@ index 548393b..581ee13 100644
 +   memcpy(entry->check, record->check, sizeof(entry->check));
 +   entry->offset = offset;
 +   entry->size = record->size;
++   entry->damaged = false;
 +   return true;
 +}
 +
@@ -708,23 +1025,42 @@ index 548393b..581ee13 100644
 +dzn_dxil_file_load(const uint8_t *key, D3D12_SHADER_BYTECODE *slot)
 +{
 +   bool loaded = false;
++   struct dzn_dxil_entry entry = {0};
 +   simple_mtx_lock(&dxil_file.lock);
-+   const struct dzn_dxil_entry *entry = dxil_file.capacity ? dzn_dxil_file_slot(key) : NULL;
-+   if (entry && entry->size) {
-+      void *code = malloc(entry->size);
-+      uint8_t check[8];
-+      if (code && _fseeki64(dxil_file.file, entry->offset, SEEK_SET) == 0 &&
-+          fread(code, 1, entry->size, dxil_file.file) == entry->size) {
-+         dzn_dxil_check(code, entry->size, check);
-+         loaded = !memcmp(check, entry->check, sizeof(check));
++   if (dxil_file.capacity)
++      entry = *dzn_dxil_file_slot(key);
++   simple_mtx_unlock(&dxil_file.lock);
++   if (entry.size && !entry.damaged) {
++      /* Only the reading itself under the lock: the threads that build pipelines all come through here. */
++      void *code = malloc(entry.size);
++      bool read = false;
++      if (code) {
++         simple_mtx_lock(&dxil_file.lock);
++         read = _fseeki64(dxil_file.file, entry.offset, SEEK_SET) == 0 &&
++                fread(code, 1, entry.size, dxil_file.file) == entry.size;
++         simple_mtx_unlock(&dxil_file.lock);
++      }
++      if (read) {
++         uint8_t check[8];
++         dzn_dxil_check(code, entry.size, check);
++         loaded = !memcmp(check, entry.check, sizeof(check));
 +      }
 +      if (loaded) {
 +         slot->pShaderBytecode = code;
-+         slot->BytecodeLength = entry->size;
++         slot->BytecodeLength = entry.size;
 +      } else {
 +         free(code);
 +      }
++      if (read && !loaded) {
++         simple_mtx_lock(&dxil_file.lock);
++         struct dzn_dxil_entry *now = dzn_dxil_file_slot(key);
++         if (now->size && now->offset == entry.offset)
++            now->damaged = true;
++         simple_mtx_unlock(&dxil_file.lock);
++         debug_printf("DZN: a shader of the DXIL file is damaged: translated again\n");
++      }
 +   }
++   simple_mtx_lock(&dxil_file.lock);
 +   const uint32_t total = loaded ? ++dxil_file.hits + dxil_file.misses : dxil_file.hits + ++dxil_file.misses;
 +   const uint32_t hits = dxil_file.hits;
 +   simple_mtx_unlock(&dxil_file.lock);
@@ -739,7 +1075,8 @@ index 548393b..581ee13 100644
 +   if (!dxil_file.file)
 +      return false;
 +   simple_mtx_lock(&dxil_file.lock);
-+   const bool has = dxil_file.capacity && dzn_dxil_file_slot(key)->size;
++   const struct dzn_dxil_entry *entry = dxil_file.capacity ? dzn_dxil_file_slot(key) : NULL;
++   const bool has = entry && entry->size && !entry->damaged;
 +   simple_mtx_unlock(&dxil_file.lock);
 +   return has;
 +}
@@ -753,8 +1090,9 @@ index 548393b..581ee13 100644
 +   memcpy(record.key, key, sizeof(record.key));
 +   dzn_dxil_check(slot->pShaderBytecode, record.size, record.check);
 +   simple_mtx_lock(&dxil_file.lock);
++   const struct dzn_dxil_entry *kept = dxil_file.capacity ? dzn_dxil_file_slot(key) : NULL;
 +   if (dxil_file.end < DZN_DXIL_FILE_MAX &&
-+       !(dxil_file.capacity && dzn_dxil_file_slot(key)->size) &&
++       !(kept && kept->size && !kept->damaged) &&
 +       _fseeki64(dxil_file.file, dxil_file.end, SEEK_SET) == 0 &&
 +       fwrite(&record, sizeof(record), 1, dxil_file.file) == 1 &&
 +       fwrite(slot->pShaderBytecode, 1, record.size, dxil_file.file) == record.size &&
@@ -786,7 +1124,7 @@ index 548393b..581ee13 100644
     const bool gated = uwp_shader_compile_begin();
  #endif
     DZN_COMPILE_PHASE("nir_prepare", nir->info.stage);
-@@ -1337,6 +1555,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
+@@ -1337,6 +1593,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
  #ifdef _XBOX_UWP
     if (gated)
        uwp_shader_compile_end();
@@ -795,7 +1133,7 @@ index 548393b..581ee13 100644
  #endif
     if (nir->allocation_failed)
        mesa_loge("[DozenShaderMemory] NIR worklist allocation failed stage=%u", nir->info.stage);
-@@ -2145,16 +2365,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2145,16 +2403,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              (uintptr_t)slot - (uintptr_t)out->pPipelineStateSubobjectStream;
        if (stage == MESA_SHADER_VERTEX &&
            (pipeline->extended_dynamic & DZN_DYNAMIC_VERTEX_INPUT)) {
@@ -827,7 +1165,7 @@ index 548393b..581ee13 100644
        if (ret != VK_SUCCESS)
           return ret;
  
-@@ -2181,6 +2410,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2181,6 +2448,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
     }
     if (last_nir && last_nir->xfb_info && last_nir->xfb_info->output_count) {
        const nir_xfb_info *xfb = last_nir->xfb_info;
@@ -838,7 +1176,7 @@ index 548393b..581ee13 100644
        uint32_t next_offset[D3D12_SO_BUFFER_SLOT_COUNT] = {0};
        uint32_t count = 0;
        for (uint32_t i = 0; i < xfb->output_count; i++) {
-@@ -2191,7 +2424,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2191,7 +2462,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           while (next_offset[buffer] < output->offset) {
              uint32_t gap = MIN2((output->offset - next_offset[buffer]) / 4, 4);
@@ -847,7 +1185,7 @@ index 548393b..581ee13 100644
                 return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
              pipeline->so_entries[count++] = (D3D12_SO_DECLARATION_ENTRY) {
                 .Stream = 0, .ComponentCount = gap, .OutputSlot = buffer,
-@@ -2206,7 +2439,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2206,7 +2477,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
                 break;
              }
           }
@@ -856,7 +1194,7 @@ index 548393b..581ee13 100644
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           const char *semantic = "TEXCOORD";
           uint32_t index = var->data.driver_location;
-@@ -3175,7 +3408,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3175,7 +3446,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     dzn_graphics_pipeline_cleanup_dxil_shaders(pipeline);
@@ -866,7 +1204,7 @@ index 548393b..581ee13 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
        if (pipeline->indirect_cmd_sigs[i])
-@@ -3188,6 +3422,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3188,6 +3460,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
     vk_free2(&pipeline->base.base.device->alloc, alloc, pipeline);
  }
  
@@ -881,7 +1219,7 @@ index 548393b..581ee13 100644
  static VkResult
  dzn_graphics_pipeline_create(struct dzn_device *device,
                               VkPipelineCache cache,
-@@ -3658,6 +3900,12 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+@@ -3658,6 +3938,12 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     ret = VK_SUCCESS;
@@ -894,7 +1232,7 @@ index 548393b..581ee13 100644
  
  out:
     if (ret != VK_SUCCESS) {
-@@ -3862,9 +4110,278 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+@@ -3862,9 +4148,278 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
        ds->StencilEnable = false;
  }
  
@@ -1174,7 +1512,7 @@ index 548393b..581ee13 100644
  {
     if (!pipeline->variants)
        return pipeline->base.state;
-@@ -3913,6 +4430,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3913,6 +4468,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        }
     }
  
@@ -1183,7 +1521,7 @@ index 548393b..581ee13 100644
     struct hash_entry *he =
        _mesa_hash_table_search(pipeline->variants, &masked_key);
  
-@@ -3931,6 +4450,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3931,6 +4488,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        };
  
        memcpy(stream_buf, pipeline->templates.stream_buf, stream_desc.SizeInBytes);
@@ -1198,7 +1536,7 @@ index 548393b..581ee13 100644
  
        D3D12_INDEX_BUFFER_STRIP_CUT_VALUE *ib_strip_cut =
           dzn_graphics_pipeline_get_desc(pipeline, stream_buf, ib_strip_cut);
-@@ -4054,16 +4581,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4054,16 +4619,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -1230,7 +1568,7 @@ index 548393b..581ee13 100644
                 ralloc_free(variant);
                 return NULL;
              }
-@@ -4101,8 +4641,25 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4101,8 +4679,25 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           }
        }
  
@@ -1257,7 +1595,7 @@ index 548393b..581ee13 100644
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
           ralloc_free(variant);
-@@ -4128,11 +4685,100 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4128,11 +4723,100 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
     if (!pipeline->variants)
        return pipeline->base.state;
     mtx_lock(&pipeline->variants_lock);
@@ -1359,7 +1697,7 @@ index 548393b..581ee13 100644
  #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
  
  ID3D12CommandSignature *
-@@ -4529,7 +5175,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
+@@ -4529,7 +5213,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
        }
     }
  
@@ -1369,7 +1707,7 @@ index 548393b..581ee13 100644
        goto out;
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..5bdb5e4 100644
+index 1a0c087..61a975f 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -1385,10 +1723,12 @@ index 1a0c087..5bdb5e4 100644
  void
  d3d12_enable_gpu_validation(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);
  
-@@ -372,7 +378,26 @@ struct dzn_device_descriptor_heap {
+@@ -372,7 +378,28 @@ struct dzn_device_descriptor_heap {
  struct dzn_device {
     struct vk_device vk;
     mtx_t descriptor_update_lock;
++   /* A set layout allows descriptors to be written after they were bound (dzn_descriptor_lock). */
++   bool late_descriptor_updates;
 +   /* Pools of finished command buffers, for later push descriptors. */
 +   struct util_dynarray push_pool_cache;
     struct list_head raw_image_backings;
@@ -1412,7 +1752,7 @@ index 1a0c087..5bdb5e4 100644
     bool raw_image_lowering;
     struct vk_device_extension_table enabled_extensions;
     struct vk_device_dispatch_table cmd_dispatch;
-@@ -465,6 +490,12 @@ struct dzn_device_memory {
+@@ -465,6 +492,12 @@ struct dzn_device_memory {
  
     ID3D12Heap *heap;
     VkDeviceSize size;
@@ -1425,7 +1765,7 @@ index 1a0c087..5bdb5e4 100644
     uint64_t memory_report_id;
     uint32_t heap_index;
     bool budget_accounted;
-@@ -706,6 +737,8 @@ struct dzn_internal_resource {
+@@ -706,6 +739,8 @@ struct dzn_internal_resource {
     ID3D12Resource *res;
     uint64_t size;
     D3D12_RESOURCE_STATES init_state;
@@ -1434,7 +1774,7 @@ index 1a0c087..5bdb5e4 100644
  };
  
  void dzn_device_internal_buf_pool_finish(struct dzn_device *device);
-@@ -992,6 +1025,8 @@ struct dzn_descriptor_pool {
+@@ -992,6 +1027,8 @@ struct dzn_descriptor_pool {
     uint32_t desc_count[NUM_POOL_TYPES];
     uint32_t used_desc_count[NUM_POOL_TYPES];
     uint32_t free_offset[NUM_POOL_TYPES];
@@ -1443,7 +1783,7 @@ index 1a0c087..5bdb5e4 100644
     struct {
        ID3D12Resource *buf;
        uint8_t *map;
-@@ -1173,6 +1208,9 @@ struct dzn_descriptor_update_template {
+@@ -1173,6 +1210,9 @@ struct dzn_descriptor_update_template {
     const struct dzn_descriptor_update_template_entry *entries;
  };
  
@@ -1453,7 +1793,7 @@ index 1a0c087..5bdb5e4 100644
  VkResult
  dzn_descriptor_set_push_allocate(struct dzn_device *device,
                                   const struct dzn_descriptor_set_layout *layout,
-@@ -1280,11 +1318,21 @@ struct dzn_graphics_pipeline {
+@@ -1280,11 +1320,21 @@ struct dzn_graphics_pipeline {
     VkCullModeFlags static_cull_mode;
     bool use_gs_for_large_points;
     bool large_points_expanded;
@@ -1477,7 +1817,7 @@ index 1a0c087..5bdb5e4 100644
     uint32_t so_strides[D3D12_SO_BUFFER_SLOT_COUNT];
     struct {
        unsigned count;
-@@ -1369,6 +1417,11 @@ struct dzn_graphics_pipeline {
+@@ -1369,6 +1419,11 @@ struct dzn_graphics_pipeline {
        struct {
           D3D12_SHADER_BYTECODE *bc;
           nir_shader *nir;
@@ -1489,6 +1829,32 @@ index 1a0c087..5bdb5e4 100644
        } shaders[MESA_VULKAN_SHADER_STAGES];
     } templates;
  
+@@ -1725,6 +1780,25 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
+ 
+ VK_DEFINE_HANDLE_CASTS(dzn_cmd_buffer, vk.base, VkCommandBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER)
+ VK_DEFINE_HANDLE_CASTS(dzn_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
++
++/* Writing a descriptor and binding its set are the application's to keep apart, unless a set layout allows
++ * writes after the binding (then watches exist) or raw images are in use. Without either, two threads
++ * writing descriptors of their own only stood in each other's way: 7% of the thread that replays commands. */
++static inline bool
++dzn_descriptor_lock(struct dzn_device *device)
++{
++   if (!device->late_descriptor_updates && !device->raw_image_lowering)
++      return false;
++   mtx_lock(&device->descriptor_update_lock);
++   return true;
++}
++
++static inline void
++dzn_descriptor_unlock(struct dzn_device *device, bool locked)
++{
++   if (locked)
++      mtx_unlock(&device->descriptor_update_lock);
++}
+ VK_DEFINE_HANDLE_CASTS(dzn_instance, vk.base, VkInstance, VK_OBJECT_TYPE_INSTANCE)
+ VK_DEFINE_HANDLE_CASTS(dzn_physical_device, vk.base, VkPhysicalDevice, VK_OBJECT_TYPE_PHYSICAL_DEVICE)
+ VK_DEFINE_HANDLE_CASTS(dzn_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
 diff --git a/src/microsoft/vulkan/dzn_util.c b/src/microsoft/vulkan/dzn_util.c
 index 011abb7..41a0d30 100644
 --- a/src/microsoft/vulkan/dzn_util.c
@@ -1571,7 +1937,7 @@ diff --git a/src/util/uwp_util.cpp b/src/util/uwp_util.cpp
        const auto limit = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit();
 -      return limit && (used >= limit || limit - used < (512ull << 20));
 +      const auto free = limit > used ? limit - used : 0;
-+      return !limit || free >= (900ull << 20) ? 8 : free >= (600ull << 20) ? 3 : free >= (420ull << 20) ? 2 : 1;
++      return !limit || free >= (900ull << 20) ? 8 : free >= (750ull << 20) ? 5 : free >= (600ull << 20) ? 3 : free >= (420ull << 20) ? 2 : 1;
     } catch (...) {
 -      return true;
 +      return 1;

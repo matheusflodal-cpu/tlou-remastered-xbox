@@ -427,7 +427,40 @@ static int uwp_backing_read(uintptr_t address,void *dest,uint64_t size) {
     ReleaseSRWLockExclusive(&uwp_commit_lock);
     return result;
 }
+/* A fence's few bytes on a page that is committed private memory: with the lock shared, so that the
+ * threads reading the game's memory do not wait out its system calls. One writer per window: they
+ * change the same protections. Nothing else changes them with the lock shared. */
+static SRWLOCK uwp_write_windows[64];
+static int uwp_backing_write_small(uintptr_t address,const void *source,uint64_t size) {
+    const uintptr_t subpage=address&~(uintptr_t)4095;
+    if(!size || size>64 || address+size>subpage+4096) return 0;
+    int done=0;
+    AcquireSRWLockShared(&uwp_commit_lock);
+    const UwpPage *page=uwp_page(address);
+    if(page && page->mapped && page->kind==1 && page->committed) {
+        const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+        if(!physical->disk && !physical->section) {
+            SRWLOCK *window=&uwp_write_windows[(address/PAGE)%64];
+            AcquireSRWLockExclusive(window);
+            MEMORY_BASIC_INFORMATION info; DWORD old;
+            if(VirtualQuery((void *)subpage,&info,sizeof(info)) && info.State==MEM_COMMIT) {
+                const int change=!uwp_same_prot(info.Protect,PAGE_READWRITE) && info.Protect!=PAGE_EXECUTE_READWRITE;
+                if(!change || VirtualProtect((void *)subpage,4096,uwp_page_prot(page,PROT_READ|PROT_WRITE),&old)) {
+                    if(size==8 && !(address&7)) { uint64_t value; memcpy(&value,source,8); __atomic_store_n((uint64_t *)address,value,__ATOMIC_RELEASE); }
+                    else if(size==4 && !(address&3)) { uint32_t value; memcpy(&value,source,4); __atomic_store_n((uint32_t *)address,value,__ATOMIC_RELEASE); }
+                    else memcpy((void *)address,source,size);
+                    if(change && !VirtualProtect((void *)subpage,4096,info.Protect,&old)) uwp_fail("host copy protection restore",subpage);
+                    done=1;
+                }
+            }
+            ReleaseSRWLockExclusive(window);
+        }
+    }
+    ReleaseSRWLockShared(&uwp_commit_lock);
+    return done;
+}
 static int uwp_backing_write(uintptr_t address,const void *source,uint64_t size) {
+    if(uwp_backing_write_small(address,source,size)) return 1;
     AcquireSRWLockExclusive(&uwp_commit_lock);
     int result=1;
     while(size) {
