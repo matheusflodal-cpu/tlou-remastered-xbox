@@ -12,6 +12,7 @@
 #include <ranges>
 #include <string>
 #include <unordered_set>
+#include "gow3_stage_time.h"
 #include "common/spin_lock.h"
 #include "gow3_threads.h"
 
@@ -1286,9 +1287,14 @@ void PipelineCache::PrefetchGraphicsPipeline(const PipelineSelection& worker_sel
             continue;
         }
         if (!worker_sel.modules[i]) {
-            // Its code is still in the store: the GPU thread reads it.
+            // Its code is still in the store: the GPU thread reads it, or has it built whole now if it is
+            // one of those that wait for their turn (PumpLater).
             runtime_fault_recover = nullptr;
-            drop();
+            {
+                std::scoped_lock lock{prefetch_mutex};
+                prefetch_later.push_back(key_hash);
+                prefetch_requested.erase(key_hash);
+            }
             return;
         }
         // The published pipeline keeps the program's own Info, as one the GPU thread builds.
@@ -1331,6 +1337,7 @@ std::span<const Shader::Info* const> PipelineCache::PendingStages(const void* bu
 }
 
 const GraphicsPipeline* PipelineCache::WaitPending(const void* build) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Pipeline};
     auto& b = *static_cast<const AsyncGraphicsCompilation*>(build);
     while (!b.done.load(std::memory_order_acquire)) {
         Common::WaitWhile(b.done, false);
@@ -1394,6 +1401,7 @@ void PipelineCache::DrainPrefetch() {
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Pipeline};
     SeedWorkerCaches();
     PublishShaders();
     PublishGraphics();
@@ -1619,6 +1627,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline(bool indirect) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Pipeline};
     sel.indirect_dispatch = indirect;
     PublishShaders();
     PublishGraphics();

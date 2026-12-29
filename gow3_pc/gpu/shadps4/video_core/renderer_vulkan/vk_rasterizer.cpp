@@ -48,6 +48,7 @@
 
 #ifdef GOW3_UWP
 extern "C" void runtime_memory_thread_waits(uint64_t* disk_ns, uint64_t* lock_ns); // src/runtime_memory.c
+extern "C" void runtime_memory_drawing_thread(void);
 #endif
 
 namespace Vulkan {
@@ -1274,6 +1275,7 @@ VideoCore::ImageId Rasterizer::FindTargetMemoized(VideoCore::TextureCache::Image
 }
 
 void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Targets};
     // Prefetch render targets to handle overlaps with bound textures (e.g. mipgen)
     const auto& key = pipeline->GetGraphicsKey();
     const auto& regs = Regs();
@@ -1493,6 +1495,7 @@ std::unordered_map<const char*, std::unordered_map<u32, u64>> drain_sites;
 } // namespace
 
 void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Drain};
     if (!draw_pipe || !OnStageA()) {
         return;
     }
@@ -2013,6 +2016,11 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
 void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     auto& self = *static_cast<Rasterizer*>(context);
 #ifdef GOW3_UWP
+    static thread_local const bool told = [] {
+        runtime_memory_drawing_thread();
+        return true;
+    }();
+    (void)told;
     self.buffer_cache.StampRetiredArenas();
     if (Gow3Stats::enabled) {
         u64 disk = 0, lock = 0;
@@ -2024,6 +2032,7 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     if (*reinterpret_cast<const PacketKind*>(data) == PacketKind::Task) {
         const auto& task = *reinterpret_cast<const TaskPacket*>(data);
         g_wait_owner = reinterpret_cast<const void*>(task.task);
+        const Gow3Stage::Scope stage_scope{Gow3Stage::Tasks};
         task.task(self, data + sizeof(TaskPacket));
         g_wait_owner = nullptr;
         return;
@@ -2245,6 +2254,7 @@ bool Rasterizer::FilterDrawPasses() const {
 }
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Draws};
     RENDERER_TRACE;
     Gow3Stats::draws.fetch_add(1, std::memory_order_relaxed);
 
@@ -2890,6 +2900,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
                               u32 max_count, VAddr count_address, u16 vertex_sgpr_offset,
                               u16 instance_sgpr_offset) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Draws};
     RENDERER_TRACE;
     // gow3: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
@@ -3571,6 +3582,7 @@ void Rasterizer::PeekSkinOutputs() {
 }
 
 void Rasterizer::OnSubmit() {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Upkeep};
     DrainDrawPipe();
     Gow3Stats::Timer submit_timer{Gow3Stats::t_on_submit};
     pipeline_cache.ReleasePendingBuilds(); // (the recording thread is done with them)
@@ -3889,6 +3901,7 @@ void Rasterizer::ReportRaycastDiag() {
 }
 
 bool Rasterizer::ReadBackEopResults(bool protected_only) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Readback};
     if (!raycast_diag_outputs.empty()) {
         ReportRaycastDiag();
     }
@@ -3965,6 +3978,7 @@ bool Rasterizer::ReadBackEopResults(bool protected_only) {
 }
 
 bool Rasterizer::ReadBackDmaResults() {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Readback};
     if (dma_results.empty()) {
         return false;
     }
@@ -3985,6 +3999,7 @@ void Rasterizer::NoteLabelAfterDma(u32 kind) {
 }
 
 void Rasterizer::SyncSmallGpuWrites() {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Readback};
     buffer_cache.PollReadbacks();
     static const char* trigger = std::getenv("GOW3_READBACK_TRIGGER");
     static auto trigger_poll = std::chrono::steady_clock::time_point{};
@@ -6945,6 +6960,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
 }
 
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Targets};
     // gow3: RenderStateMemo (see BeginMemo).
     const bool memo_on = !Gow3Toggle::Disabled(Gow3Toggle::RenderStateMemo) && !FrameCapture::Active();
     if (Gow3Stats::enabled && ((begin_memo_hits + begin_memo_misses) & 0x3FFFF) == 0x3FFFF) {
@@ -8100,6 +8116,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 }
 
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::States};
     {
         const auto* vs = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Vertex)] : nullptr;
         dynamic_vs_hash = vs ? u32(vs->pgm_hash) : 0;

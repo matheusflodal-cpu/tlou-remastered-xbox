@@ -519,6 +519,13 @@ GraphicsPipeline::GraphicsPipeline(
         pipeline_next = &hint;
         state_known = true;
     }
+    // For the driver's report of a draw that waits (dzn_pipeline_name in uwp-app/mesa).
+    struct {
+        VkStructureType type;
+        const void* next;
+        u64 name;
+    } const pipeline_name{VkStructureType(0x7d5a0002), pipeline_next, std::hash<GraphicsPipelineKey>{}(key)};
+    pipeline_next = &pipeline_name;
 #endif
 
     const vk::GraphicsPipelineCreateInfo pipeline_info = {

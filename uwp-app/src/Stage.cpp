@@ -48,6 +48,7 @@ Settings Settings::Load(const fs::path& file) {
     s.light_textures = std::clamp(int(json.GetNamedNumber(L"light_textures", s.light_textures)), 0, 2);
     s.new_paths = json.GetNamedBoolean(L"new_paths", s.new_paths);
     s.early_room = json.GetNamedBoolean(L"early_room", s.early_room);
+    s.whole_pipelines = json.GetNamedBoolean(L"whole_pipelines", s.whole_pipelines);
     s.limit_30 = json.GetNamedBoolean(L"limit_30", s.limit_30);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
@@ -67,6 +68,7 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"light_textures", JsonValue::CreateNumberValue(light_textures));
     json.SetNamedValue(L"new_paths", JsonValue::CreateBooleanValue(new_paths));
     json.SetNamedValue(L"early_room", JsonValue::CreateBooleanValue(early_room));
+    json.SetNamedValue(L"whole_pipelines", JsonValue::CreateBooleanValue(whole_pipelines));
     json.SetNamedValue(L"limit_30", JsonValue::CreateBooleanValue(limit_30));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
@@ -230,6 +232,7 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env["GOW3_MEMORY_LOCK"] = settings.new_paths ? "1" : "0";
     env["GOW3_FLIP_WAIT_DRAIN"] = settings.new_paths ? "0" : "1";
     env["GOW3_EARLY_ROOM"] = settings.early_room ? "1" : "0";
+    env["GOW3_WHOLE_PIPELINES"] = settings.whole_pipelines ? "1" : "0";
     if (settings.limit_30) env["GOW3_FPS_LIMIT"] = "30";
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;

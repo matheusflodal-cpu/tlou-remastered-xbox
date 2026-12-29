@@ -1,5 +1,6 @@
 #include <fmt/format.h>
 #include <tuple>
+#include "gow3_stage_time.h"
 #include "gow3_write_log.h"
 // gow3: glue between the C loader and the vendored shadPS4 video core.
 #include "gow3_overlay.h"
@@ -328,6 +329,7 @@ void KeepWritable(const void* address, u64 size, bool keep) {
 
 void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms) {
     Gow3Stats::Timer timer{Gow3Stats::t_protect};
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Protect};
     const u64 pages = (size + 4095) / 4096;
     Gow3Stats::protect_calls.fetch_add(1, std::memory_order_relaxed);
     Gow3Stats::protect_pages.fetch_add(pages, std::memory_order_relaxed);

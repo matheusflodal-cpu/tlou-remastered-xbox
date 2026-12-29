@@ -783,7 +783,20 @@ struct NativeStates {
     /// Blobs written under a name that counted stray bits: their names now (under `mutex`).
     std::unordered_map<std::string, std::string> renamed;
     std::unordered_set<u64> claimed; ///< pipelines a reader has taken (under `mutex`)
+    std::vector<u64> late; ///< known before, but a draw needed them first this session (under `mutex`)
 };
+/// GOW3_WHOLE_PIPELINES=0: as before 0.3.78, a thousand pipelines loaded without the state they are drawn
+/// with. Direct3D built those at their first draw, on the recording thread (30 to 150 ms each, 25 in nine
+/// minutes), and the prefetch let them pass as loaded.
+bool WholePipelines() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_WHOLE_PIPELINES");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+constexpr std::string_view LateHeader = "tlou late pipelines 1\n";
+constexpr size_t LateKept = 500, LateAfter = 600;
 NativeStates& Native() {
     static auto* states = new NativeStates; // its thread outlives the exit
     return *states;
@@ -962,6 +975,62 @@ u64 GraphicsNameHash(const std::string& name) {
 }
 } // namespace
 
+/// The names of late-pipelines.bin, the latest first.
+static std::vector<std::string> ReadLatePipelines() {
+    auto& db = Storage::DataBase::Instance();
+    std::vector<std::string> names;
+    if (!db.Exists(Storage::BlobType::ShaderProfile, "late-pipelines")) {
+        return names;
+    }
+    std::vector<u8> data;
+    db.Load(Storage::BlobType::ShaderProfile, "late-pipelines", data);
+    const std::string_view text{reinterpret_cast<const char*>(data.data()), data.size()};
+    if (!text.starts_with(LateHeader)) {
+        return names;
+    }
+    for (size_t at = LateHeader.size(); at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        if (end > at) {
+            names.emplace_back(text.substr(at, end - at));
+        }
+        at = end + 1;
+    }
+    return names;
+}
+
+/// Those a draw needed before they were ready are built early at the next starts, however long ago the
+/// game used them last.
+static void SaveLatePipelines() {
+    static std::vector<std::string> before = ReadLatePipelines();
+    static size_t saved = 0;
+    std::vector<u64> late;
+    {
+        auto& native = Native();
+        std::scoped_lock lock{native.mutex};
+        late = native.late;
+    }
+    if (late.size() == saved) {
+        return;
+    }
+    saved = late.size();
+    std::string text{LateHeader};
+    std::unordered_set<std::string> listed;
+    const auto add = [&](const std::string& name) {
+        if (listed.size() < LateKept && listed.insert(name).second) {
+            text += name;
+            text += '\n';
+        }
+    };
+    for (auto it = late.rbegin(); it != late.rend(); ++it) {
+        add(fmt::format("g_{:#018x}", *it));
+    }
+    for (const auto& name : before) {
+        add(name);
+    }
+    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "late-pipelines",
+                                       std::vector<u8>(text.begin(), text.end()));
+}
+
 void NoteNativeState(const GraphicsPipelineKey& key, const SavedDrawState& state) {
     AppendNativeState(std::hash<GraphicsPipelineKey>{}(key), {}, state);
 }
@@ -1019,7 +1088,10 @@ void RegisterPipelineData(const GraphicsPipelineKey& key, u64 hash,
         ++native.registered;
         {
             std::scoped_lock lock{native.mutex};
-            native.registered_again += u32(native.known.contains(hash));
+            if (native.known.contains(hash)) {
+                ++native.registered_again;
+                native.late.push_back(hash);
+            }
         }
         if (sdata.saved_state) {
             AppendNativeState(hash, blob, *sdata.saved_state);
@@ -1749,6 +1821,9 @@ struct PipelineCache::WarmStage {
 
 // gow3: StartBackgroundWarmUp. The pool reads the store and builds the pipelines at low
 // priority; the GPU thread merges the stages and publishes the pipelines a few at a time.
+namespace {
+enum WarmKind : u8 { WarmWhole, WarmLater, WarmShaders };
+}
 struct PipelineCache::BackgroundWarmup {
     struct Entry {
         std::chrono::steady_clock::time_point queued;
@@ -1758,13 +1833,32 @@ struct PipelineCache::BackgroundWarmup {
         GraphicsPipeline::SerializationSupport sdata{};
         std::array<std::shared_ptr<WarmStage>, MaxShaderStages> stages{};
         bool shaders_only = false; ///< not used lately: its shaders keep their numbers, no pipeline
+        bool later = false;        ///< shaders only for now; the pipeline is built after the warm-up
+    };
+    /// A pipeline to be built whole while the game runs (PumpLater).
+    struct Later {
+        GraphicsPipelineKey key{};
+        GraphicsPipeline::SerializationSupport sdata{};
+        std::array<const Shader::Info*, MaxShaderStages> infos{};
+        std::array<u32, MaxShaderStages> perms{};
+        std::optional<Shader::Gcn::FetchShaderData> fetch;
     };
     struct Built {
         GraphicsPipelineKey graphics_key{};
         ComputePipelineKey compute_key{};
         std::unique_ptr<GraphicsPipeline> graphics;
         std::unique_ptr<ComputePipeline> compute;
+        std::shared_ptr<Later> again; ///< not built: memory was short
     };
+
+    std::vector<u8> kinds; ///< of each in `order`: WarmWhole, WarmLater, WarmShaders
+    std::unordered_map<u64, std::shared_ptr<Later>> later; ///< by key hash (GPU thread)
+    std::deque<u64> later_order;
+    std::atomic<u32> later_running{0}, later_built{0};
+    std::atomic<s64> later_next{0}; ///< ms: the next one not before
+    u32 later_early = 0, later_total = 0, later_waits = 0;
+    s64 later_reported = 0;
+    bool later_over = false;
 
     std::unordered_map<u64, std::shared_ptr<WarmStage>> stages; ///< readers, under stages_mutex
     std::mutex stages_mutex;
@@ -1850,6 +1944,56 @@ bool PipelineCache::StartBackgroundWarmUp() {
                 order.push_back(std::move(name));
             }
         }
+#ifdef GOW3_UWP
+        if (WholePipelines()) {
+            // The ones that made draws wait before come early, whenever the game used them last.
+            std::unordered_set<std::string> late;
+            const std::unordered_set<std::string> there{order.begin(), order.end()};
+            for (auto& name : ReadLatePipelines()) {
+                if (there.contains(name)) {
+                    late.insert(std::move(name));
+                }
+            }
+            std::vector<std::string> sorted;
+            sorted.reserve(order.size());
+            size_t at = 0;
+            for (; at < order.size() && at < LateAfter; ++at) {
+                late.erase(order[at]);
+                sorted.push_back(std::move(order[at]));
+            }
+            const size_t moved = late.size();
+            for (size_t i = at; i < order.size(); ++i) {
+                if (late.contains(order[i])) {
+                    sorted.push_back(order[i]);
+                }
+            }
+            for (; at < order.size(); ++at) {
+                if (!late.contains(order[at])) {
+                    sorted.push_back(std::move(order[at]));
+                }
+            }
+            order = std::move(sorted);
+            // Whole or not at all: the ones used last now, the others whose state is known while the game
+            // runs, the rest when they are drawn (in the background too, with their state).
+            u32 whole = 0, later = 0;
+            const auto& entries = Native().entries;
+            for (const auto& name : order) {
+                const u64 hash = GraphicsNameHash(name);
+                WarmKind kind = WarmWhole;
+                if (hash) {
+                    kind = !entries.contains(hash)               ? WarmShaders
+                           : whole < NativeStates::BuiltAhead ? WarmWhole
+                                                              : WarmLater;
+                    whole += kind == WarmWhole;
+                    later += kind == WarmLater;
+                }
+                warm.kinds.push_back(kind);
+            }
+            std::printf("Pipeline warm-up: %u whole now (%zu of them because draws waited for them before), "
+                        "%u while the game runs\n",
+                        whole, moved, later);
+        }
+#endif
         warm.order = std::move(order);
         warm.reader_started = reader_started;
         previous_warm_order_read = true;
@@ -1886,18 +2030,20 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
         }
         std::vector<u8> data;
         std::shared_ptr<const SavedDrawState> state;
-        bool shaders_only = false;
+        bool shaders_only = false, later = false;
 #ifdef GOW3_UWP
+        const bool sorted = !warm.kinds.empty();
         if (const u64 hash = GraphicsNameHash(warm.order[i])) {
             // (Only read after the start.)
             const auto& entries = Native().entries;
             if (const auto it = entries.find(hash); it != entries.end()) {
                 data = it->second.key_blob;
-                if (i < NativeStates::BuiltAhead) {
+                if (sorted ? warm.kinds[i] != WarmShaders : i < NativeStates::BuiltAhead) {
                     state = it->second.state;
                 }
             }
-            shaders_only = i >= NativeStates::Loaded;
+            shaders_only = sorted ? warm.kinds[i] != WarmWhole : i >= NativeStates::Loaded;
+            later = sorted && warm.kinds[i] == WarmLater && state;
         }
         if (data.empty())
 #endif
@@ -1933,7 +2079,7 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
         if (!data.empty()) {
             // gow3: a damaged record is skipped; the reader keeps going.
             try {
-                ReadWarmEntry(warm, std::move(data), std::move(state), shaders_only);
+                ReadWarmEntry(warm, std::move(data), std::move(state), shaders_only, later);
             } catch (const std::exception&) {
                 warm.done.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1951,7 +2097,8 @@ void PipelineCache::ReadWarmEntries(BackgroundWarmup& warm) {
 }
 
 void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data,
-                                  std::shared_ptr<const SavedDrawState> state, bool shaders_only) {
+                                  std::shared_ptr<const SavedDrawState> state, bool shaders_only,
+                                  bool later) {
     const auto entry_started = std::chrono::steady_clock::now();
     SCOPE_EXIT { warm.entry_ns += ElapsedNs(entry_started); ++warm.entries; };
     const auto skip = [&] { warm.done.fetch_add(1, std::memory_order_relaxed); };
@@ -1978,6 +2125,7 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
         entry.sdata.Deserialize(ar);
         entry.sdata.saved_state = std::move(state);
         entry.shaders_only = shaders_only;
+        entry.later = later;
         for (u32 i = 0; i < MaxShaderStages; ++i) {
             hashes[i] = entry.graphics_key.stage_hashes[i];
         }
@@ -2105,8 +2253,124 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
     return true;
 }
 
+void PipelineCache::PumpLater() {
+#ifdef GOW3_UWP
+    auto& warm = *background;
+    if (warm.later_over) {
+        return;
+    }
+    using namespace std::chrono_literals;
+    const auto clock = std::chrono::steady_clock::now();
+    if (clock - warm.last_batch < 4ms) {
+        return;
+    }
+    warm.last_batch = clock;
+    for (auto& built : warm.built.Take(8)) {
+        if (built.graphics && PublishFirst(graphics_pipelines, built.graphics_key, std::move(built.graphics))) {
+            ++warm.later_built;
+        }
+    }
+    static const std::array<Shader::RuntimeInfo, MaxShaderStages> no_runtime_infos{};
+    const s64 now = Gow3Stats::NowMs();
+    const auto start = [&](u64 hash) {
+        const auto it = warm.later.find(hash);
+        if (it == warm.later.end()) {
+            return false;
+        }
+        const auto later = std::move(it->second);
+        warm.later.erase(it);
+        if (graphics_pipelines.contains(later->key) || pending_graphics.contains(later->key)) {
+            return false; // a draw came first
+        }
+        // The code the game has loaded meanwhile; the rest is read on the building thread, for this only.
+        std::array<vk::ShaderModule, MaxShaderStages> modules{};
+        {
+            std::unique_lock lock{programs_mutex};
+            for (u32 i = 0; i < MaxShaderStages; ++i) {
+                if (!later->infos[i]) {
+                    continue;
+                }
+                const auto program = program_cache.find(later->infos[i]->pgm_hash);
+                if (program == program_cache.end() || later->perms[i] >= program->second->modules.size()) {
+                    return false;
+                }
+                modules[i] = program->second->modules[later->perms[i]].module;
+            }
+        }
+        warm.later_running.fetch_add(1, std::memory_order_relaxed);
+        warm.pool->Push([this, &warm, later, modules]() mutable {
+            const auto started = std::chrono::steady_clock::now();
+            std::vector<vk::ShaderModule> own;
+            SCOPE_EXIT {
+                for (const auto module : own) {
+                    instance.GetDevice().destroyShaderModule(module);
+                }
+                // As long a rest as half of the work.
+                warm.later_next.store(Gow3Stats::NowMs() + s64(ElapsedNs(started) / 2'000'000),
+                                      std::memory_order_relaxed);
+                warm.later_running.fetch_sub(1, std::memory_order_release);
+            };
+            for (u32 i = 0; i < MaxShaderStages; ++i) {
+                if (later->infos[i] && !modules[i]) {
+                    modules[i] = LoadStoredModule(later->infos[i]->pgm_hash, later->perms[i]);
+                    if (!modules[i]) {
+                        return false;
+                    }
+                    own.push_back(modules[i]);
+                }
+            }
+            BackgroundWarmup::Built built{later->key, {}};
+            built.graphics = std::make_unique<GraphicsPipeline>(
+                instance, scheduler, desc_heap, profile, later->key, *pipeline_cache, later->infos,
+                no_runtime_infos, later->fetch, modules, later->sdata, true);
+            warm.built.Push(std::move(built));
+            return true;
+        });
+        return true;
+    };
+    // The ones a draw on its way needs, at once.
+    std::vector<u64> wanted;
+    {
+        std::scoped_lock lock{prefetch_mutex};
+        wanted.swap(prefetch_later);
+    }
+    for (const u64 hash : wanted) {
+        warm.later_early += start(hash);
+    }
+    // One at a time otherwise, and none while the game compiles its own or memory is short.
+    if (!warm.later_running.load(std::memory_order_acquire) && now >= warm.later_next.load() &&
+        !(compiler && compiler->Depth())) {
+        if (runtime_memory_app_free() < 420_MB) {
+            warm.later_next = now + 500;
+            ++warm.later_waits;
+        } else {
+            while (!warm.later_order.empty()) {
+                const u64 hash = warm.later_order.front();
+                warm.later_order.pop_front();
+                if (start(hash)) {
+                    break;
+                }
+            }
+        }
+    }
+    // (In this order: a job hands its pipeline over before it stops counting as running.)
+    warm.later_over = warm.later.empty() && !warm.later_running.load(std::memory_order_acquire) && warm.built.Empty();
+    if (warm.later_over || now - warm.later_reported >= 15000) {
+        warm.later_reported = now;
+        std::printf("Pipelines built while the game runs: %u of %u, %zu to go; %u asked for by a coming draw, "
+                    "%u pauses for want of memory\n",
+                    warm.later_built.load(), warm.later_total, warm.later.size(), warm.later_early,
+                    warm.later_waits);
+    }
+#endif
+}
+
 void PipelineCache::PumpWarmUp() {
-    if (!background || background->finished) {
+    if (!background) {
+        return;
+    }
+    if (background->finished) {
+        PumpLater();
         return;
     }
     auto& warm = *background;
@@ -2126,6 +2390,15 @@ void PipelineCache::PumpWarmUp() {
 
     // Built pipelines: the first one ready for a key wins (the game may have compiled it).
     for (auto& built : warm.built.Take(64)) {
+        if (built.again) {
+            const u64 hash = std::hash<GraphicsPipelineKey>{}(built.again->key);
+            if (warm.later.try_emplace(hash, std::move(built.again)).second) {
+                warm.later_order.push_front(hash);
+                ++warm.later_total;
+            }
+            warm.done.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
         const bool kept =
             built.graphics
                 ? PublishFirst(graphics_pipelines, built.graphics_key, std::move(built.graphics))
@@ -2179,12 +2452,41 @@ void PipelineCache::PumpWarmUp() {
                 fetch = stage.fetch; // the blocking load keeps the last stage's too
             }
         }
+#ifdef GOW3_UWP
+        const auto keep_for_later = [&] {
+            auto later = std::make_shared<BackgroundWarmup::Later>();
+            later->key = entry.graphics_key;
+            later->sdata = entry.sdata;
+            later->infos = infos;
+            later->fetch = fetch;
+            for (u32 i = 0; i < MaxShaderStages; ++i) {
+                later->perms[i] = entry.stages[i] ? u32(entry.stages[i]->perm_idx) : 0;
+            }
+            return later;
+        };
+        const auto put_off = [&warm](std::shared_ptr<BackgroundWarmup::Later> later) {
+            const u64 hash = std::hash<GraphicsPipelineKey>{}(later->key);
+            if (warm.later.try_emplace(hash, std::move(later)).second) {
+                warm.later_order.push_back(hash);
+                ++warm.later_total;
+            }
+        };
+        if (usable && entry.later) {
+            put_off(keep_for_later());
+        }
+#endif
         if (!usable || entry.shaders_only) {
             warm.done.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
         ++warm.submitted;
-        warm.pool->Push([this, &warm, queued = std::chrono::steady_clock::now(),
+        std::shared_ptr<BackgroundWarmup::Later> spare;
+#ifdef GOW3_UWP
+        if (WholePipelines() && !entry.compute && entry.sdata.saved_state) {
+            spare = keep_for_later();
+        }
+#endif
+        warm.pool->Push([this, &warm, spare, queued = std::chrono::steady_clock::now(),
                           compute = entry.compute, graphics_key = entry.graphics_key,
                          compute_key = entry.compute_key, sdata = entry.sdata, infos, modules,
                          fetch]() mutable {
@@ -2203,6 +2505,11 @@ void PipelineCache::PumpWarmUp() {
                     if (runtime_memory_app_free() < NativeStates::MemoryNeeded) {
                         sdata.saved_state.reset();
                         ++Native().no_memory;
+                        if (spare) {
+                            built.again = spare;
+                            warm.built.Push(std::move(built));
+                            return true;
+                        }
                     } else {
                         ++Native().built;
                     }
@@ -2377,6 +2684,7 @@ void PipelineCache::SaveWarmupOrder() {
     }
 #ifdef GOW3_UWP
     ReportNativeStates();
+    SaveLatePipelines();
 #endif
 }
 

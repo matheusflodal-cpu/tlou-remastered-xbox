@@ -888,7 +888,7 @@ index 23fa521..4174436 100644
            !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
  }
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..67fcf1c 100644
+index 548393b..4a3a99a 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -1680,7 +1680,7 @@ index 548393b..67fcf1c 100644
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
           ralloc_free(variant);
-@@ -4127,12 +4745,124 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4127,12 +4745,139 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
  {
     if (!pipeline->variants)
        return pipeline->base.state;
@@ -1702,8 +1702,12 @@ index 548393b..67fcf1c 100644
 +      const uint32_t sum = p_atomic_add_return(&slow_ms, (uint32_t)total);
 +      const uint32_t n = p_atomic_inc_return(&slow);
 +      if (n <= 300 || n % 100 == 0)
-+         debug_printf("DZN: a draw waited %d ms for its pipeline (%d ms for the lock); %u such, %u ms in all\n",
-+                      (int)total, (int)((locked - start) / 1000000), n, sum);
++         debug_printf("DZN: a draw waited %d ms for its pipeline (%d ms for the lock); %u such, %u ms in all; "
++                      "pipeline %016llx, %s, %u states kept from before, %u built now\n",
++                      (int)total, (int)((locked - start) / 1000000), n, sum,
++                      (unsigned long long)pipeline->app_name,
++                      pipeline->given_state ? "made with a draw's state" : "made without a draw's state",
++                      pipeline->kept_variants, _mesa_hash_table_num_entries(pipeline->variants));
 +   }
 +#endif
     return state;
@@ -1728,15 +1732,25 @@ index 548393b..67fcf1c 100644
 +   const VkVertexInputAttributeDescription2EXT *attributes;
 +};
 +
++#define DZN_STRUCTURE_TYPE_PIPELINE_NAME ((VkStructureType)0x7d5a0002)
++struct dzn_pipeline_name {
++   VkStructureType sType;
++   const void *pNext;
++   uint64_t name;
++};
++
 +static void
 +dzn_graphics_pipeline_warm(struct dzn_graphics_pipeline *pipeline,
 +                           const VkGraphicsPipelineCreateInfo *info)
 +{
 +   const struct dzn_draw_state_hint *hint = NULL;
 +   for (const VkBaseInStructure *s = info->pNext; s; s = s->pNext) {
++      if (s->sType == DZN_STRUCTURE_TYPE_PIPELINE_NAME)
++         pipeline->app_name = ((const struct dzn_pipeline_name *)s)->name;
 +      if (s->sType == DZN_STRUCTURE_TYPE_DRAW_STATE_HINT)
 +         hint = (const struct dzn_draw_state_hint *)s;
 +   }
++   pipeline->given_state = hint != NULL;
 +   if (!hint || !pipeline->variants)
 +      return;
 +
@@ -1794,6 +1808,7 @@ index 548393b..67fcf1c 100644
 +
 +   struct dzn_graphics_pipeline_variant_key *keys = malloc(DZN_VARIANTS_KEPT * sizeof(*keys));
 +   const uint32_t count = keys ? dzn_variants_of(pipeline, keys) : 0;
++   pipeline->kept_variants = count;
 +   for (uint32_t i = 0; i < count; i++) {
 +      mtx_lock(&pipeline->variants_lock);
 +      dzn_graphics_pipeline_get_state_locked(pipeline, &keys[i], false);
@@ -1806,7 +1821,7 @@ index 548393b..67fcf1c 100644
  #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
  
  ID3D12CommandSignature *
-@@ -4529,7 +5259,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
+@@ -4529,7 +5274,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
        }
     }
  
@@ -1816,7 +1831,7 @@ index 548393b..67fcf1c 100644
        goto out;
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..aada1e4 100644
+index 1a0c087..b568256 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -1910,7 +1925,7 @@ index 1a0c087..aada1e4 100644
                                   VkDescriptorPool *pool,
                                   VkDescriptorSet *set);
  void
-@@ -1280,11 +1324,21 @@ struct dzn_graphics_pipeline {
+@@ -1280,11 +1324,24 @@ struct dzn_graphics_pipeline {
     VkCullModeFlags static_cull_mode;
     bool use_gs_for_large_points;
     bool large_points_expanded;
@@ -1924,6 +1939,9 @@ index 1a0c087..aada1e4 100644
 +   uint8_t dynamic_vs_key[BLAKE3_KEY_LEN];
 +   uint8_t identity[BLAKE3_KEY_LEN]; /* what it is made of, the same in every session */
 +   bool has_identity;
++   uint64_t app_name; /* the application's hash of it, for reports (dzn_pipeline_name) */
++   bool given_state;  /* made with a draw state: built ahead */
++   uint32_t kept_variants;
 +#endif
     uint32_t input_count;
     uint32_t input_locations[D3D12_VS_INPUT_REGISTER_COUNT];
@@ -1934,7 +1952,7 @@ index 1a0c087..aada1e4 100644
     uint32_t so_strides[D3D12_SO_BUFFER_SLOT_COUNT];
     struct {
        unsigned count;
-@@ -1369,6 +1423,11 @@ struct dzn_graphics_pipeline {
+@@ -1369,6 +1426,11 @@ struct dzn_graphics_pipeline {
        struct {
           D3D12_SHADER_BYTECODE *bc;
           nir_shader *nir;
@@ -1946,7 +1964,7 @@ index 1a0c087..aada1e4 100644
        } shaders[MESA_VULKAN_SHADER_STAGES];
     } templates;
  
-@@ -1725,6 +1784,25 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
+@@ -1725,6 +1787,25 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
  
  VK_DEFINE_HANDLE_CASTS(dzn_cmd_buffer, vk.base, VkCommandBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER)
  VK_DEFINE_HANDLE_CASTS(dzn_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)

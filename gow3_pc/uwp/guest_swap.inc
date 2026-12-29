@@ -142,6 +142,10 @@ void runtime_memory_want_free(uint64_t bytes) {
     __atomic_store_n(&uwp_want_until,GetTickCount64()+5000,__ATOMIC_RELAXED);
 }
 static uint64_t uwp_swap_soon,uwp_swap_early; /* pages back within ten seconds; bytes that left in advance */
+static uint64_t uwp_swap_draw_loads; /* disk reads the draw recording thread waited for */
+/* Called by the draw recording thread as it starts. */
+void runtime_memory_drawing_thread(void) { uwp_thread_draws=uwp_early_room(); }
+static unsigned short uwp_second(void) { return uwp_now ? uwp_now : 1; }
 static void uwp_swap_split(UwpPage *page) {
     if(page->split) return;
     for(unsigned i=0;i<3;++i)
@@ -210,6 +214,7 @@ static void uwp_swap_view_gone(UwpPhysical *physical) {
     physical->evicted=(unsigned)uwp_swap_view_evictions;
     if(!physical->evicted) physical->evicted=1;
     physical->direct=0;
+    physical->gone=uwp_second();
 }
 static unsigned uwp_swap_view_evict(UwpPage *exclude,unsigned count) {
     uint64_t tried=0;
@@ -368,12 +373,15 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
             // Back within two rounds of the window: used all the time.
             if(!n && loaded->evicted) {
                 const unsigned away=(unsigned)uwp_swap_view_evictions-loaded->evicted;
-                loaded->returns=away<2*frames ? (loaded->returns<3 ? loaded->returns+1 : 3) : 0;
+                loaded->returns=away<2*frames ? (loaded->returns<3 ? loaded->returns+1 : loaded->returns) : 0;
             }
             loaded->frame=(unsigned)frame[n]+1; uwp_swap_in+=PAGE;
             loaded->busy=0; ++loaded->version;
-            if(!n && loaded->used && (unsigned short)(uwp_now-loaded->used)<=10) ++uwp_swap_soon;
-            loaded->used=0;
+            if(!n && loaded->gone && (unsigned short)(uwp_second()-loaded->gone)<=10) ++uwp_swap_soon;
+            loaded->gone=0;
+            if(!n) loaded->home=1;
+            // A frame of the picture waited for this one: three more rounds in the window.
+            if(!n && uwp_thread_draws) { loaded->returns=4; ++uwp_swap_draw_loads; }
             loaded->ahead=n!=0;
         }
         WakeAllConditionVariable(&uwp_swap_idle);
@@ -568,7 +576,8 @@ static uint64_t uwp_swap_private_write_out(uint64_t bytes,int cold_only) {
             if(!page->mapped || page->pageable!=pageable || page->kind!=1 || !page->committed) continue;
             UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
             if(physical->pinned || physical->references!=1 || physical->section || physical->busy) continue;
-            if((unsigned short)(uwp_now-physical->used)<ages[round]) continue;
+            if((unsigned short)(uwp_now-physical->used)<(cold_only ? 60 : ages[round])) continue;
+            if(cold_only && physical->home) continue; // out and back before: the game does use it
             int readable=1;
             for(unsigned i=0;i<4;++i)
                 if(!(page->protection[i]&PROT_READ)||(page->protection[i]&PROT_EXEC)) readable=0;
@@ -599,7 +608,7 @@ static uint64_t uwp_swap_private_write_out(uint64_t bytes,int cold_only) {
             page->placed=0;
             page->kind=4;
             page->committed=0;
-            physical->used=uwp_now ? uwp_now : 1;
+            physical->gone=uwp_second();
             uwp_swap_split(page);
             if(!physical->disk) { physical->disk=1; ++uwp_swap_disk_pages; }
             released+=PAGE; uwp_swap_out+=PAGE;
@@ -666,6 +675,8 @@ static void uwp_swap_report(void) {
     printf("UWP memory lock alone:");
     for(int n=0;n<UWP_REASONS;++n) printf("%s %s %" PRIu64 " (%.0f ms, longest %.1f)",n ? "," : "",names[n],takes[n],(double)helds[n]*ms,(double)longest[n]*ms);
     printf("\n");
+    printf("UWP memory lock alone since the start: reads of the window or disk %" PRIu64 ", private pages %" PRIu64 ", sections %" PRIu64 "; writes %" PRIu64 ", %" PRIu64 ", %" PRIu64 "; hidden pages read with it shared %" PRIu64 "\n",
+           uwp_alone_reads[0],uwp_alone_reads[1],uwp_alone_reads[2],uwp_alone_writes[0],uwp_alone_writes[1],uwp_alone_writes[2],uwp_hidden_reads);
     const char *profile=getenv("GOW3_IO_STATS");
     static unsigned reports;
     if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
@@ -673,8 +684,8 @@ static void uwp_swap_report(void) {
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
     printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB, read past it %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20,uwp_swap_direct>>20);
-    printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead (%" PRIu64 " used, %" PRIu64 " not); %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault; %" PRIu64 " MiB private again; %" PRIu64 " MiB left in advance, %" PRIu64 " reads of pages gone for ten seconds at most\n",
-           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,used,wasted,waits,left,kept,forced,uwp_swap_kept_pages*PAGE>>20,uwp_swap_early>>20,uwp_swap_soon);
+    printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead (%" PRIu64 " used, %" PRIu64 " not); %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault; %" PRIu64 " MiB private again; %" PRIu64 " MiB left in advance, %" PRIu64 " reads of pages gone for ten seconds at most, %" PRIu64 " that the drawing thread waited for\n",
+           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,used,wasted,waits,left,kept,forced,uwp_swap_kept_pages*PAGE>>20,uwp_swap_early>>20,uwp_swap_soon,uwp_swap_draw_loads);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -693,13 +704,17 @@ static void *uwp_pager(void *unused) {
             // Shared-frame pages already have a bounded working set. Recycling those
             // repeatedly cannot free more private commit and turns pressure into churn.
             // Small steps: the lock is held for each, and faults and the GPU's reads wait for it.
-            static uint64_t nothing_until,none_cold_until;
+            static uint64_t nothing_until,none_cold_until,minute,minute_out;
             const uint64_t tick=GetTickCount64();
             if(draining && tick>=nothing_until) {
                 out=uwp_swap_reclaim(UINT64_C(512)<<10,0);
                 if(!out) nothing_until=tick+1000; // nothing left: the search itself holds the lock
-            } else if(!draining && want>free_bytes && tick>=none_cold_until && uwp_lock_parts()) {
-                out=uwp_swap_private_write_out(UINT64_C(512)<<10,1);
+            } else if(!draining && want>free_bytes+(UINT64_C(32)<<20) && tick>=none_cold_until && uwp_lock_parts()) {
+                // 96 MiB a minute at most: with no such limit 862 left in six minutes, and the game, whose
+                // own reads go unseen, had to wait for many of them again.
+                if(tick-minute>=60000) { minute=tick; minute_out=0; }
+                if(minute_out<(UINT64_C(96)<<20)) out=uwp_swap_private_write_out(UINT64_C(512)<<10,1);
+                minute_out+=out;
                 uwp_swap_early+=out;
                 if(!out) none_cold_until=tick+2000;
             }

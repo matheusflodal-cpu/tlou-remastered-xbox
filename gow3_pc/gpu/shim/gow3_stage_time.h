@@ -9,28 +9,43 @@
 #include "gow3_toggles.h"
 
 namespace Gow3Stage {
-enum Kind : int { Other, Buffers, Textures, Images, Upload, Dma, Vertices, Dispatch, Arenas, GpuWait, Count };
-inline constexpr const char* Names[Count] = {"other",  "buffers",  "textures", "images",     "uploads",
-                                             "by-address", "vertices", "dispatches", "guest buffers", "GPU"};
-inline std::atomic<std::uint64_t> cycles[Count];
+enum Kind : int {
+    Other, Buffers, Textures, Images, Upload, Dma, Vertices, Dispatch, Arenas, GpuWait,
+    Pipeline, Targets, States, Tasks, Submit, Flip, Protect, Drain, Idle, Upkeep, Draws, Readback, Count
+};
+inline constexpr const char* Names[Count] = {
+    "other", "buffers", "textures", "images", "uploads", "by-address", "vertices", "dispatches",
+    "guest buffers", "GPU", "pipelines", "targets", "states", "tasks", "submits", "flip", "protections",
+    "waiting for the other", "idle", "upkeep", "draws", "readbacks"};
+/// [0]: the draw recording thread, [1]: the command thread.
+inline std::atomic<std::uint64_t> cycles[2][Count];
 /// Of all that: its time in the paging file and waiting for the lock of the game's memory (ns).
 inline std::atomic<std::uint64_t> disk_ns{0}, lock_ns{0};
 
 struct State {
     int kind = -1; ///< -1: not in a packet of that thread
     std::uint64_t mark = 0;
+    int thread = 0;
 };
 inline thread_local State state;
 
 inline void Switch(int kind) {
     const std::uint64_t now = __rdtsc();
     if (state.kind >= 0) {
-        auto& total = cycles[state.kind]; // written by this thread only
+        auto& total = cycles[state.thread][state.kind]; // written by this thread only
         total.store(total.load(std::memory_order_relaxed) + now - state.mark, std::memory_order_relaxed);
     }
-    state = {kind, now};
+    state.kind = kind;
+    state.mark = now;
 }
-/// Around each packet, on that thread.
+/// The command thread, once: all its time counts.
+inline void CommandThread() {
+    if (Gow3Stats::enabled) {
+        state.thread = 1;
+        Switch(Other);
+    }
+}
+/// Around each packet, on the draw recording thread.
 struct Packet {
     Packet() {
         if (Gow3Stats::enabled) {

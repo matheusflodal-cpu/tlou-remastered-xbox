@@ -515,6 +515,7 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
 }
 
 void Scheduler::Flush(SubmitInfo& info) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Submit};
     // When flushing, we only send data to the driver; no waiting is necessary.
     SubmitExecution(info);
 }

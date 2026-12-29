@@ -254,6 +254,7 @@ private:
     void PublishGraphics(bool wait = false);
     /// The module of a permutation whose code was left in the store, null when it is not there.
     vk::ShaderModule LoadStoredModule(u64 pgm_hash, size_t perm_idx);
+    std::vector<u64> prefetch_later; ///< asked for by a worker, their code still in the store (prefetch_mutex)
     /// GOW3_PREFETCH_PIPELINES: GPU thread, starts the builds the workers requested.
     void DrainPrefetch();
     std::mutex prefetch_mutex;
@@ -271,9 +272,11 @@ private:
     struct WarmStage;
     void ReadWarmEntries(BackgroundWarmup& warm);
     void ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data,
-                       std::shared_ptr<const SavedDrawState> state, bool shaders_only);
+                       std::shared_ptr<const SavedDrawState> state, bool shaders_only, bool later);
     bool MergeWarmStage(WarmStage& stage);
     void PumpWarmUp();
+    /// After the warm-up: the remaining known pipelines, whole, one at a time while there is memory.
+    void PumpLater();
     void StopWarmUp();
     /// gow3 25 Oct 2026: the cached pipelines in order of their last use, most recent first, for
     /// the next background warm-up (vk_pipeline_serialization.cpp).

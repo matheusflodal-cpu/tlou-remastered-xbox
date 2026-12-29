@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "gow3_stage_time.h"
 #include "gow3_profiler.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -400,9 +401,11 @@ void Liverpool::ProcessLoop(std::stop_token stoken) {
         }
     } wake_target_reset{readback_wake};
     u64 wake_armed_tick = 0;
+    Gow3Stage::CommandThread();
 
     while (!stoken.stop_requested()) {
         {
+            const Gow3Stage::Scope stage_scope{Gow3Stage::Idle};
             const auto idle_start = std::chrono::steady_clock::now();
             std::unique_lock lk{submit_mutex};
             // gow3: fences waiting for ray-cast readbacks are written when those land: poll for

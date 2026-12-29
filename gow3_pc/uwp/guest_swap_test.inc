@@ -105,6 +105,59 @@ static void *uwp_swap_test_ranges(void *opaque) {
     free(mine); free(seen);
     return NULL;
 }
+/* Pages the game may not touch, read behind the protections by several threads at once while others change
+ * the ones beside them: always the same bytes, and hidden still at the end. */
+static uintptr_t uwp_swap_test_hidden;
+#define UWP_HIDDEN_PAGES 24
+static void *uwp_swap_test_hidden_reads(void *opaque) {
+    UwpSwapCounter *c=opaque;
+    unsigned char *seen=malloc(UWP_HIDDEN_PAGES*PAGE); uint32_t seed=c->slot*7919+3;
+    if(!seen) { c->error=1; return NULL; }
+    while(!__atomic_load_n(&uwp_swap_test_stop,__ATOMIC_ACQUIRE) && !c->error) {
+        seed=seed*1664525+1013904223;
+        const uint64_t at=(seed>>5)%(UWP_HIDDEN_PAGES*PAGE-20000),size=1+(seed>>11)%20000;
+        if(!runtime_memory_read_backing(uwp_swap_test_hidden+at,seen,size)) c->error=2;
+        for(uint64_t i=0;i<size && !c->error;++i) if(seen[i]!=(unsigned char)((at+i)*31+((at+i)>>12))) c->error=3;
+        // Every fourth page is this test's to hide and show; its bytes stay.
+        const uintptr_t mine=uwp_swap_test_hidden+((seed>>7)%(UWP_HIDDEN_PAGES/4)*4+3)*PAGE+((seed>>3)&3)*4096;
+        read_lock(); const int bad=host_protect(mine,4096,(seed>>30)&1 ? PROT_READ : 0); read_unlock();
+        if(bad) c->error=4;
+        ++c->rounds;
+    }
+    free(seen);
+    return NULL;
+}
+static int uwp_swap_test_hidden_threads(void) {
+    const uint64_t mapped=UINT64_C(2)<<20;
+    int64_t physical=0; void *mapping=NULL;
+    if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
+       direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
+    uwp_swap_test_hidden=(uintptr_t)mapping;
+    for(uint64_t n=0;n<UWP_HIDDEN_PAGES*PAGE;++n) ((volatile unsigned char *)mapping)[n]=(unsigned char)(n*31+(n>>12));
+    read_lock(); const int bad=host_protect((uintptr_t)mapping,UWP_HIDDEN_PAGES*PAGE,0); read_unlock();
+    if(bad) return 2;
+    UwpSwapCounter workers[6]; pthread_t threads[6];
+    const uint64_t shared=uwp_hidden_reads;
+    __atomic_store_n(&uwp_swap_test_stop,0,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<6;++i) {
+        workers[i]=(UwpSwapCounter){.slot=i};
+        if(pthread_create(&threads[i],NULL,uwp_swap_test_hidden_reads,&workers[i])) return 3;
+    }
+    const uint64_t until=GetTickCount64()+2000;
+    while(GetTickCount64()<until) { unsigned looked; uwp_swap_reclaim(UINT64_C(1)<<18,0); uwp_swap_view_write_out(&looked); }
+    __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
+    int error=0; uint64_t rounds=0;
+    for(unsigned i=0;i<6;++i) { if(pthread_join(threads[i],NULL)) error=9; if(workers[i].error) error=10+workers[i].error; rounds+=workers[i].rounds; }
+    for(uint64_t page=0;page<UWP_HIDDEN_PAGES && !error;++page) if(page%4!=3) for(uint64_t i=0;i<4;++i) {
+        MEMORY_BASIC_INFORMATION info;
+        const uintptr_t at=(uintptr_t)mapping+page*PAGE+i*4096;
+        if(!VirtualQuery((void *)at,&info,sizeof(info)) || (info.State==MEM_COMMIT && info.Protect!=PAGE_NOACCESS)) error=20;
+    }
+    printf("UWP hidden pages: %" PRIu64 " rounds, %" PRIu64 " pages read with the lock shared, result %d\n",rounds,uwp_hidden_reads-shared,error);
+    if(!error && uwp_hidden_reads==shared) error=21;
+    if(direct_release((uint64_t)physical,mapped)) return 4;
+    return error;
+}
 static int uwp_swap_test_range_threads(void) {
     const uint64_t mapped=UINT64_C(256)<<20; const unsigned pages=192;
     int64_t physical=0; void *mapping=NULL;
@@ -205,6 +258,8 @@ static int uwp_swap_selftest(void) {
     if(direct_release((uint64_t)physical,mapped_size)) return 81;
     const int counted=uwp_swap_test_counters();
     if(counted) { printf("STOP: swap counters %d\n",counted); return 89; }
+    const int hidden=uwp_swap_test_hidden_threads();
+    if(hidden) return 100+hidden;
     const int ranged=uwp_swap_test_range_threads();
     if(ranged) { printf("STOP: swap ranges %d\n",ranged); return 90; }
     if(uwp_swap_views || uwp_swap_disk_pages || uwp_swap_frame_count) return 82;

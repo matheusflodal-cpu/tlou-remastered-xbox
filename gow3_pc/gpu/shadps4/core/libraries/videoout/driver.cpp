@@ -595,23 +595,29 @@ void VideoOutDriver::Flip(const Request& req) {
                      (busy - last_busy) * ms, (drained - last_drained) * ms, (lock_ns - last_lock) / 1e6,
                      (arenas_ns - last_arenas) / 1e6, (room_ns - last_room) / 1e6);
             }
-            static u64 last_stage[Gow3Stage::Count], last_disk, last_wait_ns, last_submit;
+            static u64 last_stage[2][Gow3Stage::Count], last_disk, last_wait_ns, last_submit;
             const u64 disk = Gow3Stage::disk_ns.load(), wait_ns = Gow3Stage::lock_ns.load(),
                       submit = Gow3Stats::t_on_submit.load();
-            if (stall && tsc != last_tsc) {
-                note("       that thread, ms:");
-            }
-            for (int kind = 0; kind < Gow3Stage::Count; ++kind) {
-                const u64 spent = Gow3Stage::cycles[kind].load();
+            for (int thread = 0; thread < 2; ++thread) {
                 if (stall && tsc != last_tsc) {
-                    note(" %s %.1f,", Gow3Stage::Names[kind],
-                         (spent - last_stage[kind]) * (frame_ms / double(tsc - last_tsc)));
+                    note(thread ? "       command thread, ms:" : "       that thread, ms:");
                 }
-                last_stage[kind] = spent;
-            }
-            if (stall && tsc != last_tsc) {
-                note(" of all that on the SSD %.1f, in the memory lock %.1f; upkeep at submissions %.1f\n",
-                     (disk - last_disk) / 1e6, (wait_ns - last_wait_ns) / 1e6, (submit - last_submit) / 1e6);
+                for (int kind = 0; kind < Gow3Stage::Count; ++kind) {
+                    const u64 spent = Gow3Stage::cycles[thread][kind].load();
+                    const double took = tsc != last_tsc ? (spent - last_stage[thread][kind]) *
+                                                              (frame_ms / double(tsc - last_tsc))
+                                                        : 0.0;
+                    if (stall && took >= 0.5) {
+                        note(" %s %.1f,", Gow3Stage::Names[kind], took);
+                    }
+                    last_stage[thread][kind] = spent;
+                }
+                if (stall && tsc != last_tsc && !thread) {
+                    note(" of all that on the SSD %.1f, in the memory lock %.1f; upkeep at submissions %.1f\n",
+                         (disk - last_disk) / 1e6, (wait_ns - last_wait_ns) / 1e6, (submit - last_submit) / 1e6);
+                } else if (stall && tsc != last_tsc) {
+                    note("\n");
+                }
             }
             last_disk = disk;
             last_wait_ns = wait_ns;
