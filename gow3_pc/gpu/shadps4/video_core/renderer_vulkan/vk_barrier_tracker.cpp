@@ -35,7 +35,12 @@ void BarrierTracker::InsertRange(const AddressRange& range, Access access_type) 
     // GOW3_TRACKER_MERGE_GAP=<bytes> (0: off).
     static const u64 merge_gap = [] {
         const char* env = std::getenv("GOW3_TRACKER_MERGE_GAP");
-        return env ? u64(std::strtoull(env, nullptr, 10)) : u64(64);
+#ifdef GOW3_UWP
+        constexpr u64 usual = 16; // that pattern merges as well, and fewer ranges count as touched for nothing
+#else
+        constexpr u64 usual = 64;
+#endif
+        return env ? u64(std::strtoull(env, nullptr, 10)) : usual;
     }();
     if (merge_gap && range.range_start > 0 && (root_mask_valid & (1ULL << (root_index - 1)))) {
         const AddressRange left = {

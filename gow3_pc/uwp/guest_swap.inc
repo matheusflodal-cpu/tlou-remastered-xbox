@@ -48,7 +48,9 @@ static int uwp_swap_wait(UwpPhysical *physical,int leaving) {
         if(!waited++) ++uwp_swap_waits;
         // Who waits goes on as if the page were still the window's: it must not become private meanwhile.
         ++physical->waiters;
+        uwp_lock_held_for();
         SleepConditionVariableSRW(&uwp_swap_idle,&uwp_commit_lock,INFINITE,0);
+        uwp_lock_from=uwp_ticks();
         --physical->waiters;
     }
     return waited!=0;
@@ -198,7 +200,7 @@ static unsigned uwp_swap_view_write_out(unsigned *looked) {
     unsigned count=0,freed=0;
     read_lock();
     AcquireSRWLockExclusive(&one);
-    AcquireSRWLockExclusive(&uwp_commit_lock);
+    uwp_lock();
     for(UwpPage *page;count<UWP_LEAVE_RUN && (page=uwp_swap_view_next(NULL,&tried));++count) {
         UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         DWORD old;
@@ -208,13 +210,13 @@ static unsigned uwp_swap_view_write_out(unsigned *looked) {
         pages[count]=page; physical->busy=UWP_LEAVING;
         memcpy(copies[count],uwp_swap_alias+(physical->frame-1)*PAGE,PAGE);
     }
-    ReleaseSRWLockExclusive(&uwp_commit_lock);
+    uwp_unlock();
     for(unsigned n=0;n<count;++n) {
         hashes[n]=uwp_swap_hash(copies[n]);
         changed[n]=uwp_physical[pages[n]->physical/PAGE].stored!=hashes[n];
         if(changed[n] && !uwp_swap_transfer(pages[n]->physical,copies[n],1)) uwp_fail("swap frame write",pages[n]->address);
     }
-    AcquireSRWLockExclusive(&uwp_commit_lock);
+    uwp_lock();
     for(unsigned n=0;n<count;++n) {
         UwpPhysical *physical=&uwp_physical[pages[n]->physical/PAGE];
         const int leaves=physical->busy==UWP_LEAVING;
@@ -226,7 +228,7 @@ static unsigned uwp_swap_view_write_out(unsigned *looked) {
         uwp_swap_view_gone(physical);
         ++freed; ++uwp_swap_left;
     }
-    ReleaseSRWLockExclusive(&uwp_commit_lock);
+    uwp_unlock();
     WakeAllConditionVariable(&uwp_swap_idle);
     ReleaseSRWLockExclusive(&one);
     read_unlock();
@@ -304,7 +306,7 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
             ++count;
         } while(buffer>=0 && count<UWP_AHEAD && uwp_swap_comes_along(first+count));
         const uint64_t frames=uwp_swap_window_frames();
-        ReleaseSRWLockExclusive(&uwp_commit_lock);
+        uwp_unlock();
         LARGE_INTEGER start,end;
         QueryPerformanceCounter(&start);
         if(count==1) {
@@ -316,7 +318,7 @@ static unsigned char *uwp_swap_bytes(uint64_t offset) {
         if(buffer>=0) __atomic_store_n(&uwp_ahead_used[buffer],0,__ATOMIC_RELEASE);
         for(unsigned n=0;n<count;++n) if(check[n]) hash[n]=uwp_swap_hash(uwp_swap_alias+frame[n]*PAGE);
         QueryPerformanceCounter(&end);
-        AcquireSRWLockExclusive(&uwp_commit_lock);
+        uwp_lock();
         ++uwp_swap_loads; uwp_swap_load_ticks+=(uint64_t)(end.QuadPart-start.QuadPart);
         uwp_swap_ahead+=count-1;
         for(unsigned n=0;n<count;++n) {
@@ -409,9 +411,9 @@ static int uwp_swap_keep(UwpPage *page) {
 static unsigned uwp_swap_keep_some(unsigned count,int any) {
     static uint64_t cursor;
     unsigned kept=0;
-    read_lock(); AcquireSRWLockExclusive(&uwp_commit_lock);
+    read_lock(); uwp_lock();
     const uint64_t frames=uwp_swap_window_frames();
-    for(uint64_t n=0;n<frames && n<2048 && kept<count;++n) {
+    for(uint64_t n=0;n<frames && n<512 && kept<count;++n) {
         if(cursor>=frames) cursor=0;
         const unsigned held=uwp_swap_frames[cursor++];
         if(!held || (!any && !uwp_physical[held-1].returns)) continue;
@@ -421,7 +423,7 @@ static unsigned uwp_swap_keep_some(unsigned count,int any) {
         if(result<0) break;
         kept+=result;
     }
-    ReleaseSRWLockExclusive(&uwp_commit_lock); read_unlock();
+    uwp_unlock(); read_unlock();
     return kept;
 }
 static int uwp_swap_protect(UwpPage *page,unsigned index,int prot) {
@@ -489,18 +491,80 @@ static uint64_t uwp_swap_page_out_locked(uint64_t bytes,UwpPage *exclude,int inc
     if(released<bytes) released+=uwp_swap_page_out_kind(bytes-released,exclude,include_views,2);
     return released;
 }
-static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
+/* Private pages the pager's way (uwp_swap_view_write_out): read-only while a copy goes to the file without
+ * the lock, and one that is written meanwhile stays. It was held for every one of those writes. */
+static uint64_t uwp_swap_private_write_out(uint64_t bytes) {
+    static unsigned char copies[UWP_LEAVE_RUN][PAGE];
+    static SRWLOCK one=SRWLOCK_INIT;
+    UwpPage *pages[UWP_LEAVE_RUN]; uint64_t hashes[UWP_LEAVE_RUN];
+    uint64_t released=0;
+    int open=1;
     read_lock();
-    AcquireSRWLockExclusive(&uwp_commit_lock);
+    AcquireSRWLockExclusive(&one);
+    for(int pageable=1;pageable<=2 && open;++pageable) for(size_t scanned=0;released<bytes && scanned<uwp_count;) {
+        unsigned count=0;
+        uwp_lock();
+        if(!(open=uwp_swap_open())) { uwp_unlock(); break; }
+        for(unsigned looked=0;looked<4096 && scanned<uwp_count && count<UWP_LEAVE_RUN && released+count*PAGE<bytes;++looked,++scanned) {
+            if(uwp_swap_cursor>=uwp_count) uwp_swap_cursor=0;
+            UwpPage *page=&uwp_pages[uwp_swap_cursor++];
+            if(!page->mapped || page->pageable!=pageable || page->kind!=1 || !page->committed) continue;
+            UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+            if(physical->pinned || physical->references!=1 || physical->section || physical->busy) continue;
+            int readable=1;
+            for(unsigned i=0;i<4;++i)
+                if(!(page->protection[i]&PROT_READ)||(page->protection[i]&PROT_EXEC)) readable=0;
+            if(!readable) continue;
+            DWORD old;
+            for(unsigned i=0;i<4;++i) if(page->protection[i]&PROT_WRITE)
+                if(!VirtualProtect((void *)(page->address+i*4096),4096,PAGE_READONLY,&old))
+                    uwp_fail("swap write protection",page->address);
+            physical->busy=UWP_LEAVING;
+            memcpy(copies[count],(void *)page->address,PAGE);
+            pages[count++]=page;
+        }
+        uwp_unlock();
+        if(!count) continue;
+        for(unsigned n=0;n<count;++n) {
+            hashes[n]=uwp_swap_hash(copies[n]);
+            if(!uwp_swap_transfer(pages[n]->physical,copies[n],1)) uwp_fail("swap private write",pages[n]->address);
+        }
+        uwp_lock();
+        for(unsigned n=0;n<count;++n) {
+            UwpPage *page=pages[n];
+            UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+            const int leaves=physical->busy==UWP_LEAVING && !physical->pinned;
+            physical->busy=0;
+            if(!leaves) { physical->stored=0; uwp_apply_protection(page); ++uwp_swap_kept; continue; }
+            physical->hash=physical->stored=hashes[n]; physical->hash_valid=1;
+            if(!uwp_private_release(page)) uwp_fail("swap private page release",page->address);
+            page->placed=0;
+            page->kind=4;
+            page->committed=0;
+            uwp_swap_split(page);
+            if(!physical->disk) { physical->disk=1; ++uwp_swap_disk_pages; }
+            released+=PAGE; uwp_swap_out+=PAGE;
+        }
+        uwp_unlock();
+        WakeAllConditionVariable(&uwp_swap_idle);
+    }
+    ReleaseSRWLockExclusive(&one);
+    read_unlock();
+    return released;
+}
+static uint64_t uwp_swap_reclaim(uint64_t bytes,int include_views) {
+    if(!include_views && uwp_lock_parts()) return uwp_swap_private_write_out(bytes);
+    read_lock();
+    uwp_lock();
     uint64_t result=uwp_swap_page_out_locked(bytes,NULL,include_views);
-    ReleaseSRWLockExclusive(&uwp_commit_lock);
+    uwp_unlock();
     read_unlock();
     return result;
 }
 /* Private pages only: taking views away gives nothing back, their frames stay allocated. */
 uint64_t runtime_memory_page_out(uint64_t bytes) { return uwp_swap_reclaim(bytes,0); }
 static void uwp_swap_report(void) {
-    read_lock(); AcquireSRWLockShared(&uwp_commit_lock);
+    read_lock(); uwp_lock_shared();
     uint64_t resident=0,pinned=0,heap=0,fixed=0;
     for(size_t i=0;i<uwp_count;++i) {
         const UwpPage *page=&uwp_pages[i];
@@ -516,7 +580,13 @@ static void uwp_swap_report(void) {
     uint64_t checks=uwp_swap_hash_checks,errors=uwp_swap_hash_errors,evictions=uwp_swap_view_evictions;
     LARGE_INTEGER frequency; QueryPerformanceFrequency(&frequency);
     const uint64_t ahead=uwp_swap_ahead,loads=uwp_swap_loads,ticks=uwp_swap_load_ticks,waits=uwp_swap_waits,left=uwp_swap_left,kept=uwp_swap_kept,forced=uwp_swap_forced;
-    ReleaseSRWLockShared(&uwp_commit_lock); read_unlock();
+    uwp_unlock_shared(); read_unlock();
+    static uint64_t was[6];
+    const uint64_t now[6]={uwp_lock_waits[0],uwp_lock_wait_ticks[0],uwp_lock_waits[1],uwp_lock_wait_ticks[1],uwp_lock_takes,uwp_lock_held};
+    const double ms=1000.0/(double)frequency.QuadPart;
+    printf("UWP memory lock: alone %" PRIu64 " times, held %.0f ms (longest %.1f ms), %" PRIu64 " waits of %.0f ms in all; shared %" PRIu64 " waits of %.0f ms\n",
+           now[4]-was[4],(double)(now[5]-was[5])*ms,(double)uwp_lock_held_max*ms,now[0]-was[0],(double)(now[1]-was[1])*ms,now[2]-was[2],(double)(now[3]-was[3])*ms);
+    memcpy(was,now,sizeof(was)); uwp_lock_held_max=0;
     const char *profile=getenv("GOW3_IO_STATS");
     static unsigned reports;
     if(!out&&reports++%6&&!(profile&&*profile=='1')) return;
@@ -554,10 +624,10 @@ static void *uwp_pager(void *unused) {
         if(!draining && keeping && uwp_swap_window_frames()>=16384) uwp_swap_keep_some(16,0);
         // A few frames stay free, so that a fault of the game need not wait for one to be written first.
         unsigned emptied=0;
-        AcquireSRWLockShared(&uwp_commit_lock);
+        uwp_lock_shared();
         const uint64_t frames=uwp_swap_window_frames();
         int low=frames>=4096 && frames-uwp_swap_frame_count<768 && !uwp_swap_window_grows();
-        ReleaseSRWLockShared(&uwp_commit_lock);
+        uwp_unlock_shared();
         for(unsigned looked=1,tried=0;low && emptied<1024 && looked && tried<2048;tried+=looked)
             emptied+=uwp_swap_view_write_out(&looked);
         uint64_t now=GetTickCount64();

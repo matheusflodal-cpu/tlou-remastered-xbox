@@ -14,6 +14,7 @@ struct Settings {
     // Cheats (GoldHEN repository, by Celogamez), off unless turned on here.
     bool cheat_items = false, cheat_tools = false, cheat_dev_menu = false;
     int light_textures = 1; // Textures.h: 0 the game's own, 1 medium, 2 strong
+    bool new_paths = true; // the shorter waits of 0.3.75: the game's memory lock and the display wait
     bool quarter_depth = true; // v0.2.2: align contact shadows with object edges
     int vulkan_driver = 0; // 0: auto (Mesa Dozen when the package has it), 1: the Khronos loader (vulkan-1.dll)
     std::wstring root;     // the chosen TLOU folder; empty: the first one found

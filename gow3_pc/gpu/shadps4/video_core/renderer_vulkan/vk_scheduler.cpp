@@ -779,6 +779,8 @@ void Scheduler::SubmitFromRecorder(u64 signal_value) {
             DumpDeviceFault(instance);
         }
         ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+        // Its tick will never come: everything that waits for it would hang without a word.
+        ASSERT_MSG(result == vk::Result::eSuccess, "Submit failed: {}", vk::to_string(result));
         submitted_tick.store(signal_value, std::memory_order_release);
     }
     work_semaphore.Refresh();
@@ -923,9 +925,11 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     const vk::Semaphore timeline = work_semaphore.Handle();
     info.AddSignal(timeline, signal_value);
 
-    static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
+    static constexpr std::array<vk::PipelineStageFlags, 4> wait_stage_masks = {
         vk::PipelineStageFlagBits::eAllCommands,
         vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eAllCommands,
+        vk::PipelineStageFlagBits::eAllCommands,
     };
 
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
@@ -965,6 +969,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
     if (submit_result==vk::Result::eErrorDeviceLost) { ReportCheckpoints(); DumpDeviceFault(instance); }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    ASSERT_MSG(submit_result == vk::Result::eSuccess, "Submit failed: {}", vk::to_string(submit_result));
     submitted_tick.store(signal_value, std::memory_order_release);
 
     work_semaphore.Refresh();

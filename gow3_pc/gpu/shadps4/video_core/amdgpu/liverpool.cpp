@@ -2557,7 +2557,22 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 if (vo_port->IsVoLabel(wait_addr) &&
                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
                     if (rasterizer) {
+#ifdef GOW3_UWP
+                        // Once a frame this waited here for the draw recording thread to run all it had: a
+                        // quarter of this thread's time in the heavy scenes, while the next frame lay ready.
+                        // Only the label's own write has to have been run (it says that the buffer is in
+                        // use; the flip after it, on that thread as well, frees the one before).
+                        // GOW3_FLIP_WAIT_DRAIN=1: everything, as before.
+                        static const bool drain_all = [] {
+                            const char* env = std::getenv("GOW3_FLIP_WAIT_DRAIN");
+                            return env && env[0] == '1';
+                        }();
+                        if (drain_all || HasPendingWrite(reinterpret_cast<VAddr>(wait_addr))) {
+                            rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                        }
+#else
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+#endif
                     }
                     g_gfx_wait_vo.store(true);
                     g_gfx_wait.store(wait_reg_mem, std::memory_order_release);
@@ -2881,7 +2896,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             !pipelined_wait) {
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
             // GOW3_FRAME_STATS: which compute packets drain, per 5 s.
-            static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+            static const bool stats = Gow3Stats::enabled;
             if (stats) {
                 static std::array<u32, 256> counts{};
                 static auto last = std::chrono::steady_clock::now();

@@ -1491,7 +1491,7 @@ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
     if (!draw_pipe || !OnStageA()) {
         return;
     }
-    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    static const bool stats = Gow3Stats::enabled;
     if (!stats) {
         draw_pipe->Drain(reason);
         return;
@@ -2155,7 +2155,7 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
 }
 
 void Rasterizer::PrintPipeStats() {
-    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    static const bool stats = Gow3Stats::enabled;
     if (!stats || (draw_pipe->packets & 1023) != 0) {
         return;
     }
@@ -3709,7 +3709,7 @@ void Rasterizer::SyncDmaMemory(const Shader::Info* stage) {
             parse(text);
         }
     }
-    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    static const bool stats = Gow3Stats::enabled;
     const u64 bytes_before = Gow3Stats::buffer_upload_bytes.load(std::memory_order_relaxed);
     const auto start = std::chrono::steady_clock::now();
     u32 windows = 0;
@@ -4412,7 +4412,7 @@ void Rasterizer::SyncSrtTables(const Shader::Info& info) {
             std::fflush(stdout);
         }
     }
-    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    static const bool stats = Gow3Stats::enabled;
     // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1): the clock every 256 walks (once a table had synced it
     // was read on every walk: ~1% of the GPU command thread).
     static u32 stat_walks = 0;
@@ -4670,7 +4670,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     bool uses_dma = false;
     const Shader::Info* dma_stage = nullptr;
 
-    static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+    static const bool stats = Gow3Stats::enabled;
     if (stats && ((helper_full + helper_partial + helper_serial) & 1023) == 0) {
         static auto window = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();

@@ -86,14 +86,15 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
     return std::make_pair(src_layers, dst_layers);
 }
 
-static u32 BufferImageCopySize(const vk::BufferImageCopy& copy, const vk::Format pixel_format) {
+/// Whole blocks, the ones at an edge included (levels smaller than a block came out as 0 rows).
+static u64 BufferImageCopySize(const vk::BufferImageCopy& copy, const vk::Format pixel_format) {
     const u32 row_length = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
     const u32 height = copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
 
     const auto block = vk::blockExtent(pixel_format);
     const u32 block_size = vk::blockSize(pixel_format);
-    const u32 row_pitch = (row_length / block[0]) * block_size;
-    const u32 slice_pitch = (height / block[1]) * row_pitch;
+    const u64 row_pitch = u64((row_length + block[0] - 1) / block[0]) * block_size;
+    const u64 slice_pitch = u64((height + block[1] - 1) / block[1]) * row_pitch;
 
     const u32 width_in_blocks = (copy.imageExtent.width + block[0] - 1) / block[0];
     const u32 height_in_blocks = (copy.imageExtent.height + block[1] - 1) / block[1];
@@ -546,17 +547,20 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
+/// Copies through a buffer of our own: Direct3D takes rows of 256 bytes at offsets of 512 in one go, and
+/// Dozen sends anything else row by row (up to 2,160 copies for one stencil image, every frame).
+static constexpr u64 IntermediateAlignment = 512;
+static u32 IntermediateRow(u32 width) {
+    return Common::AlignUp(std::max(width, 1u), 256u);
+}
+
 void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
                                   const VideoCore::Buffer* buffer, u64 offset) {
     // gow3 3 Nov 2026: every level both images have, and the layers both have. Without
     // VK_KHR_maintenance8 (the Intel Arc B580) every depth and color copy comes here, and one
     // with mips stopped the game after the first cutscene (the assert allowed one level of
     // equal layers). Levels beyond the copy buffer's 128 MiB are left out.
-    #ifdef GOW3_UWP
-    static constexpr u64 CopyBufferSize = 64_MB;
-#else
     static constexpr u64 CopyBufferSize = 128_MB;
-#endif
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
 
@@ -569,7 +573,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
     for (u32 mip = 0; mip < num_mips; ++mip) {
         vk::BufferImageCopy buffer_copy = {
             .bufferOffset = offset + copy_size,
-            .bufferRowLength = 0,
+            .bufferRowLength = IntermediateRow(std::min(src->info.size.width, dst->info.size.width) >> mip),
             .bufferImageHeight = 0,
             .imageSubresource{
                 .aspectMask = src->aspect_mask & ~vk::ImageAspectFlagBits::eStencil,
@@ -583,7 +587,8 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
                             std::max(std::min(src->info.size.height, dst->info.size.height) >> mip, 1u),
                             std::max(std::min(src->info.size.depth, dst->info.size.depth) >> mip, 1u)},
         };
-        const u64 size = Common::AlignUp(BufferImageCopySize(buffer_copy, src->info.pixel_format), 16);
+        const u64 size =
+            Common::AlignUp(BufferImageCopySize(buffer_copy, src->info.pixel_format), IntermediateAlignment);
         if (copy_size + size > CopyBufferSize) {
             break;
         }
@@ -721,20 +726,24 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             for (u32 mip = 0; mip < std::min(src->info.resources.levels, dst->info.resources.levels);
                  ++mip) {
                 const vk::BufferImageCopy level{
+                    .bufferRowLength =
+                        IntermediateRow(std::min(src->info.size.width, dst->info.size.width) >> mip),
                     .imageSubresource{.layerCount = std::min(src->info.resources.layers,
                                                              dst->info.resources.layers)},
                     .imageExtent = {
                         std::max(std::min(src->info.size.width, dst->info.size.width) >> mip, 1u),
                         std::max(std::min(src->info.size.height, dst->info.size.height) >> mip, 1u),
                         std::max(std::min(src->info.size.depth, dst->info.size.depth) >> mip, 1u)}};
-                needed += Common::AlignUp(BufferImageCopySize(level, src->info.pixel_format), 16);
+                needed += Common::AlignUp(BufferImageCopySize(level, src->info.pixel_format),
+                                          IntermediateAlignment);
             }
-            const size_t COPY_BUFFER_SIZE = std::clamp<size_t>(needed, 64_KB, 64_MB);
+            const size_t COPY_BUFFER_SIZE = std::clamp<size_t>(needed, 64_KB, 128_MB);
 #else
             static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
 #endif
             const auto copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
+                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal,
+                                     IntermediateAlignment);
             CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
         }
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
@@ -847,7 +856,9 @@ void Runtime::CopyStencil(VideoCore::Image* src, VideoCore::Image* dst) {
 void Runtime::CopyStencilToColor(VideoCore::Image* src, VideoCore::Image* dst) {
     const u32 width = std::min(src->info.size.width, dst->info.size.width);
     const u32 height = std::min(src->info.size.height, dst->info.size.height);
-    const auto staging = staging_pool.Request(u64(width) * height, VideoCore::MemoryType::DeviceLocal);
+    const u32 row = IntermediateRow(width);
+    const auto staging = staging_pool.Request(u64(row) * height, VideoCore::MemoryType::DeviceLocal,
+                                              IntermediateAlignment);
 
     scheduler.EndRendering();
 
@@ -856,13 +867,14 @@ void Runtime::CopyStencilToColor(VideoCore::Image* src, VideoCore::Image* dst) {
                 vk::AccessFlagBits2::eTransferRead);
     needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
                            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
-    needs_flush |= IsBufferAccessed(staging.buffer, staging.offset, u64(width) * height);
+    needs_flush |= IsBufferAccessed(staging.buffer, staging.offset, u64(row) * height);
     if (needs_flush) {
         FlushBarriers();
     }
 
     const vk::BufferImageCopy download = {
         .bufferOffset = staging.offset,
+        .bufferRowLength = row,
         .imageSubresource{
             .aspectMask = vk::ImageAspectFlagBits::eStencil,
             .mipLevel = 0,

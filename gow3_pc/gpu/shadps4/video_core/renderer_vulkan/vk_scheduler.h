@@ -84,6 +84,7 @@ struct SubmitInfo {
     bool background; ///< the recording thread may submit it; the caller goes on at once
 
     void AddWait(vk::Semaphore semaphore, u64 tick = 1) {
+        ASSERT_MSG(num_wait_semas < wait_semas.size(), "Too many semaphores for one submit");
         wait_semas[num_wait_semas] = semaphore;
         wait_ticks[num_wait_semas++] = tick;
     }

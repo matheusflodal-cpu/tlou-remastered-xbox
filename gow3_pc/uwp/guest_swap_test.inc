@@ -74,6 +74,59 @@ static int uwp_swap_test_counters(void) {
     if(direct_release((uint64_t)physical,mapped)) return 3;
     return error;
 }
+/* Whole ranges written and read behind the protections, which change meanwhile, while the pages go to the
+ * disk and come back: each thread finds its own bytes again. */
+static void *uwp_swap_test_ranges(void *opaque) {
+    UwpSwapCounter *c=opaque;
+    const uint64_t span=(uint64_t)c->pages*PAGE;
+    unsigned char *mine=calloc(1,span),*seen=malloc(span); uint32_t seed=c->slot*104729+7;
+    if(!mine||!seen) { c->error=1; return NULL; }
+    while(!__atomic_load_n(&uwp_swap_test_stop,__ATOMIC_ACQUIRE) && !c->error) {
+        seed=seed*1664525+1013904223;
+        const uint64_t at=(seed>>4)%(span-40000), size=65+(seed>>9)%39000;
+        for(uint64_t i=0;i<size;i+=97) mine[at+i]=(unsigned char)(seed+i);
+        const uintptr_t page=(c->base+at)&~(uintptr_t)4095;
+        read_lock(); const int bad=host_protect(page,size,PROT_READ); read_unlock();
+        if(bad) c->error=2;
+        else if(!runtime_memory_write_backing(c->base+at,mine+at,size)) c->error=3;
+        else if(!runtime_memory_read_backing(c->base+at,seen,size) || memcmp(seen,mine+at,size)) c->error=4;
+        read_lock(); const int worse=host_protect(page,size,PROT_READ|PROT_WRITE); read_unlock();
+        if(worse) c->error=5;
+        mine[at]^=255; *(volatile unsigned char *)(c->base+at)=mine[at];
+        if((c->rounds&15)==0 && !c->error &&
+           (!runtime_memory_read_backing(c->base,seen,span) || memcmp(seen,mine,span))) c->error=6;
+        ++c->rounds;
+    }
+    if(!c->error && memcmp((void *)c->base,mine,span)) c->error=7;
+    free(mine); free(seen);
+    return NULL;
+}
+static int uwp_swap_test_range_threads(void) {
+    const uint64_t mapped=UINT64_C(256)<<20; const unsigned pages=192;
+    int64_t physical=0; void *mapping=NULL;
+    if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
+       direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
+    for(uint64_t n=0;n<8*pages*PAGE;n+=4096) *(volatile uint32_t *)((uintptr_t)mapping+n)=0;
+    UwpSwapCounter workers[8]; pthread_t threads[8];
+    const uint64_t out=uwp_swap_out,until=GetTickCount64()+4000;
+    __atomic_store_n(&uwp_swap_test_stop,0,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<8;++i) {
+        workers[i]=(UwpSwapCounter){.base=(uintptr_t)mapping+i*pages*PAGE,.slot=i,.pages=pages};
+        if(pthread_create(&threads[i],NULL,uwp_swap_test_ranges,&workers[i])) return 2;
+    }
+    for(unsigned n=0;GetTickCount64()<until;++n) {
+        unsigned looked; uwp_swap_view_write_out(&looked);
+        if(n%2==0) uwp_swap_keep_some(32,1);
+        uwp_swap_reclaim(UINT64_C(1)<<20,0);
+    }
+    __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
+    int error=0; uint64_t rounds=0;
+    for(unsigned i=0;i<8;++i) { if(pthread_join(threads[i],NULL)) error=9; if(workers[i].error) error=10+workers[i].error; rounds+=workers[i].rounds; }
+    printf("UWP swap ranges: %" PRIu64 " rounds, %" PRIu64 " MiB went out, result %d\n",rounds,(uwp_swap_out-out)>>20,error);
+    if(!error && (!rounds || uwp_swap_out==out)) error=20;
+    if(direct_release((uint64_t)physical,mapped)) return 3;
+    return error;
+}
 static int uwp_swap_selftest(void) {
     const uint64_t mapped_size=UINT64_C(256)<<20,touched_size=UINT64_C(64)<<20;
     int64_t physical=0; void *mapping=NULL,*alias=NULL;
@@ -148,6 +201,8 @@ static int uwp_swap_selftest(void) {
     if(direct_release((uint64_t)physical,mapped_size)) return 81;
     const int counted=uwp_swap_test_counters();
     if(counted) { printf("STOP: swap counters %d\n",counted); return 89; }
+    const int ranged=uwp_swap_test_range_threads();
+    if(ranged) { printf("STOP: swap ranges %d\n",ranged); return 90; }
     if(uwp_swap_views || uwp_swap_disk_pages || uwp_swap_frame_count) return 82;
     uwp_swap_view_limit=old_limit;
     puts("PASS: disk eviction releases private commit and restores all 64 MiB byte patterns");
@@ -155,6 +210,7 @@ static int uwp_swap_selftest(void) {
     puts("PASS: guest file I/O spans a paged range larger than the resident window");
     puts("PASS: late guest-code pins exceed the shared cache without occupying its slots");
     puts("PASS: pages written ahead lose no write of eight threads");
+    puts("PASS: ranges written and read while protections change and pages come and go");
     puts("PASS: guest-code pins, GPU no-access protections, protected writes, remaps and aliases survive swap");
     return 0;
 }

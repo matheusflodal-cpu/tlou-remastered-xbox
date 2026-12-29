@@ -2163,7 +2163,14 @@ void PipelineCache::PumpWarmUp() {
                 if (!stage.merged) {
                     MergeWarmStage(stage);
                 }
-                // (No module: a pipeline further down the list had its code left in the store.)
+                if (stage.info && !stage.result && stage.stored && !entry.shaders_only) {
+                    // Read first for a pipeline further down the list, which left its code in the store.
+                    auto& module = program_cache.at(stage.info->pgm_hash)->modules[stage.perm_idx];
+                    if (!module.module) {
+                        module.module = LoadStoredModule(stage.info->pgm_hash, stage.perm_idx);
+                    }
+                    stage.result = module.module;
+                }
                 usable = stage.info != nullptr && (stage.result || entry.shaders_only);
                 infos[i] = stage.info;
                 modules[i] = stage.result;
@@ -2252,6 +2259,14 @@ void PipelineCache::PumpWarmUp() {
                 g_gow3_pipeline_total_ns / 1e9);
     // The idle threads stay parked (StopWarmUp).
     warm.finished = true;
+#ifdef GOW3_UWP
+    {
+        auto& native = Native(); // (`known` and `renamed` are still needed.)
+        std::scoped_lock lock{native.mutex};
+        native.entries = {};
+        native.claimed = {};
+    }
+#endif
     Gow3Overlay::SetBackgroundLoading(0, 0);
     Storage::DataBase::Instance().FinishPreload();
 }

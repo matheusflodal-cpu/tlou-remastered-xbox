@@ -46,6 +46,7 @@ Settings Settings::Load(const fs::path& file) {
     s.cheat_tools = json.GetNamedBoolean(L"cheat_tools", s.cheat_tools);
     s.cheat_dev_menu = json.GetNamedBoolean(L"cheat_dev_menu", s.cheat_dev_menu);
     s.light_textures = std::clamp(int(json.GetNamedNumber(L"light_textures", s.light_textures)), 0, 2);
+    s.new_paths = json.GetNamedBoolean(L"new_paths", s.new_paths);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
     s.root = std::wstring(json.GetNamedString(L"root", L""));
@@ -62,6 +63,7 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"cheat_tools", JsonValue::CreateBooleanValue(cheat_tools));
     json.SetNamedValue(L"cheat_dev_menu", JsonValue::CreateBooleanValue(cheat_dev_menu));
     json.SetNamedValue(L"light_textures", JsonValue::CreateNumberValue(light_textures));
+    json.SetNamedValue(L"new_paths", JsonValue::CreateBooleanValue(new_paths));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
     json.SetNamedValue(L"root", JsonValue::CreateStringValue(root));
@@ -219,7 +221,10 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env.emplace("GOW3_STAGING_KEEP_MB", "32");
     env.emplace("GOW3_UPSCALER", "off");
     env["GOW3_PROBE_FILE"] = Utf8((user_dir / L"probe-now.txt").wstring());
-    env.emplace("GOW3_PROFILE_STACKS", "20"); // where the drawing threads spend their time (boot.log)
+    // (GOW3_PROFILE_STACKS=20: where the drawing threads spend their time. It stops them ~180 times a second
+    // each, so only for a build that looks for that.)
+    env["GOW3_MEMORY_LOCK"] = settings.new_paths ? "1" : "0";
+    env["GOW3_FLIP_WAIT_DRAIN"] = settings.new_paths ? "0" : "1";
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;
 }
