@@ -36,12 +36,14 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
 
     u32 binding{};
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
+    boost::container::small_vector<bool, 32> only_read; ///< of the bindings that are buffers, in their order
     for (const auto& buffer : info->buffers) {
         // During deserialization, we don't have access to the UD to fetch sharp data. To address
         // this properly we need to track shaprs or portion of them in `sdata`, but since we're
         // interested only in "is storage" flag (which is not even effective atm), we can take a
         // shortcut there.
         const auto sharp = preloading ? AmdGpu::Buffer{} : buffer.GetSharp(*info);
+        only_read.push_back(!buffer.is_written);
         bindings.push_back({
             .binding = binding++,
             .descriptorType = vk::DescriptorType::eStorageBuffer,
@@ -84,7 +86,18 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};
+    boost::container::small_vector<vk::DescriptorBindingFlags, 32> binding_flags(bindings.size());
+    for (u32 i = 0, buffer = 0; i < bindings.size(); ++i) {
+        if (bindings[i].descriptorType == vk::DescriptorType::eStorageBuffer && only_read[buffer++]) {
+            binding_flags[i] = OnlyRead;
+        }
+    }
+    const vk::DescriptorSetLayoutBindingFlagsCreateInfo binding_flags_ci = {
+        .bindingCount = static_cast<u32>(binding_flags.size()),
+        .pBindingFlags = binding_flags.data(),
+    };
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci = {
+        .pNext = CheaperDraws() && instance.GetDriverID() == vk::DriverId::eMesaDozen ? &binding_flags_ci : nullptr,
         .flags = flags,
         .bindingCount = static_cast<u32>(bindings.size()),
         .pBindings = bindings.data(),

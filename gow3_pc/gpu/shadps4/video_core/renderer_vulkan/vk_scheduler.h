@@ -813,6 +813,12 @@ public:
         }
     }
 
+    /// Recording storage to fill in, for the next command only; after ReserveRecordData, while recording is
+    /// deferred.
+    void* RecordStorage(size_t bytes, size_t align) {
+        return record_chunk->Allocate(bytes, align);
+    }
+
     /// Copies `data` into recording storage that lives until the command that uses it has
     /// been recorded (the same chunk). With threaded recording off, returns `data` itself.
     template <typename T>

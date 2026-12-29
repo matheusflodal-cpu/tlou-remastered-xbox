@@ -329,7 +329,23 @@ static DWORD WINAPI stack_profiler(LPVOID every) {
     HANDLE threads[3]={0};
     const ULONGLONG period=(ULONGLONG)(uintptr_t)every*1000u;
     ULONGLONG next=GetTickCount64()+period;
+    /* GOW3_PROFILE_WHEN=from-to,from-to...: only then, in seconds since the start. */
+    const char *const when=getenv("GOW3_PROFILE_WHEN");
+    const ULONGLONG started=GetTickCount64();
     for (;;) {
+        if (when && *when) {
+            const unsigned long second=(unsigned long)((GetTickCount64()-started)/1000u);
+            int now=0;
+            for (const char *at=when;*at && !now;) {
+                char *end=NULL;
+                const unsigned long from=strtoul(at,&end,10), to=end && *end=='-' ? strtoul(end+1,&end,10) : 0;
+                now=second>=from && second<to;
+                if (!end || end==at) break;
+                at=*end ? end+1 : end;
+            }
+            if (!now) { Sleep(250); next=GetTickCount64()+period; continue; }
+            for (int t=0;t<3;++t) if (!threads[t]) threads[t]=profile_thread(names[t]);
+        }
         Sleep(4);
         for (int t=0;t<3;++t) {
             HANDLE h=threads[t];
@@ -371,7 +387,7 @@ static DWORD WINAPI stack_profiler(LPVOID every) {
         }
         if (GetTickCount64()<next) continue;
         next=GetTickCount64()+period;
-        report_host_memory();
+        if (!when || !*when) report_host_memory();
         for (int t=0;t<3;++t) {
             if (samples[t]) {
                 qsort(table[t],SLOTS,sizeof(ProfileStack),profile_order);

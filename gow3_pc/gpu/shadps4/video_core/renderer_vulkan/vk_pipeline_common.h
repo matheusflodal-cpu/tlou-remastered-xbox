@@ -63,6 +63,12 @@ public:
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
 
+    /// GOW3_CHEAPER_DRAWS=0: descriptors as before 0.3.82.
+    static bool CheaperDraws();
+    /// A binding flag of our Dozen (dzn_private.h, DZN_BINDING_ONLY_READ): a storage buffer the shader
+    /// declares NonWritable needs one Direct3D view, not two.
+    static constexpr auto OnlyRead = static_cast<vk::DescriptorBindingFlagBits>(1u << 30);
+
 protected:
     [[nodiscard]] std::string GetDebugString() const;
 

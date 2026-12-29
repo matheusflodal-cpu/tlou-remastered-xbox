@@ -192,9 +192,14 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block, u32 li
         }
         const bool room = !EarlyRoom() || runtime_memory_app_free() >= (pages << arena_page_bits) + 240_MB;
         const u64 spare = room ? std::min<u64>(pages / 4, 16_MB >> arena_page_bits) : 0;
-        const u64 joined = EarlyRoom() ? std::min<u64>(pages / 4, 32_MB >> arena_page_bits) : 0;
-        const auto extend = [&](u64& end, s64 step) {
-            u64 empty = spare, others = joined;
+        // One that was just made and grows again takes far more of them: 72, 104, 124 and 160 MiB came one
+        // after the other within a frame, 138 ms of them.
+        const bool chain = Gow3Stats::NowMs() - dense_big_at < 3000;
+        const u64 joined = !EarlyRoom() ? 0
+                           : chain      ? std::min<u64>(pages, 96_MB >> arena_page_bits)
+                                        : std::min<u64>(pages / 3, 48_MB >> arena_page_bits);
+        const auto extend = [&](u64& end, s64 step, bool grows) {
+            u64 empty = grows ? spare : 0, others = joined;
             while (step > 0 ? end + 1 < address_space.size() : end > 0) {
                 const Buffer* next = address_space[end + step];
                 const u64 count = next ? next->size_bytes >> arena_page_bits : 1;
@@ -210,11 +215,11 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block, u32 li
             }
         };
         const bool upward = last_page > old_last, downward = first_page < old_first;
-        if (upward) {
-            extend(last_page, 1);
+        if (upward || chain) {
+            extend(last_page, 1, upward);
         }
-        if (downward) {
-            extend(first_page, -1);
+        if (downward || chain) {
+            extend(first_page, -1, downward);
         }
     }
 

@@ -205,10 +205,18 @@ index 5a92ba0..84ebaae 100644
        vk_command_buffer_set_error(&cmdbuf->vk, result);
        return;
 diff --git a/src/microsoft/vulkan/dzn_descriptor_set.c b/src/microsoft/vulkan/dzn_descriptor_set.c
-index 9d96f3a..afa512f 100644
+index 9d96f3a..49cba79 100644
 --- a/src/microsoft/vulkan/dzn_descriptor_set.c
 +++ b/src/microsoft/vulkan/dzn_descriptor_set.c
-@@ -450,6 +450,9 @@ dzn_descriptor_set_layout_create(struct dzn_device *device,
+@@ -33,6 +33,7 @@
+ #include "dxil_spirv_nir.h"
+ 
+ #include "util/mesa-blake3.h"
++#include "util/u_atomic.h"
+ #include "util/format/u_format.h"
+ #include "vk_format.h"
+ 
+@@ -450,6 +451,9 @@ dzn_descriptor_set_layout_create(struct dzn_device *device,
           for (uint32_t j = 0; j < pCreateInfo->bindingCount; j++) {
              if (bindings[j].binding == binding) {
                 binfos[binding].flags = binding_flags->pBindingFlags[j];
@@ -218,7 +226,7 @@ index 9d96f3a..afa512f 100644
                 break;
              }
           }
-@@ -678,7 +681,7 @@ dzn_descriptor_set_layout_get_heap_offset(const struct dzn_descriptor_set_layout
+@@ -678,7 +682,7 @@ dzn_descriptor_set_layout_get_heap_offset(const struct dzn_descriptor_set_layout
     return layout->ranges[visibility][type][range_idx].OffsetInDescriptorsFromTableStart;
  }
  
@@ -227,7 +235,7 @@ index 9d96f3a..afa512f 100644
  dzn_descriptor_set_layout_get_desc_count(const struct dzn_descriptor_set_layout *layout,
                                           uint32_t b)
  {
-@@ -1243,7 +1246,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
+@@ -1243,7 +1247,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
     if (!heap->device || !count)
        return;
     struct dzn_device *device = heap->device;
@@ -236,7 +244,7 @@ index 9d96f3a..afa512f 100644
     list_for_each_entry(struct dzn_descriptor_watch, watch, &heap->watches, source_link) {
        uint32_t first = MAX2(offset, watch->source_offset);
        uint32_t end = MIN2(offset + count, watch->source_offset + watch->count);
-@@ -1275,7 +1278,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
+@@ -1275,7 +1279,7 @@ dzn_descriptor_heap_notify(struct dzn_descriptor_heap *heap, uint32_t offset, ui
           ID3D12Resource_Unmap(watch->metadata, 0, &written);
        }
     }
@@ -245,7 +253,7 @@ index 9d96f3a..afa512f 100644
  }
  
  void
-@@ -1284,14 +1287,14 @@ dzn_cmd_buffer_clear_descriptor_watches(struct dzn_cmd_buffer *cmdbuf)
+@@ -1284,14 +1288,14 @@ dzn_cmd_buffer_clear_descriptor_watches(struct dzn_cmd_buffer *cmdbuf)
     if (!cmdbuf->descriptor_watches.next)
        return;
     struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
@@ -262,7 +270,7 @@ index 9d96f3a..afa512f 100644
  }
  
  void
-@@ -1302,7 +1305,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
+@@ -1302,7 +1306,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
  {
     struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
     struct dzn_descriptor_heap *source = dzn_descriptor_set_heap(set, type);
@@ -271,7 +279,7 @@ index 9d96f3a..afa512f 100644
     dzn_descriptor_heap_copy_raw(device, destination, destination_offset, source,
                                   set->heap_offsets[type], count, type);
     dzn_descriptor_heap_apply_feedback(device, feedback_scope, destination, destination_offset,
-@@ -1352,7 +1355,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
+@@ -1352,7 +1356,7 @@ dzn_descriptor_set_copy_snapshots(struct dzn_cmd_buffer *cmdbuf, const struct dz
           list_addtail(&watch->command_link, &cmdbuf->descriptor_watches);
        }
     }
@@ -280,7 +288,7 @@ index 9d96f3a..afa512f 100644
  }
  
  void
-@@ -1361,12 +1364,14 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+@@ -1361,12 +1365,14 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
                                 uint64_t metadata_offset)
  {
     struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
@@ -299,7 +307,7 @@ index 9d96f3a..afa512f 100644
        return;
     }
     memcpy((char *)mapped + metadata_offset, heap->format_defaults + base, count * sizeof(uint32_t));
-@@ -1392,8 +1397,9 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
+@@ -1392,8 +1398,9 @@ dzn_descriptor_watch_metadata(struct dzn_cmd_buffer *cmdbuf, struct dzn_descript
     }
     D3D12_RANGE written = {metadata_offset, raw_offset +
        (heap->raw_metadata ? count * sizeof(*heap->raw_metadata) : 0)};
@@ -311,7 +319,7 @@ index 9d96f3a..afa512f 100644
  }
  
  
-@@ -1535,7 +1541,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
+@@ -1535,7 +1542,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
                                         uint32_t desc_offset,
                                         const struct dzn_sampler *sampler)
  {
@@ -320,7 +328,7 @@ index 9d96f3a..afa512f 100644
     struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
     if (device->dev11 && pdev->options14.AdvancedTextureOpsSupported)
        ID3D12Device11_CreateSampler2(device->dev11, &sampler->desc,
-@@ -1544,7 +1550,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
+@@ -1544,7 +1551,7 @@ dzn_descriptor_heap_write_sampler_desc(struct dzn_device *device,
        ID3D12Device1_CreateSampler(device->dev, (D3D12_SAMPLER_DESC *)&sampler->desc,
                                    dzn_descriptor_heap_get_cpu_handle(heap, desc_offset));
     dzn_descriptor_heap_notify(heap, desc_offset, 1);
@@ -329,7 +337,7 @@ index 9d96f3a..afa512f 100644
  }
  
  static void dzn_descriptor_heap_reset_raw(struct dzn_descriptor_heap *heap, uint32_t offset);
-@@ -1555,7 +1561,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
+@@ -1555,7 +1562,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
                                      uint32_t offset, bool writable,
                                      bool buffer)
  {
@@ -338,7 +346,7 @@ index 9d96f3a..afa512f 100644
     if (heap->feedback)
        memset(&heap->feedback[offset], 0, sizeof(*heap->feedback));
  
-@@ -1591,7 +1597,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
+@@ -1591,7 +1598,7 @@ dzn_descriptor_heap_write_null_desc(struct dzn_device *device,
        ID3D12Device1_CreateShaderResourceView(device->dev, NULL, &desc, handle);
     }
     dzn_descriptor_heap_notify(heap, offset, 1);
@@ -347,7 +355,7 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -1609,12 +1615,12 @@ dzn_descriptor_heap_sampler_metadata(struct dzn_descriptor_heap *heap, uint32_t
+@@ -1609,12 +1616,12 @@ dzn_descriptor_heap_sampler_metadata(struct dzn_descriptor_heap *heap, uint32_t
  {
     if (!heap->raw_metadata || offset == ~0u)
        return;
@@ -362,7 +370,61 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -1693,7 +1699,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+@@ -1686,6 +1693,53 @@ static uint32_t dzn_format_defaults(VkFormat format, uint32_t mapping)
+    return mapped | (present << 4);
+ }
+ 
++void
++dzn_view_slot_free(struct dzn_device *device, int slot)
++{
++   if (slot < 0)
++      return;
++   mtx_lock(&device->view_slots.lock);
++   util_dynarray_append(&device->view_slots.freelist, slot);
++   mtx_unlock(&device->view_slots.lock);
++}
++
++/* The view's descriptor, made at its first use, copied to `handle`. False: write it there instead. */
++static bool
++dzn_view_slot_copy(struct dzn_device *device, const struct dzn_image_view *iview, ID3D12Resource *res,
++                   bool writeable, D3D12_CPU_DESCRIPTOR_HANDLE handle)
++{
++   int *slot = (int *)(writeable ? &iview->uav_view_slot : &iview->srv_view_slot);
++   int value = p_atomic_read(slot);
++   if (value == -1)
++      return false;
++   const SIZE_T size = device->view_slots.size;
++   if (value == DZN_VIEW_SLOT_LAZY) {
++      mtx_lock(&device->view_slots.lock);
++      value = *slot;
++      if (value == DZN_VIEW_SLOT_LAZY) {
++         value = -1;
++         if (device->view_slots.freelist.size)
++            value = util_dynarray_pop(&device->view_slots.freelist, int);
++         else if (device->view_slots.next < DZN_VIEW_SLOT_COUNT)
++            value = (int)device->view_slots.next++;
++         if (value >= 0) {
++            D3D12_CPU_DESCRIPTOR_HANDLE own = {.ptr = device->view_slots.base + value * size};
++            if (writeable)
++               ID3D12Device1_CreateUnorderedAccessView(device->dev, res, NULL, &iview->uav_desc, own);
++            else
++               ID3D12Device1_CreateShaderResourceView(device->dev, res, &iview->srv_desc, own);
++         }
++         p_atomic_set(slot, value);
++      }
++      mtx_unlock(&device->view_slots.lock);
++      if (value < 0)
++         return false;
++   }
++   D3D12_CPU_DESCRIPTOR_HANDLE own = {.ptr = device->view_slots.base + value * size};
++   ID3D12Device1_CopyDescriptorsSimple(device->dev, 1, handle, own, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++   return true;
++}
++
+ void
+ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+                                           struct dzn_descriptor_heap *heap,
+@@ -1693,7 +1747,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
                                            bool writeable, bool cube_as_2darray,
                                            const struct dzn_image_view *iview, bool null_resource)
  {
@@ -371,7 +433,7 @@ index 9d96f3a..afa512f 100644
     if (heap->feedback)
        memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
  
-@@ -1726,7 +1732,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+@@ -1726,7 +1780,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
     }
     if (!iview) {
        dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, false);
@@ -380,8 +442,23 @@ index 9d96f3a..afa512f 100644
        return;
     }
  
-@@ -1784,7 +1790,7 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
-       ID3D12Device1_CreateShaderResourceView(device->dev, (null_resource || raw_only) ? NULL : image->res, &iview->srv_desc, view_handle);
+@@ -1751,7 +1805,8 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+       if (iview->uav_desc.ViewDimension == D3D12_UAV_DIMENSION_UNKNOWN)
+          _debug_printf("Dozen storage image view lacks UAV: format=%u view_usage=0x%x image_usage=0x%x type=%u\n",
+                        iview->vk.format, iview->vk.usage, image->vk.usage, iview->vk.view_type);
+-      ID3D12Device1_CreateUnorderedAccessView(device->dev, (null_resource || raw_only) ? NULL : image->res, NULL, &iview->uav_desc, view_handle);
++      if (null_resource || raw_only || !dzn_view_slot_copy(device, iview, image->res, true, view_handle))
++         ID3D12Device1_CreateUnorderedAccessView(device->dev, (null_resource || raw_only) ? NULL : image->res, NULL, &iview->uav_desc, view_handle);
+    } else if (cube_as_2darray &&
+               (iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY ||
+                iview->srv_desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBE)) {
+@@ -1781,10 +1836,11 @@ dzn_descriptor_heap_write_image_view_desc(struct dzn_device *device,
+          heap->feedback[desc_offset].desc = srv_desc;
+       ID3D12Device1_CreateShaderResourceView(device->dev, (null_resource || raw_only) ? NULL : image->res, &srv_desc, view_handle);
+    } else {
+-      ID3D12Device1_CreateShaderResourceView(device->dev, (null_resource || raw_only) ? NULL : image->res, &iview->srv_desc, view_handle);
++      if (null_resource || raw_only || !dzn_view_slot_copy(device, iview, image->res, false, view_handle))
++         ID3D12Device1_CreateShaderResourceView(device->dev, (null_resource || raw_only) ? NULL : image->res, &iview->srv_desc, view_handle);
     }
     dzn_descriptor_heap_notify(heap, desc_offset, 1);
 -   mtx_unlock(&device->descriptor_update_lock);
@@ -389,7 +466,7 @@ index 9d96f3a..afa512f 100644
  }
  
  void
-@@ -1794,7 +1800,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+@@ -1794,7 +1850,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
                                             bool writeable,
                                             const struct dzn_buffer_view *bview)
  {
@@ -398,7 +475,7 @@ index 9d96f3a..afa512f 100644
     dzn_descriptor_heap_reset_raw(heap, desc_offset);
     if (heap->feedback)
        memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
-@@ -1803,7 +1809,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+@@ -1803,7 +1859,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
         bview ? dzn_format_defaults(bview->format, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) : 0;
     if (!bview) {
        dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, true);
@@ -407,7 +484,7 @@ index 9d96f3a..afa512f 100644
        return;
     }
  
-@@ -1815,7 +1821,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
+@@ -1815,7 +1871,7 @@ dzn_descriptor_heap_write_buffer_view_desc(struct dzn_device *device,
     else
        ID3D12Device1_CreateShaderResourceView(device->dev, bview->buffer->res, &bview->srv_desc, view_handle);
     dzn_descriptor_heap_notify(heap, desc_offset, 1);
@@ -416,7 +493,7 @@ index 9d96f3a..afa512f 100644
  }
  
  void
-@@ -1825,7 +1831,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+@@ -1825,7 +1881,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
                                        bool writeable,
                                        const struct dzn_buffer_desc *info)
  {
@@ -425,7 +502,7 @@ index 9d96f3a..afa512f 100644
     dzn_descriptor_heap_reset_raw(heap, desc_offset);
     if (heap->feedback)
        memset(&heap->feedback[desc_offset], 0, sizeof(*heap->feedback));
-@@ -1838,7 +1844,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+@@ -1838,7 +1894,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
        else
           dzn_descriptor_heap_write_null_desc(device, heap, desc_offset, writeable, true);
        dzn_descriptor_heap_notify(heap, desc_offset, 1);
@@ -434,7 +511,7 @@ index 9d96f3a..afa512f 100644
        return;
     }
  
-@@ -1883,7 +1889,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
+@@ -1883,7 +1939,7 @@ dzn_descriptor_heap_write_buffer_desc(struct dzn_device *device,
        ID3D12Device1_CreateShaderResourceView(device->dev, info->buffer->res, &srv_desc, view_handle);
     }
     dzn_descriptor_heap_notify(heap, desc_offset, 1);
@@ -443,7 +520,7 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -2129,10 +2135,10 @@ dzn_descriptor_heap_copy(struct dzn_device *device, struct dzn_descriptor_heap *
+@@ -2129,10 +2185,10 @@ dzn_descriptor_heap_copy(struct dzn_device *device, struct dzn_descriptor_heap *
                           uint32_t destination_offset, const struct dzn_descriptor_heap *source,
                           uint32_t source_offset, uint32_t count, D3D12_DESCRIPTOR_HEAP_TYPE type)
  {
@@ -456,7 +533,7 @@ index 9d96f3a..afa512f 100644
  }
  
  struct dzn_descriptor_set_ptr {
-@@ -2335,13 +2341,13 @@ dzn_descriptor_heap_write_raw_image(struct dzn_device *device, struct dzn_descri
+@@ -2335,13 +2391,13 @@ dzn_descriptor_heap_write_raw_image(struct dzn_device *device, struct dzn_descri
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS,
        .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
        .Buffer = {.NumElements = buffer ? image->raw->size / 4 : 1, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
@@ -472,7 +549,7 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -2351,7 +2357,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
+@@ -2351,7 +2407,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
  {
     struct dzn_physical_device *pdev = container_of(device->vk.physical, struct dzn_physical_device, vk);
     DXGI_FORMAT format = iview ? dzn_image_get_integer_uav_format(pdev, iview->vk.format) : DXGI_FORMAT_UNKNOWN;
@@ -481,7 +558,7 @@ index 9d96f3a..afa512f 100644
     D3D12_UNORDERED_ACCESS_VIEW_DESC desc = iview ? iview->uav_desc :
        (D3D12_UNORDERED_ACCESS_VIEW_DESC) {.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     desc.Format = format == DXGI_FORMAT_UNKNOWN ? DXGI_FORMAT_R32G32B32A32_UINT : format;
-@@ -2372,7 +2378,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
+@@ -2372,7 +2428,7 @@ dzn_descriptor_heap_write_integer_image(struct dzn_device *device,
     if (heap->feedback)
        memset(&heap->feedback[offset], 0, sizeof(*heap->feedback));
     dzn_descriptor_heap_notify(heap, offset, 1);
@@ -490,7 +567,7 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -2408,7 +2414,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
+@@ -2408,7 +2464,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
                 dzn_descriptor_heap_write_integer_image(device, dzn_descriptor_set_heap(set, type),
                    set->heap_offsets[type] + 2 * alt_heap_offset - heap_offset + mip, view, !valid);
              if (!valid && iview) {
@@ -499,7 +576,7 @@ index 9d96f3a..afa512f 100644
                 dzn_descriptor_set_heap(set, type)->format_defaults[set->heap_offsets[type] + heap_offset + mip] =
                    dzn_format_defaults(iview->vk.format, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
                 if (alt_heap_offset != ~0)
-@@ -2417,7 +2423,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
+@@ -2417,7 +2473,7 @@ dzn_descriptor_set_write_image_view_desc(struct dzn_device *device,
                 dzn_descriptor_heap_notify(dzn_descriptor_set_heap(set, type), set->heap_offsets[type] + heap_offset + mip, 1);
                 if (alt_heap_offset != ~0)
                    dzn_descriptor_heap_notify(dzn_descriptor_set_heap(set, type), set->heap_offsets[type] + alt_heap_offset + mip, 1);
@@ -508,7 +585,7 @@ index 9d96f3a..afa512f 100644
              }
           }
        }
-@@ -2469,10 +2475,10 @@ dzn_descriptor_set_image_layout(struct dzn_device *device, struct dzn_descriptor
+@@ -2469,10 +2525,10 @@ dzn_descriptor_set_image_layout(struct dzn_device *device, struct dzn_descriptor
     struct dzn_descriptor_heap *heap = dzn_descriptor_set_heap(set, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     uint32_t count = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
        device->vk.enabled_extensions.AMD_shader_image_load_store_lod ? DZN_IMAGE_MIP_DESCRIPTORS : 1;
@@ -521,7 +598,27 @@ index 9d96f3a..afa512f 100644
  }
  
  static void
-@@ -2799,6 +2805,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
+@@ -2596,6 +2652,19 @@ dzn_descriptor_set_ptr_write_buffer_desc(struct dzn_device *device,
+    uint32_t alt_heap_offset =
+       dzn_descriptor_set_ptr_get_heap_offset(set->layout, type, ptr, true, device->bindless);
+ 
++   if (desc_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && alt_heap_offset != ~0 && heap_offset != ~0 &&
++       !device->bindless && (set->layout->bindings[ptr->binding].flags & DZN_BINDING_ONLY_READ)) {
++      struct dzn_descriptor_heap *heap = dzn_descriptor_set_heap(set, type);
++      const uint32_t unused = set->heap_offsets[type] + heap_offset;
++      const bool locked = dzn_descriptor_lock(device);
++      dzn_descriptor_heap_reset_raw(heap, unused);
++      if (heap->feedback)
++         memset(&heap->feedback[unused], 0, sizeof(*heap->feedback));
++      dzn_descriptor_heap_write_buffer_desc(device, heap, set->heap_offsets[type] + alt_heap_offset, false, bdesc);
++      dzn_descriptor_unlock(device, locked);
++      return;
++   }
++
+    dzn_descriptor_set_write_buffer_desc(device, desc_type, set, heap_offset, alt_heap_offset, bdesc);
+ }
+ 
+@@ -2799,6 +2868,7 @@ dzn_descriptor_set_finish(struct dzn_descriptor_set *set)
     if (set->private_heaps) {
        dzn_foreach_pool_type(type)
           dzn_descriptor_heap_finish(&set->heaps[type]);
@@ -529,7 +626,7 @@ index 9d96f3a..afa512f 100644
     }
     vk_object_base_finish(&set->base);
     set->pool = NULL;
-@@ -3068,7 +3075,8 @@ dzn_ResetDescriptorPool(VkDevice device,
+@@ -3068,7 +3138,8 @@ dzn_ResetDescriptorPool(VkDevice device,
  {
     VK_FROM_HANDLE(dzn_descriptor_pool, pool, descriptorPool);
  
@@ -539,7 +636,7 @@ index 9d96f3a..afa512f 100644
        dzn_descriptor_set_finish(&pool->sets[s]);
  
     dzn_foreach_pool_type(type) {
-@@ -3638,10 +3646,49 @@ dzn_UpdateDescriptorSets(VkDevice _device,
+@@ -3638,10 +3709,49 @@ dzn_UpdateDescriptorSets(VkDevice _device,
        dzn_descriptor_set_copy(device, &pDescriptorCopies[i]);
  }
  
@@ -589,7 +686,7 @@ index 9d96f3a..afa512f 100644
                                   VkDescriptorPool *out_pool,
                                   VkDescriptorSet *out_set)
  {
-@@ -3672,7 +3719,13 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3672,7 +3782,13 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
     if (total_push_descriptors > DZN_MAX_PUSH_DESCRIPTORS)
        return vk_error(device, VK_ERROR_OUT_OF_POOL_MEMORY);
  
@@ -604,7 +701,7 @@ index 9d96f3a..afa512f 100644
     VkDescriptorPoolSize pool_sizes[VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT + 1];
     uint32_t pool_size_count = 0;
     for (uint32_t type = 0; type < ARRAY_SIZE(descriptor_counts); type++) {
-@@ -3714,9 +3767,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3714,9 +3830,14 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
        if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
           return result;
     }
@@ -622,7 +719,7 @@ index 9d96f3a..afa512f 100644
     owns_pool = true;
     alloc_info.descriptorPool = pool;
     result = dzn_AllocateDescriptorSets(dzn_device_to_handle(device), &alloc_info, &set);
-@@ -3726,7 +3784,7 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
+@@ -3726,7 +3847,7 @@ dzn_descriptor_set_push_allocate(struct dzn_device *device,
     }
  allocated:
  
@@ -632,7 +729,7 @@ index 9d96f3a..afa512f 100644
                sizeof(layout->vk.blake3)) == 0) {
        VkDescriptorSet previous_handle =
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..636e505 100644
+index 23fa521..86f26b0 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
 @@ -836,6 +836,12 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
@@ -713,7 +810,19 @@ index 23fa521..636e505 100644
     dzn_device_query_finish(device);
     dzn_meta_finish(device);
     dzn_device_internal_buf_pool_finish(device);
-@@ -3452,8 +3487,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3357,6 +3392,11 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
+    if (device->dev13)
+       ID3D12Device1_Release(device->dev13);
+ 
++   if (device->view_slots.ready) {
++      ID3D12DescriptorHeap_Release(device->view_slots.heap);
++      util_dynarray_fini(&device->view_slots.freelist);
++      mtx_destroy(&device->view_slots.lock);
++   }
+    mtx_destroy(&device->descriptor_update_lock);
+    vk_device_finish(&device->vk);
+    vk_free2(&instance->vk.alloc, pAllocator, device);
+@@ -3452,8 +3492,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
        vk_free2(&pdev->vk.instance->alloc, pAllocator, device);
        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
@@ -726,7 +835,33 @@ index 23fa521..636e505 100644
  
     /* Must be done after vk_device_init() because this function memset(0) the
      * whole struct.
-@@ -3796,6 +3835,93 @@ dzn_device_memory_emit_address_binding_report(
+@@ -3614,6 +3658,25 @@ dzn_device_create(struct dzn_physical_device *pdev,
+       }
+    }
+ 
++   const char *view_slots = os_get_option("DZN_VIEW_SLOTS");
++   if (!device->bindless && !(view_slots && view_slots[0] == '0')) {
++      const D3D12_DESCRIPTOR_HEAP_DESC slots = {
++         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++         .NumDescriptors = DZN_VIEW_SLOT_COUNT,
++      };
++      if (SUCCEEDED(ID3D12Device1_CreateDescriptorHeap(device->dev, &slots, &IID_ID3D12DescriptorHeap,
++                                                       (void **)&device->view_slots.heap))) {
++         device->view_slots.base =
++            dzn_ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(device->view_slots.heap).ptr;
++         device->view_slots.size =
++            ID3D12Device1_GetDescriptorHandleIncrementSize(device->dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++         device->view_slots.freelist = UTIL_DYNARRAY_INIT;
++         mtx_init(&device->view_slots.lock, mtx_plain);
++         device->view_slots.ready = true;
++      }
++      _debug_printf("DZN: image views kept as descriptors: %s\n", device->view_slots.ready ? "yes" : "no heap");
++   }
++
+    simple_mtx_init(&device->internal_buf_pool.lock, mtx_plain);
+    for (uint32_t b = 0; b < ARRAY_SIZE(device->internal_buf_pool.bufs); b++)
+       list_inithead(&device->internal_buf_pool.bufs[b]);
+@@ -3796,6 +3859,93 @@ dzn_device_memory_emit_address_binding_report(
                               base_address, size, type);
  }
  
@@ -820,7 +955,7 @@ index 23fa521..636e505 100644
  static void
  dzn_device_memory_destroy(struct dzn_device_memory *mem,
                            const VkAllocationCallbacks *pAllocator)
-@@ -3821,6 +3947,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+@@ -3821,6 +3971,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
     if (mem->map_res)
        ID3D12Resource_Release(mem->map_res);
  
@@ -831,7 +966,7 @@ index 23fa521..636e505 100644
     if (mem->heap)
        ID3D12Heap_Release(mem->heap);
  
-@@ -4050,6 +4180,23 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4050,6 +4204,23 @@ dzn_device_memory_create(struct dzn_device *device,
  
     VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     HRESULT allocation_hr = S_OK;
@@ -855,7 +990,7 @@ index 23fa521..636e505 100644
  
  #ifdef _WIN32
     HANDLE handle_from_name = NULL;
-@@ -4140,6 +4287,10 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4140,6 +4311,10 @@ dzn_device_memory_create(struct dzn_device *device,
               desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
              goto cleanup;
        }
@@ -866,7 +1001,7 @@ index 23fa521..636e505 100644
     } else if (image) {
        if (device->dev10 && image->castable_format_count > 0) {
           D3D12_RESOURCE_DESC1 desc = {
-@@ -4251,6 +4402,14 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4251,6 +4426,14 @@ dzn_device_memory_create(struct dzn_device *device,
     return VK_SUCCESS;
  
  cleanup:
@@ -881,7 +1016,7 @@ index 23fa521..636e505 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
-@@ -4846,8 +5005,18 @@ bool
+@@ -4846,8 +5029,18 @@ bool
  dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
                                  const D3D12_TEXTURE_COPY_LOCATION *loc)
  {
@@ -900,6 +1035,44 @@ index 23fa521..636e505 100644
     return !(loc->PlacedFootprint.Offset & (D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1)) &&
            !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
  }
+diff --git a/src/microsoft/vulkan/dzn_image.c b/src/microsoft/vulkan/dzn_image.c
+index 3ccb408..7375d9f 100644
+--- a/src/microsoft/vulkan/dzn_image.c
++++ b/src/microsoft/vulkan/dzn_image.c
+@@ -1592,6 +1592,7 @@ dzn_image_view_init(struct dzn_device *device,
+    ASSERTED uint32_t layer_count = dzn_get_layer_count(image, range);
+ 
+    vk_image_view_init(&device->vk, &iview->vk, pCreateInfo);
++   iview->srv_view_slot = iview->uav_view_slot = -1;
+ 
+    assert(layer_count > 0);
+    assert(range->baseMipLevel < image->vk.mip_levels);
+@@ -1641,6 +1642,7 @@ dzn_image_view_get_mip(const struct dzn_image_view *view, unsigned mip,
+    if (!view || mip >= view->vk.level_count)
+       return false;
+    *out = *view;
++   out->srv_view_slot = out->uav_view_slot = -1; /* those are of the whole view */
+    out->vk.base_mip_level += mip;
+    out->vk.level_count = 1;
+    out->vk.extent.width = u_minify(view->vk.extent.width, mip);
+@@ -1669,6 +1671,8 @@ dzn_image_view_destroy(struct dzn_image_view *iview,
+    for (unsigned mip = 1; mip < DZN_IMAGE_MIP_DESCRIPTORS; mip++)
+       dzn_device_descriptor_heap_free_slot(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                                            iview->mip_uav_slots[mip]);
++   dzn_view_slot_free(device, iview->srv_view_slot);
++   dzn_view_slot_free(device, iview->uav_view_slot);
+ 
+    vk_image_view_finish(&iview->vk);
+    vk_free2(&device->vk.alloc, pAllocator, iview);
+@@ -1690,6 +1694,8 @@ dzn_image_view_create(struct dzn_device *device,
+    dzn_image_view_init(device, iview, pCreateInfo);
+ 
+    iview->srv_bindless_slot = iview->uav_bindless_slot = -1;
++   if (device->view_slots.ready)
++      iview->srv_view_slot = iview->uav_view_slot = DZN_VIEW_SLOT_LAZY;
+    for (unsigned mip = 0; mip < DZN_IMAGE_MIP_DESCRIPTORS; mip++)
+       iview->mip_uav_slots[mip] = -1;
+    if (device->bindless) {
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
 index 548393b..4a3a99a 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
@@ -1844,7 +2017,7 @@ index 548393b..4a3a99a 100644
        goto out;
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..b568256 100644
+index 1a0c087..39d98c7 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
@@ -1860,12 +2033,22 @@ index 1a0c087..b568256 100644
  void
  d3d12_enable_gpu_validation(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);
  
-@@ -372,7 +378,28 @@ struct dzn_device_descriptor_heap {
+@@ -372,7 +378,38 @@ struct dzn_device_descriptor_heap {
  struct dzn_device {
     struct vk_device vk;
     mtx_t descriptor_update_lock;
 +   /* A set layout allows descriptors to be written after they were bound (dzn_descriptor_lock). */
 +   bool late_descriptor_updates;
++   /* Image views as descriptors, made once and copied into the sets (the idea and its shape: Cosmo's
++    * dozen-perf, "Reuse view and buffer descriptors on the non-bindless path"). DZN_VIEW_SLOTS=0: off. */
++   struct {
++      ID3D12DescriptorHeap *heap;
++      SIZE_T base;
++      uint32_t size, next;
++      struct util_dynarray freelist;
++      mtx_t lock;
++      bool ready;
++   } view_slots;
 +   /* Pools of finished command buffers, for later push descriptors. */
 +   struct util_dynarray push_pool_cache;
     struct list_head raw_image_backings;
@@ -1889,7 +2072,7 @@ index 1a0c087..b568256 100644
     bool raw_image_lowering;
     struct vk_device_extension_table enabled_extensions;
     struct vk_device_dispatch_table cmd_dispatch;
-@@ -465,6 +492,12 @@ struct dzn_device_memory {
+@@ -465,6 +502,12 @@ struct dzn_device_memory {
  
     ID3D12Heap *heap;
     VkDeviceSize size;
@@ -1902,7 +2085,7 @@ index 1a0c087..b568256 100644
     uint64_t memory_report_id;
     uint32_t heap_index;
     bool budget_accounted;
-@@ -706,6 +739,8 @@ struct dzn_internal_resource {
+@@ -706,6 +749,8 @@ struct dzn_internal_resource {
     ID3D12Resource *res;
     uint64_t size;
     D3D12_RESOURCE_STATES init_state;
@@ -1911,7 +2094,7 @@ index 1a0c087..b568256 100644
  };
  
  void dzn_device_internal_buf_pool_finish(struct dzn_device *device);
-@@ -992,6 +1027,8 @@ struct dzn_descriptor_pool {
+@@ -992,6 +1037,8 @@ struct dzn_descriptor_pool {
     uint32_t desc_count[NUM_POOL_TYPES];
     uint32_t used_desc_count[NUM_POOL_TYPES];
     uint32_t free_offset[NUM_POOL_TYPES];
@@ -1920,7 +2103,7 @@ index 1a0c087..b568256 100644
     struct {
        ID3D12Resource *buf;
        uint8_t *map;
-@@ -1173,10 +1210,17 @@ struct dzn_descriptor_update_template {
+@@ -1173,10 +1220,17 @@ struct dzn_descriptor_update_template {
     const struct dzn_descriptor_update_template_entry *entries;
  };
  
@@ -1938,7 +2121,7 @@ index 1a0c087..b568256 100644
                                   VkDescriptorPool *pool,
                                   VkDescriptorSet *set);
  void
-@@ -1280,11 +1324,24 @@ struct dzn_graphics_pipeline {
+@@ -1280,11 +1334,24 @@ struct dzn_graphics_pipeline {
     VkCullModeFlags static_cull_mode;
     bool use_gs_for_large_points;
     bool large_points_expanded;
@@ -1965,7 +2148,7 @@ index 1a0c087..b568256 100644
     uint32_t so_strides[D3D12_SO_BUFFER_SLOT_COUNT];
     struct {
        unsigned count;
-@@ -1369,6 +1426,11 @@ struct dzn_graphics_pipeline {
+@@ -1369,6 +1436,11 @@ struct dzn_graphics_pipeline {
        struct {
           D3D12_SHADER_BYTECODE *bc;
           nir_shader *nir;
@@ -1977,7 +2160,24 @@ index 1a0c087..b568256 100644
        } shaders[MESA_VULKAN_SHADER_STAGES];
     } templates;
  
-@@ -1725,6 +1787,25 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
+@@ -1521,8 +1593,16 @@ struct dzn_image_view {
+    int srv_bindless_slot;
+    int uav_bindless_slot;
+    int mip_uav_slots[DZN_IMAGE_MIP_DESCRIPTORS];
++   int srv_view_slot, uav_view_slot; /* in dzn_device::view_slots; -1: none, DZN_VIEW_SLOT_LAZY: not yet */
+ };
+ 
++#define DZN_VIEW_SLOT_COUNT 32768
++#define DZN_VIEW_SLOT_LAZY (-2)
++/* A flag of ours beside Vulkan's for a storage buffer binding: the shaders declare it NonWritable. They read
++ * it as an SRV then, and its UAV need not be made (the renderer's vk_pipeline_common.h has the same). */
++#define DZN_BINDING_ONLY_READ (1u << 30)
++void dzn_view_slot_free(struct dzn_device *device, int slot);
++
+ bool dzn_image_view_get_mip(const struct dzn_image_view *view, unsigned mip,
+                             struct dzn_image_view *out);
+ 
+@@ -1725,6 +1805,25 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
  
  VK_DEFINE_HANDLE_CASTS(dzn_cmd_buffer, vk.base, VkCommandBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER)
  VK_DEFINE_HANDLE_CASTS(dzn_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)

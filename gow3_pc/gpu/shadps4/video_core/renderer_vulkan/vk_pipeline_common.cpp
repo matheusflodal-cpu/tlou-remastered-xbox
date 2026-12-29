@@ -23,6 +23,14 @@ Pipeline::Pipeline(const Instance& instance_, Scheduler& scheduler_, DescriptorH
 Pipeline::~Pipeline() = default;
 
 
+bool Pipeline::CheaperDraws() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_CHEAPER_DRAWS");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
 void Pipeline::BindResources(DescriptorWrites& set_writes,
                              const Shader::PushData& push_data) const {
     const auto bind_point =
@@ -42,6 +50,54 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
         if (!scheduler.IsRecordingDeferred()) {
             scheduler.Record([&](vk::CommandBuffer cmdbuf) {
                 cmdbuf.pushDescriptorSetKHR(bind_point, layout, 0, set_writes);
+            });
+            return;
+        }
+        if (CheaperDraws()) {
+            // Only what differs from one descriptor to the next, 32 bytes instead of 88: these lines go from
+            // this core to the recording thread's for every draw. It writes the rest out for itself.
+            struct Head {
+                u32 binding;
+                u16 type;
+                u16 count;
+            };
+            static_assert(sizeof(vk::DescriptorBufferInfo) == 24 && sizeof(vk::DescriptorImageInfo) == 24);
+            u32 infos = 0;
+            for (const auto& write : set_writes) {
+                infos += write.descriptorCount;
+            }
+            const u32 heads = static_cast<u32>(set_writes.size());
+            const size_t bytes = heads * sizeof(Head) + size_t{infos} * 24;
+            scheduler.ReserveRecordData(bytes + 64);
+            auto* const packed = static_cast<u8*>(scheduler.RecordStorage(bytes, 8));
+            auto* head = reinterpret_cast<Head*>(packed);
+            u8* info = packed + heads * sizeof(Head);
+            for (const auto& write : set_writes) {
+                *head++ = {write.dstBinding, static_cast<u16>(write.descriptorType),
+                           static_cast<u16>(write.descriptorCount)};
+                const void* source = write.pBufferInfo ? static_cast<const void*>(write.pBufferInfo)
+                                                       : static_cast<const void*>(write.pImageInfo);
+                std::memcpy(info, source, size_t{write.descriptorCount} * 24);
+                info += size_t{write.descriptorCount} * 24;
+            }
+            scheduler.Record([bind_point, layout, packed, heads](vk::CommandBuffer cmdbuf) {
+                static thread_local std::vector<vk::WriteDescriptorSet> writes;
+                writes.resize(heads);
+                const auto* head = reinterpret_cast<const Head*>(packed);
+                const u8* info = packed + heads * sizeof(Head);
+                for (u32 i = 0; i < heads; ++i, ++head) {
+                    auto& write = writes[i];
+                    write.dstBinding = head->binding;
+                    write.dstArrayElement = 0;
+                    write.descriptorCount = head->count;
+                    write.descriptorType = static_cast<vk::DescriptorType>(head->type);
+                    const bool buffer = write.descriptorType == vk::DescriptorType::eStorageBuffer ||
+                                        write.descriptorType == vk::DescriptorType::eUniformBuffer;
+                    write.pBufferInfo = buffer ? reinterpret_cast<const vk::DescriptorBufferInfo*>(info) : nullptr;
+                    write.pImageInfo = buffer ? nullptr : reinterpret_cast<const vk::DescriptorImageInfo*>(info);
+                    info += size_t{head->count} * 24;
+                }
+                cmdbuf.pushDescriptorSetKHR(bind_point, layout, 0, writes);
             });
             return;
         }

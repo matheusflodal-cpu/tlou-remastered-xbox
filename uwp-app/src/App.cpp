@@ -55,9 +55,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.81 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.82 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, CheaperDraws, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -1009,6 +1009,7 @@ private:
             case Item::EarlyRoom: v.items.push_back({L"Memory made ready early (new)", OnOff(settings.early_room)}); break;
             case Item::WholePipelines: v.items.push_back({L"Shaders finished early (new)", OnOff(settings.whole_pipelines)}); break;
             case Item::KeepModels: v.items.push_back({L"Models kept in new areas (new)", OnOff(settings.keep_models)}); break;
+            case Item::CheaperDraws: v.items.push_back({L"Cheaper draws (new)", OnOff(settings.cheaper_draws)}); break;
             case Item::Limit30: v.items.push_back({L"Limit to 30 FPS", OnOff(settings.limit_30)}); break;
             case Item::LightTextures:
                 v.items.push_back({L"Lighter textures (less memory)",
@@ -1100,6 +1101,7 @@ private:
         case Item::EarlyRoom: settings.early_room = !settings.early_room; break;
         case Item::WholePipelines: settings.whole_pipelines = !settings.whole_pipelines; break;
         case Item::KeepModels: settings.keep_models = !settings.keep_models; break;
+        case Item::CheaperDraws: settings.cheaper_draws = !settings.cheaper_draws; break;
         case Item::Limit30: settings.limit_30 = !settings.limit_30; break;
         case Item::LightTextures: settings.light_textures = (settings.light_textures + direction + 3) % 3; break;
         case Item::BackgroundShaders: settings.background_shaders = !settings.background_shaders; break;

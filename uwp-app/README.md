@@ -122,4 +122,4 @@ Not affiliated with Sony Interactive Entertainment, Naughty Dog or Microsoft.
 
 The lighter texture copy (`uwp-app/src/Textures.cpp`) is adapted from [XStation UWP](https://github.com/BBCPrince/XStation-UWP) by BBCPrince (GPL-2.0-or-later).
 
-The draw recording thread's own core (`gow3_pc/gpu/shim/gow3_own_core.h`) follows [KytyPS5 for the Xbox](https://github.com/Cosmo/KytyPS5) by Devran Cosmo Uenal (GPL-2.0).
+Image views kept as Direct3D descriptors follow [Cosmo's Mesa fork](https://github.com/Cosmo/mesa_ai_slop_version) (dozen-perf, MIT), and textures that give way to a new one follow [gow3_xbox](https://github.com/Cosmo/gow3_xbox) (GPL-2.0), both by Devran Cosmo Uenal. The draw recording thread's own core (`gow3_pc/gpu/shim/gow3_own_core.h`) follows [KytyPS5 for the Xbox](https://github.com/Cosmo/KytyPS5) by Devran Cosmo Uenal (GPL-2.0).

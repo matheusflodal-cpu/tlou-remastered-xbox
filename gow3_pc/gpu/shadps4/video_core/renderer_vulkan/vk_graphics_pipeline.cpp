@@ -754,6 +754,7 @@ template void GraphicsPipeline::GetVertexInputs(
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
+    boost::container::small_vector<bool, 32> only_read; ///< of the bindings that are buffers, in their order
     u32 binding{};
 
     for (const auto* stage : stages) {
@@ -765,6 +766,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             const auto sharp =
                 preloading ? AmdGpu::Buffer{}
                            : buffer.GetSharp(*stage); // See for the comment in compute PL creation
+            only_read.push_back(!buffer.is_written);
             bindings.push_back({
                 .binding = binding++,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
@@ -801,7 +803,18 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};
+    boost::container::small_vector<vk::DescriptorBindingFlags, 32> binding_flags(bindings.size());
+    for (u32 i = 0, buffer = 0; i < bindings.size(); ++i) {
+        if (bindings[i].descriptorType == vk::DescriptorType::eStorageBuffer && only_read[buffer++]) {
+            binding_flags[i] = OnlyRead;
+        }
+    }
+    const vk::DescriptorSetLayoutBindingFlagsCreateInfo binding_flags_ci = {
+        .bindingCount = static_cast<u32>(binding_flags.size()),
+        .pBindingFlags = binding_flags.data(),
+    };
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci = {
+        .pNext = CheaperDraws() && instance.GetDriverID() == vk::DriverId::eMesaDozen ? &binding_flags_ci : nullptr,
         .flags = flags,
         .bindingCount = static_cast<u32>(bindings.size()),
         .pBindings = bindings.data(),
