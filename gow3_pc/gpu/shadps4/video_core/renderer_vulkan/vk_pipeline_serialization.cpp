@@ -766,7 +766,8 @@ struct NativeStates {
     };
     static constexpr u32 Magic = 0x534e3347u, Version = 1u, RecordMagic = 0x44524f43u;
     /// Built whole during the warm-up: the ones used last. The console has no memory for all of them.
-    static constexpr size_t BuiltAhead = 1500, Loaded = 3000;
+    /// (1500 while each was built twice, the first time without its colour write masks.)
+    static constexpr size_t BuiltAhead = 2000, Loaded = 3000;
     static constexpr u64 MemoryNeeded = 330ull << 20;
 
     std::mutex mutex;

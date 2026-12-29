@@ -438,10 +438,16 @@ GraphicsPipeline::GraphicsPipeline(
             .dstAlphaBlendFactor = LiverpoolToVK::BlendFactor(alpha_equation.dst_factor),
             .alphaBlendOp = LiverpoolToVK::BlendOp(alpha_equation.function),
             .colorWriteMask =
+#ifdef GOW3_UWP
+                // Ignored where it is dynamic state, except by the driver when it builds the native
+                // pipeline ahead: without it that one had no colour writes and was built again at the draw.
+                key.write_masks[i],
+#else
                 instance.IsDynamicColorWriteMaskSupported()
                     ? vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                           vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
                     : key.write_masks[i],
+#endif
         };
         square_attachments[i] = vk::PipelineColorBlendAttachmentState{
             .blendEnable = true,
@@ -675,7 +681,8 @@ DrawStateHint MakeDrawStateHint(const AmdGpu::Regs& regs, const Instance& instan
     hint.restart = (regs.enable_primitive_restart & 1) != 0 &&
                    (instance.IsListRestartSupported() || !list) &&
                    (instance.IsPatchListRestartSupported() || !patches);
-    hint.index32 = regs.primitive_restart_index == 0xFFFFFFFF;
+    // The type the draw binds, which is what picks the strip cut value.
+    hint.index32 = regs.index_buffer_type.index_type != AmdGpu::IndexType::Index16;
     hint.discard = regs.clipper_control.dx_rasterization_kill;
     hint.cull_mode = VkCullModeFlags(LiverpoolToVK::IsPrimitiveCulled(prim)
                                          ? LiverpoolToVK::CullMode(regs.polygon_control.CullingMode())

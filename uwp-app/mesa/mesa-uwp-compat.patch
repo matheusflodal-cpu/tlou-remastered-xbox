@@ -826,7 +826,7 @@ index 23fa521..4174436 100644
            !(loc->PlacedFootprint.Footprint.RowPitch & (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
  }
 diff --git a/src/microsoft/vulkan/dzn_pipeline.c b/src/microsoft/vulkan/dzn_pipeline.c
-index 548393b..9b4c673 100644
+index 548393b..f801072 100644
 --- a/src/microsoft/vulkan/dzn_pipeline.c
 +++ b/src/microsoft/vulkan/dzn_pipeline.c
 @@ -39,7 +39,9 @@
@@ -839,30 +839,42 @@ index 548393b..9b4c673 100644
  #include "util/u_debug.h"
  #include "vk_common_entrypoints.h"
  #ifdef _XBOX_UWP
-@@ -610,7 +612,22 @@ dzn_create_pso(struct dzn_device *device, const D3D12_PIPELINE_STATE_STREAM_DESC
+@@ -610,7 +612,34 @@ dzn_create_pso(struct dzn_device *device, const D3D12_PIPELINE_STATE_STREAM_DESC
                 ID3D12PipelineState **out, bool at_draw)
  {
     const uint64_t diagnostic = DZN_COMPILE_BEGIN("pso");
 +#ifdef _XBOX_UWP
 +   /* The console's shader compiler takes few at a time: a pipeline a draw is waiting for goes before those
 +    * built ahead (what xbased found on the same driver). */
++   static SRWLOCK wanted_lock = SRWLOCK_INIT;
++   static CONDITION_VARIABLE wanted_done = CONDITION_VARIABLE_INIT;
 +   static uint32_t wanted_now;
 +   if (at_draw) {
 +      p_atomic_inc(&wanted_now);
-+   } else {
-+      for (unsigned i = 0; i < 200 && p_atomic_read(&wanted_now); i++)
-+         os_time_sleep(500);
++   } else if (p_atomic_read(&wanted_now)) {
++      const int64_t until = os_time_get_nano() + 100000000;
++      AcquireSRWLockExclusive(&wanted_lock);
++      while (p_atomic_read(&wanted_now)) {
++         const int64_t left = (until - os_time_get_nano()) / 1000000;
++         if (left <= 0 || !SleepConditionVariableSRW(&wanted_done, &wanted_lock, (DWORD)left, 0))
++            break;
++      }
++      ReleaseSRWLockExclusive(&wanted_lock);
 +   }
 +#endif
     HRESULT result = dzn_create_pso_impl(device, desc, out, at_draw);
 +#ifdef _XBOX_UWP
-+   if (at_draw)
-+      p_atomic_dec(&wanted_now);
++   if (at_draw && p_atomic_dec_zero(&wanted_now)) {
++      /* Through the lock, so that no thread is between its check and its wait. */
++      AcquireSRWLockExclusive(&wanted_lock);
++      ReleaseSRWLockExclusive(&wanted_lock);
++      WakeAllConditionVariable(&wanted_done);
++   }
 +#endif
     if (result == E_INVALIDARG)
        dzn_diagnose_pso_stream(desc);
     DZN_COMPILE_END(diagnostic, result);
-@@ -958,6 +975,11 @@ dzn_pipeline_get_nir_shader(struct dzn_device *device,
+@@ -958,6 +987,11 @@ dzn_pipeline_get_nir_shader(struct dzn_device *device,
        container_of(device->vk.physical, struct dzn_physical_device, vk);
     struct spirv_to_nir_options spirv_opts =
        *dxil_spirv_nir_get_spirv_options();
@@ -874,7 +886,7 @@ index 548393b..9b4c673 100644
     spirv_opts.amd_gcn_shader = device->vk.enabled_extensions.AMD_gcn_shader;
     spirv_opts.amd_trinary_minmax =
        device->vk.enabled_extensions.AMD_shader_trinary_minmax;
-@@ -1322,14 +1344,248 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
+@@ -1322,14 +1356,248 @@ dzn_pipeline_compile_shader_impl(struct dzn_device *device,
     return VK_SUCCESS;
  }
  
@@ -1124,7 +1136,7 @@ index 548393b..9b4c673 100644
     const bool gated = uwp_shader_compile_begin();
  #endif
     DZN_COMPILE_PHASE("nir_prepare", nir->info.stage);
-@@ -1337,6 +1593,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
+@@ -1337,6 +1605,8 @@ dzn_pipeline_compile_shader(struct dzn_device *device,
  #ifdef _XBOX_UWP
     if (gated)
        uwp_shader_compile_end();
@@ -1133,7 +1145,7 @@ index 548393b..9b4c673 100644
  #endif
     if (nir->allocation_failed)
        mesa_loge("[DozenShaderMemory] NIR worklist allocation failed stage=%u", nir->info.stage);
-@@ -2145,16 +2403,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2145,16 +2415,25 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              (uintptr_t)slot - (uintptr_t)out->pPipelineStateSubobjectStream;
        if (stage == MESA_SHADER_VERTEX &&
            (pipeline->extended_dynamic & DZN_DYNAMIC_VERTEX_INPUT)) {
@@ -1165,7 +1177,7 @@ index 548393b..9b4c673 100644
        if (ret != VK_SUCCESS)
           return ret;
  
-@@ -2181,6 +2448,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2181,6 +2460,10 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
     }
     if (last_nir && last_nir->xfb_info && last_nir->xfb_info->output_count) {
        const nir_xfb_info *xfb = last_nir->xfb_info;
@@ -1176,7 +1188,7 @@ index 548393b..9b4c673 100644
        uint32_t next_offset[D3D12_SO_BUFFER_SLOT_COUNT] = {0};
        uint32_t count = 0;
        for (uint32_t i = 0; i < xfb->output_count; i++) {
-@@ -2191,7 +2462,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2191,7 +2474,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           while (next_offset[buffer] < output->offset) {
              uint32_t gap = MIN2((output->offset - next_offset[buffer]) / 4, 4);
@@ -1185,7 +1197,7 @@ index 548393b..9b4c673 100644
                 return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
              pipeline->so_entries[count++] = (D3D12_SO_DECLARATION_ENTRY) {
                 .Stream = 0, .ComponentCount = gap, .OutputSlot = buffer,
-@@ -2206,7 +2477,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
+@@ -2206,7 +2489,7 @@ dzn_graphics_pipeline_compile_shaders(struct dzn_device *device,
                 break;
              }
           }
@@ -1194,7 +1206,7 @@ index 548393b..9b4c673 100644
              return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
           const char *semantic = "TEXCOORD";
           uint32_t index = var->data.driver_location;
-@@ -3175,7 +3446,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3175,7 +3458,8 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     dzn_graphics_pipeline_cleanup_dxil_shaders(pipeline);
@@ -1204,7 +1216,7 @@ index 548393b..9b4c673 100644
  
     for (uint32_t i = 0; i < ARRAY_SIZE(pipeline->indirect_cmd_sigs); i++) {
        if (pipeline->indirect_cmd_sigs[i])
-@@ -3188,6 +3460,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
+@@ -3188,6 +3472,14 @@ dzn_graphics_pipeline_destroy(struct dzn_graphics_pipeline *pipeline,
     vk_free2(&pipeline->base.base.device->alloc, alloc, pipeline);
  }
  
@@ -1219,7 +1231,7 @@ index 548393b..9b4c673 100644
  static VkResult
  dzn_graphics_pipeline_create(struct dzn_device *device,
                               VkPipelineCache cache,
-@@ -3658,6 +3938,12 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
+@@ -3658,6 +3950,12 @@ dzn_graphics_pipeline_create(struct dzn_device *device,
  
     dzn_graphics_pipeline_cleanup_nir_shaders(pipeline);
     ret = VK_SUCCESS;
@@ -1232,7 +1244,7 @@ index 548393b..9b4c673 100644
  
  out:
     if (ret != VK_SUCCESS) {
-@@ -3862,9 +4148,278 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
+@@ -3862,9 +4160,278 @@ dzn_update_extended_ds(struct dzn_graphics_pipeline *pipeline,
        ds->StencilEnable = false;
  }
  
@@ -1512,7 +1524,7 @@ index 548393b..9b4c673 100644
  {
     if (!pipeline->variants)
        return pipeline->base.state;
-@@ -3913,6 +4468,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3913,6 +4480,8 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        }
     }
  
@@ -1521,7 +1533,7 @@ index 548393b..9b4c673 100644
     struct hash_entry *he =
        _mesa_hash_table_search(pipeline->variants, &masked_key);
  
-@@ -3931,6 +4488,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -3931,6 +4500,14 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
        };
  
        memcpy(stream_buf, pipeline->templates.stream_buf, stream_desc.SizeInBytes);
@@ -1536,7 +1548,7 @@ index 548393b..9b4c673 100644
  
        D3D12_INDEX_BUFFER_STRIP_CUT_VALUE *ib_strip_cut =
           dzn_graphics_pipeline_get_desc(pipeline, stream_buf, ib_strip_cut);
-@@ -4054,16 +4619,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4054,16 +4631,29 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           input_layout->pInputElementDescs = inputs;
           input_layout->NumElements = pipeline->input_count;
           if (needs_conversion) {
@@ -1568,7 +1580,7 @@ index 548393b..9b4c673 100644
                 ralloc_free(variant);
                 return NULL;
              }
-@@ -4101,8 +4679,25 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
+@@ -4101,8 +4691,25 @@ dzn_graphics_pipeline_get_state_locked(struct dzn_graphics_pipeline *pipeline,
           }
        }
  
@@ -1595,13 +1607,32 @@ index 548393b..9b4c673 100644
        if (FAILED(hres)) {
           debug_printf("DZN: dynamic graphics PSO failed HRESULT=0x%08x\n", (unsigned)hres);
           ralloc_free(variant);
-@@ -4128,11 +4723,100 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+@@ -4127,12 +4734,124 @@ dzn_graphics_pipeline_get_state(struct dzn_graphics_pipeline *pipeline,
+ {
     if (!pipeline->variants)
        return pipeline->base.state;
++#ifdef _XBOX_UWP
++   const int64_t start = os_time_get_nano();
++#endif
     mtx_lock(&pipeline->variants_lock);
 -   ID3D12PipelineState *state = dzn_graphics_pipeline_get_state_locked(pipeline, key);
++#ifdef _XBOX_UWP
++   const int64_t locked = os_time_get_nano();
++#endif
 +   ID3D12PipelineState *state = dzn_graphics_pipeline_get_state_locked(pipeline, key, true);
     mtx_unlock(&pipeline->variants_lock);
++#ifdef _XBOX_UWP
++   /* All of it, not the native call alone: the lock, the code read back, the vertex shader. */
++   static uint32_t slow, slow_ms;
++   const int64_t total = (os_time_get_nano() - start) / 1000000;
++   if (total >= 5) {
++      const uint32_t sum = p_atomic_add_return(&slow_ms, (uint32_t)total);
++      const uint32_t n = p_atomic_inc_return(&slow);
++      if (n <= 300 || n % 100 == 0)
++         debug_printf("DZN: a draw waited %d ms for its pipeline (%d ms for the lock); %u such, %u ms in all\n",
++                      (int)total, (int)((locked - start) / 1000000), n, sum);
++   }
++#endif
     return state;
  }
  
@@ -1653,6 +1684,11 @@ index 548393b..9b4c673 100644
 +   state->depth_bias_enable = hint->depth_bias_enable;
 +   state->restart = hint->restart;
 +   state->depth_compare = hint->depth_compare;
++   /* The application gives the masks its draws will set, dynamic state or not. */
++   if (info->pColorBlendState && info->pColorBlendState->pAttachments) {
++      for (uint32_t i = 0; i < MIN2(info->pColorBlendState->attachmentCount, ARRAY_SIZE(state->color_mask)); i++)
++         state->color_mask[i] = info->pColorBlendState->pAttachments[i].colorWriteMask;
++   }
 +   const VkStencilOpState *faces[2] = { &hint->front, &hint->back };
 +   for (unsigned i = 0; i < 2; i++) {
 +      state->stencil[i].fail = faces[i]->failOp;
@@ -1697,7 +1733,7 @@ index 548393b..9b4c673 100644
  #define DZN_INDIRECT_CMD_SIG_MAX_ARGS 4
  
  ID3D12CommandSignature *
-@@ -4529,7 +5213,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
+@@ -4529,7 +5248,7 @@ dzn_compute_pipeline_compile_shader(struct dzn_device *device,
        }
     }
  
