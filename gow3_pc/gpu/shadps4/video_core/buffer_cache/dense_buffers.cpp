@@ -10,10 +10,15 @@
 #ifdef GOW3_UWP
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <functional>
+#include <list>
+#include <mutex>
 #include <set>
 #include <shared_mutex>
+#include <thread>
+#include "common/thread.h"
 #include "gow3_toggles.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
@@ -25,6 +30,62 @@ extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
 extern "C" uint64_t runtime_memory_page_out(uint64_t bytes);
 
 namespace VideoCore {
+
+/// Gives the memory of guest buffers the GPU is done with back to the system, on a thread of its own:
+/// the call can take long (28 Dec 2026: seconds each while the whole console was stalling, half of the
+/// draw recording thread's time).
+class ArenaFreer {
+public:
+    static ArenaFreer& Get() {
+        static auto* freer = new ArenaFreer; // never destroyed: its thread runs until the process ends
+        return *freer;
+    }
+    void Add(std::list<Buffer>& from, std::list<Buffer>::iterator arena) {
+        {
+            std::scoped_lock lock{mutex};
+            waiting.splice(waiting.end(), from, arena);
+        }
+        added.notify_one();
+    }
+    /// Returns once everything handed over is freed.
+    void Finish() {
+        std::unique_lock lock{mutex};
+        idle.wait(lock, [this] { return waiting.empty() && !busy; });
+    }
+
+private:
+    ArenaFreer() {
+        std::thread{[this] { Run(); }}.detach();
+    }
+    void Run() {
+        Common::SetCurrentThreadName("gow3:ArenaFree");
+        std::unique_lock lock{mutex};
+        while (true) {
+            added.wait(lock, [this] { return !waiting.empty(); });
+            std::list<Buffer> arenas;
+            arenas.splice(arenas.end(), waiting, waiting.begin());
+            busy = true;
+            lock.unlock();
+            const auto start = std::chrono::steady_clock::now();
+            const u64 size = arenas.front().size_bytes;
+            arenas.clear();
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if (ms >= 100.0) {
+                std::printf("GPU: giving %llu MiB back took %.0f ms\n",
+                            static_cast<unsigned long long>(size >> 20), ms);
+            }
+            lock.lock();
+            busy = false;
+            idle.notify_all();
+        }
+    }
+
+    std::mutex mutex;
+    std::condition_variable added, idle;
+    std::list<Buffer> waiting;
+    bool busy = false;
+};
 
 /// The page table covers the first 128 GiB (16 MiB of GPU memory): the runtime places game memory
 /// upward from 64 GiB. Shaders read zero beyond it; EnsureDenseResident reports that once.
@@ -360,6 +421,7 @@ void BufferCache::MakeRoom(u64 size) {
             arenas.remove_if([&](const Buffer& candidate) { return &candidate == retired.first; });
             return true;
         });
+        ArenaFreer::Get().Finish();
         free_bytes = runtime_memory_app_free();
     }
     if (free_bytes < wanted) {
@@ -467,7 +529,11 @@ void BufferCache::ReleaseRetiredArenas() {
         if (!scheduler.IsFree(retired.second)) {
             return false;
         }
-        arenas.remove_if([&](const Buffer& candidate) { return &candidate == retired.first; });
+        const auto arena = std::ranges::find_if(
+            arenas, [&](const Buffer& candidate) { return &candidate == retired.first; });
+        if (arena != arenas.end()) {
+            ArenaFreer::Get().Add(arenas, arena);
+        }
         return true;
     });
 }

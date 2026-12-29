@@ -54,7 +54,7 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.71 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.72 (njb-base, D3D12 launcher)";
 
 enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
@@ -485,6 +485,11 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
 
     void Initialize(const CoreApplicationView& view) {
         view.Activated([](const auto&, const IActivatedEventArgs&) { CoreWindow::GetForCurrentThread().Activate(); });
+        // What the console does with the app, for the log: a game left paused was gone (28 Dec 2026).
+        CoreApplication::Suspending([](const auto&, const auto&) { AppLog("console: the app is being suspended"); });
+        CoreApplication::Resuming([](const auto&, const auto&) { AppLog("console: the app goes on"); });
+        CoreApplication::EnteredBackground([](const auto&, const auto&) { AppLog("console: the app is in the background"); });
+        CoreApplication::LeavingBackground([](const auto&, const auto&) { AppLog("console: the app is in the foreground"); });
         // The whole TV, in real pixels (Xbox scales apps to 1080p and keeps a TV-safe margin otherwise).
         try {
             ApplicationViewScaling::TrySetDisableLayoutScaling(true);
@@ -508,9 +513,13 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             e.Handled(true);
         });
         window.SizeChanged([this](const auto&, const WindowSizeChangedEventArgs&) { UpdateSize(); });
-        window.VisibilityChanged([this](const auto&, const VisibilityChangedEventArgs& e) { state.visible = e.Visible(); });
+        window.VisibilityChanged([this](const auto&, const VisibilityChangedEventArgs& e) {
+            state.visible = e.Visible();
+            AppLog(e.Visible() ? "window: visible" : "window: hidden");
+        });
         window.Activated([this](const auto&, const WindowActivatedEventArgs& e) {
             state.focused = e.WindowActivationState() != CoreWindowActivationState::Deactivated;
+            AppLog(state.focused ? "window: in front" : "window: something else is in front");
         });
         window.Closed([this](const auto&, const auto&) {
             state.closed = true;
@@ -745,11 +754,18 @@ private:
         Play();
     }
 
+    static std::string ConsoleMemory() {
+        MEMORYSTATUSEX status{sizeof(status)};
+        if (!GlobalMemoryStatusEx(&status)) return {};
+        return ", console: " + std::to_string(status.ullAvailPhys >> 20) + " MiB free, " +
+               std::to_string(status.ullAvailPageFile >> 20) + " to commit";
+    }
+
     void LogMemory(const std::string& when) {
         using winrt::Windows::System::MemoryManager;
         try {
             AppLog("memory " + when + ": " + std::to_string(MemoryManager::AppMemoryUsage() >> 20) + " of " +
-                   std::to_string(MemoryManager::AppMemoryUsageLimit() >> 20) + " MiB");
+                   std::to_string(MemoryManager::AppMemoryUsageLimit() >> 20) + " MiB" + ConsoleMemory());
         } catch (...) {
         }
     }
