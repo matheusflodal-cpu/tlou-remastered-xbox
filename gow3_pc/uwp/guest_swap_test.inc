@@ -128,12 +128,14 @@ static void *uwp_swap_test_hidden_reads(void *opaque) {
     return NULL;
 }
 static int uwp_swap_test_hidden_threads(void) {
-    const uint64_t mapped=UINT64_C(2)<<20;
+    const uint64_t mapped=UINT64_C(256)<<20; /* smaller ones never go to the disk */
     int64_t physical=0; void *mapping=NULL;
     if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
        direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
     uwp_swap_test_hidden=(uintptr_t)mapping;
     for(uint64_t n=0;n<UWP_HIDDEN_PAGES*PAGE;++n) ((volatile unsigned char *)mapping)[n]=(unsigned char)(n*31+(n>>12));
+    // (Hidden, they no longer leave by themselves: half of them out first.)
+    if(uwp_swap_reclaim(UWP_HIDDEN_PAGES/2*PAGE,1)<UWP_HIDDEN_PAGES/2*PAGE) return 5;
     read_lock(); const int bad=host_protect((uintptr_t)mapping,UWP_HIDDEN_PAGES*PAGE,0); read_unlock();
     if(bad) return 2;
     UwpSwapCounter workers[6]; pthread_t threads[6];
@@ -203,7 +205,7 @@ static void *uwp_swap_test_tracked(void *opaque) {
     return NULL;
 }
 static int uwp_swap_test_tracked_threads(void) {
-    const uint64_t mapped=UINT64_C(4)<<20;
+    const uint64_t mapped=UINT64_C(256)<<20; /* smaller ones never go to the disk */
     int64_t physical=0; void *mapping=NULL;
     if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
        direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
