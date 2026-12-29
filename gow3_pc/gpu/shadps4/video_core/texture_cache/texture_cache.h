@@ -538,6 +538,9 @@ private:
 
     void GarbageCollectImages();
     void GarbageCollectSamplers();
+    /// A new image does not fit (ImageRoom): textures unused for 16, 4 or 2 periods (by round) go, but none in
+    /// the caller's range. Needs `mutex`. False when nothing went.
+    bool MakeRoomForImage(const ImageRoom& room, u32 round);
 
 private:
     const Vulkan::Instance& instance;

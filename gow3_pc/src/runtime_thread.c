@@ -283,7 +283,68 @@ static ABI int32_t attr_set_guard(ThreadAttr **slot,uint64_t size) {
 }
 
 /* Linux thread names hold 15 characters; longer ones would be rejected. */
+#ifdef GOW3_UWP
+/* Processor time of each named thread, printed by the pager every 30 s: do the game's own job threads burn
+ * it waiting (as God of War III's do, SpartanPort #813) while the drawing threads need it? */
+enum { CPU_THREADS=256 };
+static struct { char name[32]; HANDLE handle; DWORD id; uint64_t user,kernel; } cpu_threads[CPU_THREADS];
+static SRWLOCK cpu_lock=SRWLOCK_INIT;
+void runtime_thread_note_host(const char *name) {
+    const DWORD id=GetCurrentThreadId();
+    AcquireSRWLockExclusive(&cpu_lock);
+    int slot=-1;
+    for (int i=0;i<CPU_THREADS;++i) {
+        if (cpu_threads[i].handle && cpu_threads[i].id==id) { slot=i; break; }
+        if (!cpu_threads[i].handle && slot<0) slot=i;
+    }
+    if (slot>=0) {
+        if (!cpu_threads[slot].handle) {
+            cpu_threads[slot].id=id; cpu_threads[slot].user=cpu_threads[slot].kernel=0;
+            if (!DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&cpu_threads[slot].handle,0,FALSE,DUPLICATE_SAME_ACCESS))
+                cpu_threads[slot].handle=NULL;
+        }
+        snprintf(cpu_threads[slot].name,sizeof(cpu_threads[slot].name),"%s",name);
+    }
+    ReleaseSRWLockExclusive(&cpu_lock);
+}
+void runtime_thread_cpu_report(void) {
+    static uint64_t last;
+    const uint64_t now=GetTickCount64();
+    if (now-last<30000) return;
+    const double wall=last ? (double)(now-last)*1e4 : 0;
+    last=now;
+    struct { const char *name; double user,kernel; } top[CPU_THREADS]; int count=0; double all=0;
+    AcquireSRWLockExclusive(&cpu_lock);
+    for (int i=0;i<CPU_THREADS;++i) {
+        if (!cpu_threads[i].handle) continue;
+        FILETIME c,e,k,u;
+        if (GetThreadTimes(cpu_threads[i].handle,&c,&e,&k,&u)) {
+            const uint64_t user=((uint64_t)u.dwHighDateTime<<32)|u.dwLowDateTime,kernel=((uint64_t)k.dwHighDateTime<<32)|k.dwLowDateTime;
+            top[count].name=cpu_threads[i].name; top[count].user=(double)(user-cpu_threads[i].user); top[count].kernel=(double)(kernel-cpu_threads[i].kernel);
+            all+=top[count].user+top[count].kernel; ++count;
+            cpu_threads[i].user=user; cpu_threads[i].kernel=kernel;
+        }
+        if (WaitForSingleObject(cpu_threads[i].handle,0)==WAIT_OBJECT_0) { CloseHandle(cpu_threads[i].handle); cpu_threads[i].handle=NULL; }
+    }
+    if (wall>0) {
+        char line[1024]; int at=snprintf(line,sizeof(line),"Processor time, %% of one core, all %.0f:",all/wall*100);
+        for (int shown=0;shown<18;++shown) {
+            int best=-1; double most=0;
+            for (int i=0;i<count;++i) if (top[i].user+top[i].kernel>most) { most=top[i].user+top[i].kernel; best=i; }
+            if (best<0 || most/wall<0.01) break;
+            at+=snprintf(line+at,sizeof(line)-(size_t)at," %s %.0f (%.0f kernel),",top[best].name,most/wall*100,top[best].kernel/wall*100);
+            if (at>(int)sizeof(line)-80) break;
+            top[best].user=top[best].kernel=0;
+        }
+        printf("%s\n",line);
+    }
+    ReleaseSRWLockExclusive(&cpu_lock);
+}
+#endif
 static void set_host_name(const char *name) {
+#ifdef GOW3_UWP
+    runtime_thread_note_host(name);
+#endif
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);

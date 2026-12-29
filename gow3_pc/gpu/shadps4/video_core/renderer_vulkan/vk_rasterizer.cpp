@@ -1790,9 +1790,45 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
                 ring_repeat_bytes += size;
             }
         }
+        RingCopy* again = nullptr;
+        if (!source && size >= 512 && VideoCore::BufferCache::KeepModels()) {
+            // The meshes of a crowd: one character after another reads the same ranges. Within a submission,
+            // and before the game has seen any result of the GPU, they are what they were a moment ago.
+            const u64 key = address ^ (size << 44);
+            again = &ring_copies[(key * 0x9E3779B97F4A7C15ull) >> 52];
+            const u64 flush = flush_count.load(std::memory_order_relaxed);
+            const u64 epoch = scheduler.GuestWriteEpoch();
+            const u32 writes = Gow3Untracked::Writes(address, size);
+            if (again->key == key && again->flush == flush && again->epoch == epoch && again->writes == writes &&
+                constant_ring->Position() - again->start < ConstantRing::ReuseSpan) {
+                ++ring_again;
+                ring_again_bytes += size;
+                out.push_back({index, static_cast<u32>(size), again->offset, address});
+                return;
+            }
+            *again = {.key = 0, .flush = flush, .epoch = epoch, .start = constant_ring->Position(), .writes = writes};
+        }
+        if ((++ring_calls & 4095) == 0 && Gow3Stats::enabled) {
+            if (const auto now = std::chrono::steady_clock::now(); now - ring_reported >= std::chrono::seconds{5}) {
+                ring_reported = now;
+                std::printf("Constant ring (5 s): %.0f MB copied, %llu ranges of %.0f MB bound again, %llu of %.0f "
+                            "MB did not fit\n",
+                            ring_bytes / 1e6, (unsigned long long)ring_again, ring_again_bytes / 1e6,
+                            (unsigned long long)ring_full, ring_full_bytes / 1e6);
+                std::fflush(stdout);
+                ring_bytes = ring_again = ring_again_bytes = ring_full = ring_full_bytes = 0;
+            }
+        }
         const auto offset = constant_ring->Allocate(size, alignment);
         if (!offset) {
+            ++ring_full;
+            ring_full_bytes += size;
             return;
+        }
+        ring_bytes += size;
+        if (again) {
+            again->key = address ^ (size << 44);
+            again->offset = *offset;
         }
         u8* dst = constant_ring->Data(*offset);
         if (source) {

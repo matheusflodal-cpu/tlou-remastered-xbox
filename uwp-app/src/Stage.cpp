@@ -222,7 +222,7 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env.emplace("GOW3_STREAM_MB", "96");
     env.emplace("GOW3_STAGING_LARGE_MB", "0");
     env.emplace("GOW3_SPARE_IMAGE_BLOCK", "0");
-    env.emplace("GOW3_IMAGE_RECYCLE", "0");
+    env.emplace("GOW3_IMAGE_RECYCLE", settings.early_room ? "1" : "0");
     // The game's memory that does not fit goes to a temporary file on the SSD (uwp/guest_swap.inc).
     env.emplace("GOW3_UWP_SWAP", "1");
     env["GOW3_UWP_SWAP_FILE"] = Utf8((user_dir / L"swap.bin").wstring());

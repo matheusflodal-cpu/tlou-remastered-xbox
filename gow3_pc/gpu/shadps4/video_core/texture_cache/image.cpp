@@ -300,7 +300,12 @@ public:
                 return false;
             }
             room -= image.size_bytes;
-            items.push_back({image.allocator, image.allocation, image.image, image.image_ci,
+#ifdef GOW3_UWP
+            const vk::Image kept_image{};
+#else
+            const vk::Image kept_image = image.image;
+#endif
+            items.push_back({image.allocator, image.allocation, kept_image, image.image_ci,
                              image.size_bytes, Clock::now()});
             held += image.size_bytes;
             ++kept;
@@ -308,6 +313,11 @@ public:
                 dropped.push_back(PopOldest());
             }
         }
+#ifdef GOW3_UWP
+        // Only the memory: Direct3D wants a new image to start in the state of one.
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage(static_cast<VkDevice>(image.device),
+                                                     static_cast<VkImage>(image.image), nullptr);
+#endif
         image.image = vk::Image{};
         image.allocation = {};
         Destroy(dropped);
@@ -321,6 +331,22 @@ public:
             if (it->image_ci == image_ci && it->allocator == image.allocator) {
                 image.image = it->image;
                 image.allocation = it->allocation;
+#ifdef GOW3_UWP
+                const auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
+                const VkDevice device = static_cast<VkDevice>(image.device);
+                const VkImageCreateInfo ci = static_cast<VkImageCreateInfo>(image_ci);
+                VkImage made{};
+                if (dispatch.vkCreateImage(device, &ci, nullptr, &made) != VK_SUCCESS) {
+                    image.allocation = {};
+                    return false;
+                }
+                if (vmaBindImageMemory(image.allocator, image.allocation, made) != VK_SUCCESS) {
+                    dispatch.vkDestroyImage(device, made, nullptr);
+                    image.allocation = {};
+                    return false;
+                }
+                image.image = vk::Image{made};
+#endif
                 image.size_bytes = it->size_bytes;
                 held -= it->size_bytes;
                 ++reused;
@@ -361,10 +387,19 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+#ifdef GOW3_UWP
+    // The console takes long for memory of this size now and then (a shadow map of 64 MiB: 578 ms once), and
+    // has none to spare: a little, for a moment, and none once memory is short (GarbageCollectImages).
+    static constexpr VkDeviceSize MinSize = (VkDeviceSize{16} << 20) + 1; // smaller ones share blocks
+    static constexpr VkDeviceSize Budget = VkDeviceSize{128} << 20;
+    static constexpr size_t MaxItems = 4;
+    static constexpr auto MaxAge = std::chrono::seconds(10);
+#else
     static constexpr VkDeviceSize MinSize = VkDeviceSize{4} << 20;
     static constexpr VkDeviceSize Budget = VkDeviceSize{256} << 20;
     static constexpr size_t MaxItems = 16;
     static constexpr auto MaxAge = std::chrono::seconds(30);
+#endif
 
     struct Item {
         VmaAllocator allocator;
@@ -661,6 +696,17 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         }
         result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image, &allocation,
                                 &alloc_info);
+    }
+    // Then textures nobody used for a while go (ImageRoom). Not reentrant: an image created meanwhile has no
+    // second chance.
+    if (const ImageRoom* room = std::exchange(image_room, nullptr)) {
+        for (u32 round = 0; result == VK_ERROR_OUT_OF_DEVICE_MEMORY && round < 3; ++round) {
+            if (room->make_room(*room, round)) {
+                result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image, &allocation,
+                                        &alloc_info);
+            }
+        }
+        image_room = room;
     }
 #endif
     const double ms =

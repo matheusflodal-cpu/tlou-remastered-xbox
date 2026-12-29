@@ -14,6 +14,9 @@
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "ntapi.h"
+#ifdef GOW3_UWP
+extern "C" void runtime_thread_note_host(const char* name); // src/runtime_thread.c
+#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -222,6 +225,9 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 // Sets the debugger-visible name of the current thread.
 void SetCurrentThreadName(const char* name) {
     // gow3: guest thread names are kept by the C runtime.
+#ifdef GOW3_UWP
+    runtime_thread_note_host(name);
+#endif
     SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());
 }
 

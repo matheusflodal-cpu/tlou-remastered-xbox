@@ -1432,6 +1432,11 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     }
     // Create and register a new image
     if (!image_id) {
+        const ImageRoom room{[](const ImageRoom& self, u32 round) {
+                                 return static_cast<TextureCache*>(self.context)->MakeRoomForImage(self, round);
+                             },
+                             this, info.guest_address, info.guest_address + info.guest_size};
+        const ImageRoomScope room_scope{room};
         image_id = slot_images.insert(instance, runtime, slot_image_views, info);
         RegisterImage(image_id);
     }
@@ -2042,10 +2047,17 @@ void TextureCache::GarbageCollectImages() {
     // and go first at it. Bounded by the pressure level instead (session 36), they were hardly
     // kept: The Last of Us runs right below it (3073 of 3074 MiB), reuse fell from 27-39 to 1-6
     // images per 10 s and image creation in stalled frames doubled (99 -> 205 ms).
+#ifdef GOW3_UWP
+    {
+        const u64 free_bytes = runtime_memory_app_free();
+        TrimImageRecycler(free_bytes < 350_MB, free_bytes > 450_MB ? free_bytes - 450_MB : 0);
+    }
+#else
     TrimImageRecycler(total_used_memory >= critical_gc_memory,
                       total_used_memory < critical_gc_memory
                           ? critical_gc_memory - total_used_memory
                           : 0);
+#endif
     if (total_used_memory < trigger_gc_memory) {
         return;
     }
@@ -2082,11 +2094,13 @@ void TextureCache::GarbageCollectImages() {
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
         const bool tiled = image.info.IsTiled();
-        if (tiled && download) {
-            // This is a workaround for now. We can't handle non-linear image downloads.
-            return false;
-        }
-        if (download && !pressured) {
+        if (download && (tiled || !pressured)) {
+            // (Tiled: a workaround for now. We can't handle non-linear image downloads.)
+#ifdef GOW3_UWP
+            // Six images a time are looked at, and those that stay were the first six the next time again:
+            // half of the reports under pressure said that none had left. (Cosmo/gow3_xbox, 574ecdf.)
+            lru_cache.Touch(image.lru_id, gc_tick);
+#endif
             return false;
         }
         if (download) {
@@ -2147,6 +2161,54 @@ void TextureCache::GarbageCollectImages() {
             depth_array_report_time = now;
         }
     }
+}
+
+// After Cosmo/gow3_xbox (574ecdf, Devran Cosmo Uenal, GPL-2.0-or-later).
+bool TextureCache::MakeRoomForImage(const ImageRoom& room, u32 round) {
+#ifdef GOW3_UWP
+    // The images of the current period (the draw being prepared) stay in every round.
+    static constexpr std::array<u64, 3> unused_periods{16, 4, 2};
+    if (round >= unused_periods.size()) {
+        return false;
+    }
+    const u64 periods = std::min(unused_periods[round], gc_tick);
+    const u64 before = runtime_memory_app_free();
+    u64 freed = 0;
+    u32 evicted = 0;
+    lru_cache.ForEachItemBelow(gc_tick - periods, [&](ImageId image_id) {
+        if (freed >= 64_MB) {
+            return;
+        }
+        auto& image = slot_images[image_id];
+        const auto& info = image.info;
+        if (info.guest_address < room.keep_end && room.keep_begin < info.guest_address + info.guest_size) {
+            return;
+        }
+        ResolveReadbacks(info.guest_address, info.guest_size, true, ReadbackSource::CacheCleanup);
+        if (image.SafeToDownload()) {
+            if (info.IsTiled()) {
+                return;
+            }
+            DownloadImageMemory(image_id, true);
+        }
+        freed += Common::AlignUp(image.MemoryBytes(), 1024);
+        ++evicted;
+        FreeImage(image_id);
+    });
+    // Images are deleted once the GPU is past them: now.
+    TrimImageRecycler(true, 0);
+    scheduler.Finish();
+    scheduler.PopPendingOperations();
+    TrimImageRecycler(true, 0);
+    std::printf("Texture cache: no room for a new image, round %u: %u textures of %llu MiB gone, unused for %llu "
+                "periods; the app had %llu MiB left\n",
+                round + 1, evicted, (unsigned long long)(freed >> 20), (unsigned long long)periods,
+                (unsigned long long)(before >> 20));
+    std::fflush(stdout);
+    return evicted != 0;
+#else
+    return false;
+#endif
 }
 
 void TextureCache::GarbageCollectSamplers() {

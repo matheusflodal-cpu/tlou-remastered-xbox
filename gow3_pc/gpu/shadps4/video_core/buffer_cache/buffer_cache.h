@@ -130,6 +130,8 @@ public:
     /// Read-only bindings up to this size are copied into a stream buffer (gow3: public for
     /// the draw pipeline's constant ring).
     static constexpr u64 STREAM_THRESHOLD = 16_KB;
+    /// GOW3_KEEP_MODELS: ranges that stopped changing stay in GPU memory again, copies are bound again.
+    static bool KeepModels();
 
     explicit BufferCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
                          Vulkan::Runtime& runtime, AmdGpu::Liverpool* liverpool,
@@ -503,7 +505,6 @@ private:
     /// Why ranges are copied for every draw (of the last five seconds), and how many are kept once more.
     enum : u32 { ByGame, Untracked, BesideGpuData, Recent, Stacks, HotWindow, Looks, Changed, Again, StaticCounts };
     std::array<u64, StaticCounts> static_why{};
-    static bool KeepModels();
     void DemoteStatic(StaticRange& range, u32 why, u32 now);
     // gow3 20 Oct 2026 (laptop CPUs): 2^18 slots (6 MiB) for ~1,900 ranges in use made each
     // lookup a cache and TLB miss (~1.6% of the GPU command thread with the NVIDIA GPU, ~2.2% with

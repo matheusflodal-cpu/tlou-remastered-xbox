@@ -781,6 +781,7 @@ static void *uwp_pager(void *unused) {
         uint64_t now=GetTickCount64();
         if(now-reported>=5000) {
             uwp_swap_report();
+            runtime_thread_cpu_report();
             reported=now;
         }
         Sleep(out||emptied ? 1 : low ? 50 : 10);

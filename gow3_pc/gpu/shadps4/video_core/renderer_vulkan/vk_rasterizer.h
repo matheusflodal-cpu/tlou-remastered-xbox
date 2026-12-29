@@ -765,6 +765,16 @@ private:
     std::array<u64, 4> ring_size_buckets{};
     std::unordered_set<u64> ring_seen;
     u64 ring_seen_flush = ~0ULL;
+    /// The ring's latest copies of larger ranges, for the next draws that read the same.
+    struct RingCopy {
+        u64 key = 0, flush = 0, epoch = 0;
+        u64 start = 0; ///< ConstantRing::Position before it
+        u64 offset = 0;
+        u32 writes = 0;
+    };
+    std::vector<RingCopy> ring_copies = std::vector<RingCopy>(4096);
+    u64 ring_calls = 0, ring_bytes = 0, ring_again = 0, ring_again_bytes = 0, ring_full = 0, ring_full_bytes = 0;
+    std::chrono::steady_clock::time_point ring_reported{};
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
     std::deque<std::pair<u64, std::shared_ptr<const void>>> pipe_keepalive;
     std::unique_ptr<DrawPipe> draw_pipe;

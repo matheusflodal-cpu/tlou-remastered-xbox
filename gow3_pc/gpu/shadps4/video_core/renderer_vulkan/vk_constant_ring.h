@@ -26,7 +26,15 @@ public:
     static u64 ConfiguredCapacity() {
         const char* env = std::getenv("GOW3_CONSTANT_RING_MB");
         const u64 mb = env ? std::strtoull(env, nullptr, 10) : 0;
-        return (mb >= 1 && mb <= 1024 ? mb : 32) << 20;
+#ifdef GOW3_UWP
+        // In scenes with many characters 32 MiB were not enough for the two frames under way: what did not fit
+        // went to the recording thread, the one that limits the frame rate, 11,000 to 15,000 buffers a frame
+        // instead of 2,000.
+        constexpr u64 usual = 96;
+#else
+        constexpr u64 usual = 32;
+#endif
+        return (mb >= 1 && mb <= 1024 ? mb : usual) << 20;
     }
 
     ConstantRing(const Instance& instance, Scheduler& scheduler_)
@@ -42,12 +50,16 @@ public:
 
     /// Stage A: `size` bytes at `alignment`; returns the ring offset, or nullopt when the ring is
     /// still in use by the GPU (the caller leaves the binding to stage B).
+    /// A range copied less than this ago may be bound again (CollectRingBindings). Its packet can fall into a
+    /// later submission than the first one's, whose end frees the region up to there: so much stays longer.
+    static constexpr u64 ReuseSpan = u64(1) << 20;
+
     std::optional<u64> Allocate(u64 size, u64 alignment) {
         u64 at = (position + alignment - 1) & ~(alignment - 1);
         if (at % Capacity + size > Capacity) {
             at += Capacity - at % Capacity; // wrap to the ring start
         }
-        const auto in_use = [&] { return at + size > Capacity && at + size - Capacity > retired; };
+        const auto in_use = [&] { return at + size + ReuseSpan > Capacity && at + size + ReuseSpan - Capacity > retired; };
         if (in_use()) {
             Retire();
             if (in_use()) {
