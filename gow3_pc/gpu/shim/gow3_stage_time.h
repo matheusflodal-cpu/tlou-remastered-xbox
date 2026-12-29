@@ -11,16 +11,25 @@
 namespace Gow3Stage {
 enum Kind : int {
     Other, Buffers, Textures, Images, Upload, Dma, Vertices, Dispatch, Arenas, GpuWait,
-    Pipeline, Targets, States, Tasks, Submit, Flip, Protect, Drain, Idle, Upkeep, Draws, Readback, Count
+    Pipeline, Targets, States, Tasks, Submit, Flip, Protect, Drain, Idle, Upkeep, Draws, Readback,
+    Decode, Record, Descriptors, Commands, Barriers, Count
 };
 inline constexpr const char* Names[Count] = {
     "other", "buffers", "textures", "images", "uploads", "by-address", "vertices", "dispatches",
     "guest buffers", "GPU", "pipelines", "targets", "states", "tasks", "submits", "flip", "protections",
-    "waiting for the other", "idle", "upkeep", "draws", "readbacks"};
+    "waiting for the other", "idle", "upkeep", "draws", "readbacks",
+    "packets", "the draw itself", "descriptors", "commands", "barriers"};
 /// [0]: the draw recording thread, [1]: the command thread.
 inline std::atomic<std::uint64_t> cycles[2][Count];
 /// Of all that: its time in the paging file and waiting for the lock of the game's memory (ns).
 inline std::atomic<std::uint64_t> disk_ns{0}, lock_ns{0};
+
+/// Of the draw recording thread's draws: all, depth only, with the pipeline of the one before, their buffers,
+/// images, instances.
+inline std::atomic<std::uint64_t> draws[6];
+inline void Count1(int which, std::uint64_t n = 1) { // that thread only
+    draws[which].store(draws[which].load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+}
 
 struct State {
     int kind = -1; ///< -1: not in a packet of that thread

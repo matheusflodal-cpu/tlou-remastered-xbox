@@ -632,10 +632,23 @@ index 9d96f3a..afa512f 100644
                sizeof(layout->vk.blake3)) == 0) {
        VkDescriptorSet previous_handle =
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..4174436 100644
+index 23fa521..636e505 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
-@@ -1398,6 +1398,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
+@@ -836,6 +836,12 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
+    ID3D12Device1_CheckFeatureSupport(pdev->dev, D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT,
+       &pdev->gpuva_support, sizeof(pdev->gpuva_support));
+    dzn_physical_device_get_options(pdev, 0, D3D12_FEATURE_D3D12_OPTIONS, &pdev->options, sizeof(pdev->options));
++#ifdef _XBOX_UWP
++   _debug_printf("DZN: tiled resources tier %d, resource heap tier %d, %u address bits a resource, %u a process\n",
++                (int)pdev->options.TiledResourcesTier, (int)pdev->options.ResourceHeapTier,
++                pdev->gpuva_support.MaxGPUVirtualAddressBitsPerResource,
++                pdev->gpuva_support.MaxGPUVirtualAddressBitsPerProcess);
++#endif
+    dzn_physical_device_get_options(pdev, 1, D3D12_FEATURE_D3D12_OPTIONS1, &pdev->options1, sizeof(pdev->options1));
+    dzn_physical_device_get_options(pdev, 2, D3D12_FEATURE_D3D12_OPTIONS2, &pdev->options2, sizeof(pdev->options2));
+    dzn_physical_device_get_options(pdev, 3, D3D12_FEATURE_D3D12_OPTIONS3, &pdev->options3, sizeof(pdev->options3));
+@@ -1398,6 +1404,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
         pdev->options14.IndependentFrontAndBackStencilRefMaskSupported)
        return DZN_API_VERSION;
  
@@ -649,7 +662,7 @@ index 23fa521..4174436 100644
     return VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION);
  }
  
-@@ -2778,6 +2785,7 @@ dzn_instance_create(const VkInstanceCreateInfo *pCreateInfo,
+@@ -2778,6 +2791,7 @@ dzn_instance_create(const VkInstanceCreateInfo *pCreateInfo,
  
  #ifndef _XBOX_UWP
     instance->factory = try_create_device_factory(instance->d3d12_mod);
@@ -657,7 +670,7 @@ index 23fa521..4174436 100644
     if (instance->debug_flags & DZN_DEBUG_D3D12)
        d3d12_enable_debug_layer(instance->d3d12_mod, instance->factory);
     if (instance->debug_flags & DZN_DEBUG_GBV)
-@@ -3058,7 +3066,11 @@ dzn_queue_submit(struct vk_queue *q,
+@@ -3058,7 +3072,11 @@ dzn_queue_submit(struct vk_queue *q,
     }
  
     for (uint32_t i = 0; i < info->command_buffer_count; i++)
@@ -669,7 +682,7 @@ index 23fa521..4174436 100644
  
     for (uint32_t i = 0; i < info->command_buffer_count; i++) {
        struct dzn_cmd_buffer* cmd_buffer =
-@@ -3313,6 +3325,11 @@ dzn_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
+@@ -3313,6 +3331,11 @@ dzn_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
     return VK_SUCCESS;
  }
  
@@ -681,7 +694,7 @@ index 23fa521..4174436 100644
  static void
  dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllocator)
  {
-@@ -3328,6 +3345,18 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
+@@ -3328,6 +3351,18 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
        dzn_queue_finish(queue);
     }
  
@@ -700,7 +713,7 @@ index 23fa521..4174436 100644
     dzn_device_query_finish(device);
     dzn_meta_finish(device);
     dzn_device_internal_buf_pool_finish(device);
-@@ -3452,8 +3481,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3452,8 +3487,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
        vk_free2(&pdev->vk.instance->alloc, pAllocator, device);
        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
@@ -713,7 +726,7 @@ index 23fa521..4174436 100644
  
     /* Must be done after vk_device_init() because this function memset(0) the
      * whole struct.
-@@ -3796,6 +3829,93 @@ dzn_device_memory_emit_address_binding_report(
+@@ -3796,6 +3835,93 @@ dzn_device_memory_emit_address_binding_report(
                               base_address, size, type);
  }
  
@@ -807,7 +820,7 @@ index 23fa521..4174436 100644
  static void
  dzn_device_memory_destroy(struct dzn_device_memory *mem,
                            const VkAllocationCallbacks *pAllocator)
-@@ -3821,6 +3941,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+@@ -3821,6 +3947,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
     if (mem->map_res)
        ID3D12Resource_Release(mem->map_res);
  
@@ -818,7 +831,7 @@ index 23fa521..4174436 100644
     if (mem->heap)
        ID3D12Heap_Release(mem->heap);
  
-@@ -4050,6 +4174,23 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4050,6 +4180,23 @@ dzn_device_memory_create(struct dzn_device *device,
  
     VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     HRESULT allocation_hr = S_OK;
@@ -842,7 +855,7 @@ index 23fa521..4174436 100644
  
  #ifdef _WIN32
     HANDLE handle_from_name = NULL;
-@@ -4140,6 +4281,10 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4140,6 +4287,10 @@ dzn_device_memory_create(struct dzn_device *device,
               desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
              goto cleanup;
        }
@@ -853,7 +866,7 @@ index 23fa521..4174436 100644
     } else if (image) {
        if (device->dev10 && image->castable_format_count > 0) {
           D3D12_RESOURCE_DESC1 desc = {
-@@ -4251,6 +4396,14 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4251,6 +4402,14 @@ dzn_device_memory_create(struct dzn_device *device,
     return VK_SUCCESS;
  
  cleanup:
@@ -868,7 +881,7 @@ index 23fa521..4174436 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
-@@ -4846,8 +4999,18 @@ bool
+@@ -4846,8 +5005,18 @@ bool
  dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
                                  const D3D12_TEXTURE_COPY_LOCATION *loc)
  {

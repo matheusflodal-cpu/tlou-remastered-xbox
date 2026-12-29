@@ -563,6 +563,13 @@ extern "C" int gow3gpu_handle_fault(void* ucontext, void* address) {
     return Core::Signals::Instance()->DispatchAccessViolation(ucontext, address) ? 1 : 0;
 }
 
+/// The game wrote there while the page's protection was being put back (uwp/guest_swap.inc): as its fault.
+extern "C" void gow3gpu_guest_wrote(uint64_t address) {
+    if (auto* rasterizer = Core::Memory::Instance()->GetRasterizer()) {
+        rasterizer->OnWriteFault(address, false);
+    }
+}
+
 extern "C" unsigned gow3gpu_symbol_count(void) {
     return unsigned(g_symbols.size());
 }

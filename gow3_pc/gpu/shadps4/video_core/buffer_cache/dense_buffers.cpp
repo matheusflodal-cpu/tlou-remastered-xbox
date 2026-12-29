@@ -623,7 +623,7 @@ void BufferCache::ReleaseUnusedArenas() {
             }
         }
         if (next) {
-            runtime_memory_want_free(std::min<u64>(next + RoomBeside(next), 512_MB));
+            runtime_memory_want_free(std::min<u64>(next + RoomBeside(next), 448_MB));
         }
     }
     std::ranges::sort(partly_idle, std::greater{}, &std::pair<s64, const Buffer*>::first);

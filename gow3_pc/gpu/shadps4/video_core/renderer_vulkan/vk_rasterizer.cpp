@@ -2014,6 +2014,7 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
 }
 
 void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Decode};
     auto& self = *static_cast<Rasterizer*>(context);
 #ifdef GOW3_UWP
     static thread_local const bool told = [] {
@@ -2196,6 +2197,31 @@ void Rasterizer::PrintPipeStats() {
                 (draw_pipe->drains - last_drains) / seconds,
                 100.0 * (draw_pipe->drain_cycles - last_drain_cycles) / cycles,
                 100.0 * (busy - last_busy) / cycles);
+    if (Gow3Stats::enabled) {
+        // What the recording thread's time goes to, in microseconds for each draw.
+        static u64 stage_before[Gow3Stage::Count], draws_before[6];
+        u64 counts[6];
+        for (u32 i = 0; i < 6; ++i) {
+            const u64 now_at = Gow3Stage::draws[i].load(std::memory_order_relaxed);
+            counts[i] = now_at - std::exchange(draws_before[i], now_at);
+        }
+        const double each = counts[0] ? seconds * 1e6 / cycles / double(counts[0]) : 0.0;
+        std::string text;
+        for (int kind = 0; kind < Gow3Stage::Count; ++kind) {
+            const u64 now_at = Gow3Stage::cycles[0][kind].load(std::memory_order_relaxed);
+            const double us = (now_at - std::exchange(stage_before[kind], now_at)) * each;
+            if (us >= 0.02) {
+                text += fmt::format(" {} {:.2f},", Gow3Stage::Names[kind], us);
+            }
+        }
+        if (counts[0]) {
+            const double all = double(counts[0]);
+            std::printf("Recording a draw, us:%s of %.0f draws/s; %.0f%% depth only, %.0f%% with the pipeline "
+                        "before; %.1f buffers, %.1f images, %.1f instances each\n",
+                        text.c_str(), all / seconds, 100 * counts[1] / all, 100 * counts[2] / all,
+                        counts[3] / all, counts[4] / all, counts[5] / all);
+        }
+    }
     std::printf("  drains by reason/s:");
     for (u32 r = 0; r < DrawPipe::NumReasons; ++r) {
         if (const u64 n = draw_pipe->drains_by_reason[r]) {
@@ -2398,6 +2424,7 @@ static bool JitterFullScreenPass(u64 hash) {
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Record};
     const auto* fragment=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     if (SkippedShader(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
                       fragment ? fragment->pgm_hash : 0,
@@ -2594,7 +2621,17 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
 
     if (needs_barrier) {
+        const Gow3Stage::Scope barrier_scope{Gow3Stage::Barriers};
         runtime.FlushBarriers();
+    }
+    if (Gow3Stats::enabled && DrawPipe::OnStageB()) {
+        static const GraphicsPipeline* before = nullptr;
+        Gow3Stage::Count1(0);
+        Gow3Stage::Count1(1, pipeline->GetGraphicsKey().mrt_mask == 0);
+        Gow3Stage::Count1(2, std::exchange(before, pipeline) == pipeline);
+        Gow3Stage::Count1(3, buffer_infos.size());
+        Gow3Stage::Count1(4, image_infos.size());
+        Gow3Stage::Count1(5, regs.num_instances.NumInstances());
     }
 
     // gow3: screen-space (clip disabled) draws into the upscaler's output-size images.
@@ -2710,7 +2747,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
-    pipeline->BindResources(set_writes, push_data);
+    {
+        const Gow3Stage::Scope bind_scope{Gow3Stage::Descriptors};
+        pipeline->BindResources(set_writes, push_data);
+    }
     // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -2770,6 +2810,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
+    const Gow3Stage::Scope commands_scope{Gow3Stage::Commands};
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const auto draw = [&] {
             if (is_indexed) {
@@ -2932,6 +2973,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
                                     const IndirectDraw& indirect) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Record};
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
@@ -5197,6 +5239,7 @@ void Rasterizer::BindIndexBuffer(u32 index_offset) {
 }
 
 void Rasterizer::EmitIndexBuffer() {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Vertices};
     scheduler.Record([handle = index_bind.handle, offset = index_bind.offset,
                       type = index_bind.type](vk::CommandBuffer cmdbuf) {
         cmdbuf.bindIndexBuffer(handle, offset, type);
@@ -5204,6 +5247,7 @@ void Rasterizer::EmitIndexBuffer() {
 }
 
 void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Vertices};
     const auto& regs = Regs();
 
     // Figure out index type and size.

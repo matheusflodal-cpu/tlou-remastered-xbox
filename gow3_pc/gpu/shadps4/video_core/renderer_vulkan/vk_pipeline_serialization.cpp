@@ -2301,7 +2301,9 @@ void PipelineCache::PumpLater() {
         warm.pool->Push([this, &warm, later, modules]() mutable {
             const auto started = std::chrono::steady_clock::now();
             std::vector<vk::ShaderModule> own;
+            Gow3Stats::building_ahead = true;
             SCOPE_EXIT {
+                Gow3Stats::building_ahead = false;
                 for (const auto module : own) {
                     instance.GetDevice().destroyShaderModule(module);
                 }
@@ -2340,7 +2342,7 @@ void PipelineCache::PumpLater() {
     // One at a time otherwise, and none while the game compiles its own or memory is short.
     if (!warm.later_running.load(std::memory_order_acquire) && now >= warm.later_next.load() &&
         !(compiler && compiler->Depth())) {
-        if (runtime_memory_app_free() < 420_MB) {
+        if (runtime_memory_app_free() < 360_MB) {
             warm.later_next = now + 500;
             ++warm.later_waits;
         } else {

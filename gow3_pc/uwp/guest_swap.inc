@@ -432,16 +432,28 @@ static int uwp_swap_page_in(UwpPage *page) {
     return before!=page->view_mask;
 }
 /* Private pages went to the disk when the console was short of memory for a moment and never came back,
- * while hundreds of MiB lay free. A page the window sees again and again gets private memory once more: its
- * frame mapped copy-on-write and written to (nothing changed) becomes a private copy, made by the system
- * in one step, so the game's threads never see it half done. Only pages the game may write anyway: the
- * first moment of the new view is writable. */
+ * while hundreds of MiB lay free: after some areas all 1.8 GiB were out, and the game went round in the
+ * window (which cannot grow: over 600 MiB of shared memory froze the console every time). A page the window
+ * sees again and again gets private memory once more: its frame mapped copy-on-write and written to
+ * (nothing changed) becomes a private copy, made by the system in one step, so the game's threads never
+ * see it half done. For a moment the new view is writable though, also where the GPU's tracking waits for
+ * the game's next write: what is not as the frame was afterwards was written then, and the tracking is told
+ * (uwp_slipped, after the locks). */
+#define UWP_SLIPPED 64
+static uintptr_t uwp_slipped[UWP_SLIPPED];
+static unsigned uwp_slipped_count;
+static uint64_t uwp_swap_slips,uwp_swap_clean; /* such writes; private pages the file had already as they were */
+void gow3gpu_guest_wrote(uint64_t address); /* gpu/shim/gow3gpu.cpp */
+static void (*uwp_slip_told)(uint64_t)=gow3gpu_guest_wrote; /* the test has its own */
 static uint64_t uwp_swap_kept_pages;
 static int uwp_swap_keep(UwpPage *page) {
     UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
     if(!page->mapped || page->kind!=3 || !physical->frame || physical->busy || physical->waiters || physical->pinned ||
        physical->section || physical->references!=1 || page->view_mask!=15) return 0;
-    for(unsigned i=0;i<4;++i) if(page->protection[i]!=(PROT_READ|PROT_WRITE)) return 0;
+    for(unsigned i=0;i<4;++i) {
+        if(page->protection[i]==(PROT_READ|PROT_WRITE)) continue;
+        if(page->protection[i]!=PROT_READ || !uwp_early_room() || uwp_slipped_count+4>UWP_SLIPPED) return 0;
+    }
     for(unsigned i=0;i<4;++i)
         if(!UnmapViewOfFile2(GetCurrentProcess(),(void *)(page->address+i*4096),MEM_PRESERVE_PLACEHOLDER))
             uwp_fail("kept page view release",page->address);
@@ -458,8 +470,14 @@ static int uwp_swap_keep(UwpPage *page) {
     // In assembly: the compiler turns an atomic "or 0" into a fence and a read, which copies nothing.
     for(unsigned i=0;i<4;++i) __asm__ volatile("lock; orq $0,(%0)"::"r"(page->address+i*4096):"memory","cc");
     page->kind=1; page->placed=page->committed=page->copied=1;
+    for(unsigned i=0;i<4;++i) if(page->protection[i]==PROT_READ) {
+        const uintptr_t at=page->address+i*4096; DWORD old;
+        if(!VirtualProtect((void *)at,4096,PAGE_READONLY,&old)) uwp_fail("kept page protection",at);
+        if(memcmp((const void *)at,uwp_swap_alias+frame*PAGE+i*4096,4096)) { uwp_slipped[uwp_slipped_count++]=at; ++uwp_swap_slips; }
+    }
     uwp_swap_frames[frame]=0; --uwp_swap_frame_count;
-    physical->frame=0; physical->hash_valid=0; physical->stored=0; physical->returns=0; physical->evicted=0;
+    // (`stored` stays: the file keeps those bytes, and a page that leaves unchanged need not be written.)
+    physical->frame=0; physical->hash_valid=0; physical->returns=0; physical->evicted=0;
     uwp_used(physical);
     if(physical->disk) { physical->disk=0; --uwp_swap_disk_pages; }
     ++uwp_swap_kept_pages;
@@ -481,7 +499,12 @@ static unsigned uwp_swap_keep_some(unsigned count,int any) {
         if(result<0) break;
         kept+=result;
     }
+    uintptr_t slipped[UWP_SLIPPED];
+    const unsigned slips=uwp_slipped_count;
+    memcpy(slipped,uwp_slipped,slips*sizeof(*slipped));
+    uwp_slipped_count=0;
     uwp_unlock(); read_unlock();
+    for(unsigned n=0;n<slips;++n) uwp_slip_told(slipped[n]);
     return kept;
 }
 static int uwp_swap_protect(UwpPage *page,unsigned index,int prot,int *remapped) {
@@ -594,6 +617,8 @@ static uint64_t uwp_swap_private_write_out(uint64_t bytes,int cold_only) {
         if(!count) continue;
         for(unsigned n=0;n<count;++n) {
             hashes[n]=uwp_swap_hash(copies[n]);
+            // (Busy: nobody else writes this page to the file, or changes `stored`.)
+            if(uwp_physical[pages[n]->physical/PAGE].stored==hashes[n]) { ++uwp_swap_clean; continue; }
             if(!uwp_swap_transfer(pages[n]->physical,copies[n],1)) uwp_fail("swap private write",pages[n]->address);
         }
         uwp_lock_for(UWP_FOR_PAGER);
@@ -602,7 +627,7 @@ static uint64_t uwp_swap_private_write_out(uint64_t bytes,int cold_only) {
             UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
             const int leaves=physical->busy==UWP_LEAVING && !physical->pinned;
             physical->busy=0;
-            if(!leaves) { physical->stored=0; uwp_apply_protection(page); ++uwp_swap_kept; continue; }
+            if(!leaves) { physical->stored=hashes[n]; uwp_apply_protection(page); ++uwp_swap_kept; continue; }
             physical->hash=physical->stored=hashes[n]; physical->hash_valid=1;
             if(!uwp_private_release(page)) uwp_fail("swap private page release",page->address);
             page->placed=0;
@@ -684,8 +709,8 @@ static void uwp_swap_report(void) {
            " MiB; checks=%" PRIu64 " corrupt=%" PRIu64 " window evictions=%" PRIu64 " (%" PRIu64 " MiB changed)\n",
            out>>20,in>>20,disk*PAGE>>20,views*PAGE>>20,checks,errors,evictions,uwp_swap_written>>20);
     printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB, read past it %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20,uwp_swap_direct>>20);
-    printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead (%" PRIu64 " used, %" PRIu64 " not); %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault; %" PRIu64 " MiB private again; %" PRIu64 " MiB left in advance, %" PRIu64 " reads of pages gone for ten seconds at most, %" PRIu64 " that the drawing thread waited for\n",
-           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,used,wasted,waits,left,kept,forced,uwp_swap_kept_pages*PAGE>>20,uwp_swap_early>>20,uwp_swap_soon,uwp_swap_draw_loads);
+    printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead (%" PRIu64 " used, %" PRIu64 " not); %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault; %" PRIu64 " MiB private again (%" PRIu64 " writes in between), %" PRIu64 " private pages left as they came; %" PRIu64 " MiB left in advance, %" PRIu64 " reads of pages gone for ten seconds at most, %" PRIu64 " that the drawing thread waited for\n",
+           loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,used,wasted,waits,left,kept,forced,uwp_swap_kept_pages*PAGE>>20,uwp_swap_slips,uwp_swap_clean,uwp_swap_early>>20,uwp_swap_soon,uwp_swap_draw_loads);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {
@@ -721,10 +746,17 @@ static void *uwp_pager(void *unused) {
         }
         // Memory to spare: pages in steady use leave the window for private memory.
         static int keeping;
-        const uint64_t spare=want+(UINT64_C(180)<<20);
-        if(free_bytes>(UINT64_C(520)<<20) && free_bytes>spare) keeping=1;
-        if(free_bytes<(UINT64_C(450)<<20) || free_bytes+(UINT64_C(70)<<20)<spare) keeping=0;
-        if(!draining && keeping && uwp_swap_window_frames()>=16384) uwp_swap_keep_some(16,0);
+        if(uwp_early_room()) {
+            // What lies free helps nobody while the game goes round in the window: down to what the renderer
+            // and the compiles need at once.
+            const uint64_t least=want+(UINT64_C(24)<<20)>(UINT64_C(390)<<20) ? want+(UINT64_C(24)<<20) : UINT64_C(390)<<20;
+            if(free_bytes>least+(UINT64_C(50)<<20)) keeping=1;
+            if(free_bytes<least+(UINT64_C(8)<<20)) keeping=0;
+        } else {
+            if(free_bytes>(UINT64_C(520)<<20)) keeping=1;
+            if(free_bytes<(UINT64_C(450)<<20)) keeping=0;
+        }
+        if(!draining && keeping && uwp_swap_window_frames()>=16384) uwp_swap_keep_some(uwp_early_room() ? 8 : 16,0);
         // A few frames stay free, so that a fault of the game need not wait for one to be written first.
         unsigned emptied=0;
         uwp_lock_shared();

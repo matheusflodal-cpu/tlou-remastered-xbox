@@ -124,9 +124,19 @@ inline std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+/// This thread builds pipelines the game does not need yet, one at a time and only with memory to spare.
+inline thread_local bool building_ahead = false;
 struct Building {
-    Building() { pipelines_building.fetch_add(1, std::memory_order_relaxed); }
+    const bool counts = !building_ahead;
+    Building() {
+        if (counts) {
+            pipelines_building.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     ~Building() {
+        if (!counts) {
+            return;
+        }
         pipeline_built_at.store(NowMs(), std::memory_order_relaxed);
         pipelines_building.fetch_sub(1, std::memory_order_relaxed);
     }

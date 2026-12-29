@@ -158,6 +158,86 @@ static int uwp_swap_test_hidden_threads(void) {
     if(direct_release((uint64_t)physical,mapped)) return 4;
     return error;
 }
+/* As the GPU's tracking does: pages made read-only, whose next write must be noticed, by its fault or by the
+ * pager that made the page private at that moment. Eight threads, each with its own quarters of the pages. */
+#define UWP_TRACKED_PAGES 48
+static uintptr_t uwp_test_tracked;
+static int uwp_test_noticed[UWP_TRACKED_PAGES*4];
+static void uwp_test_notice(uint64_t address) {
+    const uintptr_t at=(uintptr_t)address&~(uintptr_t)4095;
+    if(at<uwp_test_tracked || at>=uwp_test_tracked+UWP_TRACKED_PAGES*PAGE) return;
+    read_lock(); host_protect(at,4096,PROT_READ|PROT_WRITE); read_unlock();
+    __atomic_store_n(&uwp_test_noticed[(at-uwp_test_tracked)/4096],1,__ATOMIC_RELEASE);
+}
+static LONG CALLBACK uwp_test_tracker(EXCEPTION_POINTERS *info) {
+    const EXCEPTION_RECORD *record=info->ExceptionRecord;
+    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION || record->NumberParameters<2) return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t at=(uintptr_t)record->ExceptionInformation[1];
+    if(at<uwp_test_tracked || at>=uwp_test_tracked+UWP_TRACKED_PAGES*PAGE) return EXCEPTION_CONTINUE_SEARCH;
+    if(runtime_memory_handle_commit_fault(at,(int)record->ExceptionInformation[0])) return EXCEPTION_CONTINUE_EXECUTION;
+    if(record->ExceptionInformation[0]!=1) return EXCEPTION_CONTINUE_SEARCH;
+    uwp_test_notice(at);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void *uwp_swap_test_tracked(void *opaque) {
+    UwpSwapCounter *c=opaque; uint32_t seed=c->slot*7919+5,counts[UWP_TRACKED_PAGES*4]={0};
+    while(!__atomic_load_n(&uwp_swap_test_stop,__ATOMIC_ACQUIRE) && !c->error) {
+        seed=seed*1664525+1013904223;
+        const unsigned n=((seed>>8)%(UWP_TRACKED_PAGES*4/8))*8+c->slot;
+        const uintptr_t at=uwp_test_tracked+(uint64_t)n*4096;
+        __atomic_store_n(&uwp_test_noticed[n],0,__ATOMIC_RELEASE);
+        read_lock(); const int bad=host_protect(at,4096,PROT_READ); read_unlock();
+        if(bad) { c->error=1; break; }
+        for(volatile unsigned wait=(seed>>16)&2047;wait;--wait) {}
+        if(*(volatile uint32_t *)(at+128)!=counts[n]) { c->error=2; break; }
+        *(volatile uint32_t *)(at+128)=++counts[n];
+        const uint64_t until=GetTickCount64()+5000;
+        while(!__atomic_load_n(&uwp_test_noticed[n],__ATOMIC_ACQUIRE)) {
+            if(GetTickCount64()>until) { c->error=3; break; } // a write the tracking never heard of
+            Sleep(0);
+        }
+        ++c->rounds;
+    }
+    for(unsigned n=c->slot;n<UWP_TRACKED_PAGES*4 && !c->error;n+=8)
+        if(*(volatile uint32_t *)(uwp_test_tracked+(uint64_t)n*4096+128)!=counts[n]) c->error=4;
+    return NULL;
+}
+static int uwp_swap_test_tracked_threads(void) {
+    const uint64_t mapped=UINT64_C(2)<<20;
+    int64_t physical=0; void *mapping=NULL;
+    if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
+       direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
+    for(uint64_t n=0;n<UWP_TRACKED_PAGES*PAGE;n+=4096) *(volatile uint32_t *)((uintptr_t)mapping+n)=0;
+    uwp_test_tracked=(uintptr_t)mapping;
+    void *handler=AddVectoredExceptionHandler(1,uwp_test_tracker);
+    if(!handler) return 2;
+    uwp_slip_told=uwp_test_notice;
+    UwpSwapCounter workers[8]; pthread_t threads[8];
+    const uint64_t slips=uwp_swap_slips,kept=uwp_swap_kept_pages,clean=uwp_swap_clean;
+    __atomic_store_n(&uwp_swap_test_stop,0,__ATOMIC_RELEASE);
+    for(unsigned i=0;i<8;++i) {
+        workers[i]=(UwpSwapCounter){.slot=i};
+        if(pthread_create(&threads[i],NULL,uwp_swap_test_tracked,&workers[i])) return 3;
+    }
+    const uint64_t until=GetTickCount64()+4000;
+    for(unsigned n=0;GetTickCount64()<until;++n) {
+        uwp_swap_keep_some(16,1);
+        uwp_swap_reclaim(UINT64_C(1)<<18,0);
+        if(n%8==0) uwp_swap_private_write_out(UINT64_C(1)<<18,0);
+        if(n%16==0) { unsigned looked; uwp_swap_view_write_out(&looked); }
+    }
+    __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
+    int error=0; uint64_t rounds=0;
+    for(unsigned i=0;i<8;++i) { if(pthread_join(threads[i],NULL)) error=9; if(workers[i].error) error=10+workers[i].error; rounds+=workers[i].rounds; }
+    uwp_slip_told=gow3gpu_guest_wrote;
+    RemoveVectoredExceptionHandler(handler);
+    uwp_test_tracked=0;
+    printf("UWP tracked pages: %" PRIu64 " writes, %" PRIu64 " pages private again, %" PRIu64 " writes in between, %" PRIu64 " left as they came, result %d\n",
+           rounds,uwp_swap_kept_pages-kept,uwp_swap_slips-slips,uwp_swap_clean-clean,error);
+    if(!error && (!rounds || uwp_swap_kept_pages==kept)) error=20;
+    if(direct_release((uint64_t)physical,mapped)) return 4;
+    return error;
+}
 static int uwp_swap_test_range_threads(void) {
     const uint64_t mapped=UINT64_C(256)<<20; const unsigned pages=192;
     int64_t physical=0; void *mapping=NULL;
@@ -260,6 +340,8 @@ static int uwp_swap_selftest(void) {
     if(counted) { printf("STOP: swap counters %d\n",counted); return 89; }
     const int hidden=uwp_swap_test_hidden_threads();
     if(hidden) return 100+hidden;
+    const int tracked=uwp_swap_test_tracked_threads();
+    if(tracked) { printf("STOP: swap tracked %d\n",tracked); return 91; }
     const int ranged=uwp_swap_test_range_threads();
     if(ranged) { printf("STOP: swap ranges %d\n",ranged); return 90; }
     if(uwp_swap_views || uwp_swap_disk_pages || uwp_swap_frame_count) return 82;
@@ -269,6 +351,7 @@ static int uwp_swap_selftest(void) {
     puts("PASS: guest file I/O spans a paged range larger than the resident window");
     puts("PASS: late guest-code pins exceed the shared cache without occupying its slots");
     puts("PASS: pages written ahead lose no write of eight threads");
+    puts("PASS: read-only pages become private again and no write to them goes unnoticed");
     puts("PASS: ranges written and read while protections change and pages come and go");
     puts("PASS: guest-code pins, GPU no-access protections, protected writes, remaps and aliases survive swap");
     return 0;
