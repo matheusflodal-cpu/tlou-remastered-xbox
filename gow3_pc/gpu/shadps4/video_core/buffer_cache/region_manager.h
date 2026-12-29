@@ -26,6 +26,8 @@ namespace VideoCore {
 
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
 using LockType = Common::AdaptiveMutex;
+#elif defined(GOW3_UWP)
+using LockType = Common::BlockingLock;
 #else
 using LockType = Common::SpinLock;
 #endif

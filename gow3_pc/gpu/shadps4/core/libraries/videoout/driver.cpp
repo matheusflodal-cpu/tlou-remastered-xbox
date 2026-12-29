@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/spin_lock.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include <cstring>
 #include <functional>
@@ -418,12 +419,18 @@ void VideoOutDriver::Flip(const Request& req) {
         static u64 last_proc_flt, last_copy_ns, last_copy_bytes, last_rf, last_trf, last_twf;
         const u64 rf = Gow3Stats::read_faults.load(), trf = Gow3Stats::t_read_faults.load(),
                   twf = Gow3Stats::t_write_faults.load();
-        // gow3: every frame over 40 ms after the first, at most 10 per 5 s window.
+        // gow3: the ten longest frames over 40 ms of each 5 s window, printed at its end (the first ten
+        // over 40 ms hid the worst ones behind them).
         static bool primed = false;
-        static u32 stalls_shown = 0;
-        const bool stall = primed && (frame_ms > 150.0 || (frame_ms > 40.0 && stalls_shown < 10));
-        stalls_shown += stall && frame_ms <= 150.0;
+        static std::vector<std::pair<double, std::string>> longest;
+        const bool stall = primed && frame_ms > 40.0 && (longest.size() < 10 || frame_ms > longest.back().first);
         primed = true;
+        std::string text;
+        const auto note = [&text](const char* format, auto... values) {
+            char line[700];
+            const int n = std::snprintf(line, sizeof(line), format, values...);
+            text.append(line, std::min<size_t>(std::max(n, 0), sizeof(line) - 1));
+        };
         // Waits and work inside the long frame (window counters are reset every 5 s, so the
         // previous values are reset with them).
         static u64 last_wait[7];
@@ -433,7 +440,7 @@ void VideoOutDriver::Flip(const Request& req) {
                                  Gow3Stats::t_gc.load()};
         if (stall) {
             Gow3Profiler::NoteStall(frame_ms);
-            std::printf("Stall: %.1f ms frame; waits: readback %.1f ms, GPU ticks %.1f ms, "
+            note("Stall: %.1f ms frame; waits: readback %.1f ms, GPU ticks %.1f ms, "
                         "recorder %.1f ms, host copies %.1f ms; %llu compiles %.1f ms; GC %.1f ms\n",
                         frame_ms, (wait_now[0] - last_wait[0]) / 1e6, (wait_now[1] - last_wait[1]) / 1e6,
                         (wait_now[2] - last_wait[2]) / 1e6, (wait_now[3] - last_wait[3]) / 1e6,
@@ -463,7 +470,7 @@ void VideoOutDriver::Flip(const Request& req) {
             const auto [gv, gv_ms] = part(3);
             const auto [cp, cp_ms] = part(4);
             const auto [gp, gp_ms] = part(5);
-            std::printf("       compiles: compute shaders %u %.1f ms + variants %u %.1f ms, compute "
+            note("       compiles: compute shaders %u %.1f ms + variants %u %.1f ms, compute "
                         "pipelines %u %.1f ms; graphics shaders %u %.1f ms + variants %u %.1f ms, "
                         "graphics pipelines %u %.1f ms\n",
                         cs, cs_ms, cv, cv_ms, cp, cp_ms, gs, gs_ms, gv, gv_ms, gp, gp_ms);
@@ -471,7 +478,7 @@ void VideoOutDriver::Flip(const Request& req) {
         std::copy(std::begin(kind_ns), std::end(kind_ns), std::begin(last_kind_ns));
         std::copy(std::begin(kind_count), std::end(kind_count), std::begin(last_kind_count));
         if (stall) {
-            std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
+            note("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
                         static_cast<unsigned long long>(rf - last_rf), (trf - last_trf) / 1e6,
                         (twf - last_twf) / 1e6);
         }
@@ -483,7 +490,7 @@ void VideoOutDriver::Flip(const Request& req) {
                                     Gow3Stats::acquire_ns.load(), Gow3Stats::present_ns.load()};
         static u64 last_present[4], window_present[4];
         if (stall) {
-            std::printf("       presentation: frame waits %.1f ms, submit lock %.1f ms; swap thread "
+            note("       presentation: frame waits %.1f ms, submit lock %.1f ms; swap thread "
                         "acquire %.1f ms, present %.1f ms\n",
                         (present_now[0] - last_present[0]) / 1e6, (present_now[1] - last_present[1]) / 1e6,
                         (present_now[2] - last_present[2]) / 1e6, (present_now[3] - last_present[3]) / 1e6);
@@ -531,13 +538,13 @@ void VideoOutDriver::Flip(const Request& req) {
         const u64 image_bytes = Gow3Stats::image_upload_bytes.load();
         const u64 buffer_bytes = Gow3Stats::buffer_upload_bytes.load();
         if (stall) {
-            std::printf("       GPU thread on CPU %.1f ms; %llu images registered, "
+            note("       GPU thread on CPU %.1f ms; %llu images registered, "
                         "%.1f MB image uploads, %.1f MB buffer uploads\n",
                         (gpu_ns - last_gpu_ns) / 1e6,
                         static_cast<unsigned long long>(images - last_images),
                         (image_bytes - last_image_bytes) / 1e6,
                         (buffer_bytes - last_buffer_bytes) / 1e6);
-            std::printf("       %llu draws, %llu dispatches, %llu submissions; GPU thread user %.1f ms, "
+            note("       %llu draws, %llu dispatches, %llu submissions; GPU thread user %.1f ms, "
                         "kernel %.1f ms, %llu preempted, %llu waits\n",
                         static_cast<unsigned long long>(draws - last_draws),
                         static_cast<unsigned long long>(dispatches - last_dispatches),
@@ -546,12 +553,12 @@ void VideoOutDriver::Flip(const Request& req) {
                         static_cast<unsigned long long>(vol - last_vol));
         }
         if (stall) {
-            std::printf("       ms in: resident %.1f, protect %.1f, image create %.1f, "
+            note("       ms in: resident %.1f, protect %.1f, image create %.1f, "
                         "image refresh %.1f, staging %.1f, waiting for host copies %.1f\n",
                         (t_now[0] - last_t[0]) / 1e6, (t_now[1] - last_t[1]) / 1e6,
                         (t_now[2] - last_t[2]) / 1e6, (t_now[3] - last_t[3]) / 1e6,
                         (t_now[4] - last_t[4]) / 1e6, (t_now[5] - last_t[5]) / 1e6);
-            std::printf("       GPU thread page faults %llu (process %llu), protection faults %llu; "
+            note("       GPU thread page faults %llu (process %llu), protection faults %llu; "
                         "protect calls %llu (%llu pages), of which write-revoking %llu (%llu pages)\n",
                         static_cast<unsigned long long>(minflt - last_minflt),
                         static_cast<unsigned long long>(proc_flt - last_proc_flt),
@@ -567,12 +574,40 @@ void VideoOutDriver::Flip(const Request& req) {
         last_rp = rp;
         last_minflt = minflt;
         if (stall && copy_ns > last_copy_ns) {
-            std::printf("       guest copies %.1f MB in %.1f thread-ms, %.1f ms on CPU (kernel %.1f ms, "
+            note("       guest copies %.1f MB in %.1f thread-ms, %.1f ms on CPU (kernel %.1f ms, "
                         "%llu page faults in large copies) (%.2f GB/s per thread)\n",
                         (copy_bytes - last_copy_bytes) / 1e6, (copy_ns - last_copy_ns) / 1e6,
                         (copy_cpu - last_copy_cpu) / 1e6, (copy_sys - last_copy_sys) / 1e3,
                         static_cast<unsigned long long>(copy_flt - last_copy_flt),
                         double(copy_bytes - last_copy_bytes) / double(copy_ns - last_copy_ns));
+        }
+#ifdef GOW3_UWP
+        {
+            const auto [busy, drained] = presenter->GetRasterizer().DrawPipeCycles();
+            const u64 tsc = __rdtsc(), lock_ns = Common::BlockingLock::waited_ns.load(),
+                      arenas_ns = Gow3Stats::t_arenas.load(), room_ns = Gow3Stats::t_make_room.load();
+            static u64 last_busy, last_drained, last_tsc, last_lock, last_arenas, last_room;
+            if (stall && tsc != last_tsc) {
+                const double ms = frame_ms / double(tsc - last_tsc);
+                note("       draw recording thread busy %.1f ms, GPU thread waited for it %.1f ms; page locks: "
+                     "%.1f ms of waiting (all threads); guest buffers made %.1f ms, room made for them %.1f ms\n",
+                     (busy - last_busy) * ms, (drained - last_drained) * ms, (lock_ns - last_lock) / 1e6,
+                     (arenas_ns - last_arenas) / 1e6, (room_ns - last_room) / 1e6);
+            }
+            last_busy = busy;
+            last_drained = drained;
+            last_tsc = tsc;
+            last_lock = lock_ns;
+            last_arenas = arenas_ns;
+            last_room = room_ns;
+        }
+#endif
+        if (stall) {
+            longest.emplace_back(frame_ms, std::move(text));
+            std::ranges::sort(longest, std::greater{}, &std::pair<double, std::string>::first);
+            if (longest.size() > 10) {
+                longest.pop_back();
+            }
         }
         last_copy_ns = copy_ns;
         last_copy_cpu = copy_cpu;
@@ -596,6 +631,10 @@ void VideoOutDriver::Flip(const Request& req) {
         ++frames;
         const double window = std::chrono::duration<double>(now - window_start).count();
         if (window >= 5.0) {
+            for (const auto& [ms, lines] : longest) {
+                std::fputs(lines.c_str(), stdout);
+            }
+            longest.clear();
             const u32 compiles = Vulkan::g_gow3_compiles.exchange(0);
             const u64 compile_ns = Vulkan::g_gow3_compile_ns.exchange(0);
             const double capture_ms = Vulkan::g_gow3_capture_ns.exchange(0) / 1e6;
@@ -706,12 +745,33 @@ void VideoOutDriver::Flip(const Request& req) {
                             "%u frames over 1.5x median\n",
                             median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
                             sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+                const auto over = [&](double limit) {
+                    return static_cast<unsigned>(sorted.end() - std::ranges::upper_bound(sorted, limit));
+                };
+                std::printf("Frame times: p95 %.1f ms, p99.9 %.1f ms; %zu frames, over 50 ms: %u, 66: %u, "
+                            "80: %u, 100: %u, 150: %u\n",
+                            sorted[std::min(sorted.size() - 1, sorted.size() * 95 / 100)],
+                            sorted[std::min(sorted.size() - 1, sorted.size() * 999 / 1000)], sorted.size(),
+                            over(50), over(66), over(80), over(100), over(150));
+#ifdef GOW3_UWP
+                static unsigned long long lock_waits, lock_ns;
+                const auto waits_now = Common::BlockingLock::waits.load(), ns_now = Common::BlockingLock::waited_ns.load();
+                std::printf("Page locks: %llu waits of %.0f ms in all, the longest %.1f ms\n", waits_now - lock_waits,
+                            (ns_now - lock_ns) / 1e6, Common::BlockingLock::longest_ns.exchange(0) / 1e6);
+                lock_waits = waits_now;
+                lock_ns = ns_now;
+                static u64 arenas_ns, room_ns;
+                const u64 arenas_now = Gow3Stats::t_arenas.load(), room_now = Gow3Stats::t_make_room.load();
+                std::printf("Guest buffers: %.0f ms making them, %.0f ms making room\n", (arenas_now - arenas_ns) / 1e6,
+                            (room_now - room_ns) / 1e6);
+                arenas_ns = arenas_now;
+                room_ns = room_now;
+#endif
             }
             intervals.clear();
             window_start = now;
             frames = 0;
             worst_ms = 0;
-            stalls_shown = 0;
             std::fill(std::begin(last_wait) + 1, std::begin(last_wait) + 6, 0);
         }
     }

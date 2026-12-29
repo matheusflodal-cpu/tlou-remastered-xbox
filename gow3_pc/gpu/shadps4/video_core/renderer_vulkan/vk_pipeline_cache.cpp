@@ -12,6 +12,7 @@
 #include <ranges>
 #include <string>
 #include <unordered_set>
+#include "common/spin_lock.h"
 #include "gow3_threads.h"
 
 #include "common/hash.h"
@@ -100,7 +101,7 @@ void FinishBuild(AsyncGraphicsCompilation& build) noexcept {
         build.ready = build.pipeline.get();
     }
     build.done.store(true, std::memory_order_release);
-    build.done.notify_all();
+    Common::WakeWaiting(build.done);
 }
 struct FinishOnExit {
     AsyncGraphicsCompilation& build;
@@ -1332,7 +1333,7 @@ std::span<const Shader::Info* const> PipelineCache::PendingStages(const void* bu
 const GraphicsPipeline* PipelineCache::WaitPending(const void* build) {
     auto& b = *static_cast<const AsyncGraphicsCompilation*>(build);
     while (!b.done.load(std::memory_order_acquire)) {
-        b.done.wait(false, std::memory_order_acquire);
+        Common::WaitWhile(b.done, false);
     }
     return b.ready;
 }

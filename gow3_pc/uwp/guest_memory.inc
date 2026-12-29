@@ -8,7 +8,7 @@
  * UWP host mappings. Physical pages are backed only when touched. Single mappings
  * use private memory; a live physical alias promotes that page to a small section.
  * Unmapped direct-page contents survive in a bounded-to-touched-pages snapshot. */
-typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct,waiters; } UwpPhysical;
+typedef struct { uintptr_t owner; unsigned char *saved; HANDLE section; unsigned references,frame,evicted,version; uint64_t hash,stored; unsigned char pinned,disk,hash_valid,returns,busy,direct,waiters,ahead; } UwpPhysical;
 typedef struct { uintptr_t address; uint64_t physical; int mapped, kind, pageable, split, committed, isolated, placed, copied; unsigned view_mask; int protection[4]; } UwpPage;
 static UwpPhysical *uwp_physical;
 static UwpPage *uwp_pages;
@@ -16,37 +16,48 @@ static size_t uwp_count,uwp_capacity;
 static SRWLOCK uwp_commit_lock=SRWLOCK_INIT;
 /* One lock for all of the game's memory: how long threads wait for it and how long it is held alone
  * (uwp_swap_report). Taken at once, it costs a try and the clock. */
-static uint64_t uwp_lock_waits[2],uwp_lock_wait_ticks[2],uwp_lock_takes,uwp_lock_held,uwp_lock_held_max,uwp_lock_from;
+enum { UWP_FOR_OTHER, UWP_FOR_FAULT, UWP_FOR_PROTECT, UWP_FOR_READ, UWP_FOR_WRITE, UWP_FOR_PAGER, UWP_REASONS };
+static uint64_t uwp_lock_waits[2],uwp_lock_wait_ticks[2],uwp_lock_wait_max[2],uwp_lock_from;
+static uint64_t uwp_lock_takes[UWP_REASONS],uwp_lock_held[UWP_REASONS],uwp_lock_held_max[UWP_REASONS];
+static int uwp_lock_why;
 static uint64_t uwp_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (uint64_t)t.QuadPart; }
 static void uwp_lock_held_for(void) {
     const uint64_t held=uwp_ticks()-uwp_lock_from;
-    uwp_lock_held+=held;
-    if(held>uwp_lock_held_max) uwp_lock_held_max=held;
+    uwp_lock_held[uwp_lock_why]+=held;
+    if(held>uwp_lock_held_max[uwp_lock_why]) uwp_lock_held_max[uwp_lock_why]=held;
 }
-static void uwp_lock(void) {
+static void uwp_lock_waited(int shared,uint64_t start) {
+    const uint64_t ticks=uwp_ticks()-start;
+    __atomic_fetch_add(&uwp_lock_wait_ticks[shared],ticks,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&uwp_lock_waits[shared],1,__ATOMIC_RELAXED);
+    uint64_t max=__atomic_load_n(&uwp_lock_wait_max[shared],__ATOMIC_RELAXED);
+    while(ticks>max && !__atomic_compare_exchange_n(&uwp_lock_wait_max[shared],&max,ticks,1,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) {}
+}
+static void uwp_lock_for(int why) {
     if(!TryAcquireSRWLockExclusive(&uwp_commit_lock)) {
         const uint64_t start=uwp_ticks();
         AcquireSRWLockExclusive(&uwp_commit_lock);
-        __atomic_fetch_add(&uwp_lock_wait_ticks[0],uwp_ticks()-start,__ATOMIC_RELAXED);
-        __atomic_fetch_add(&uwp_lock_waits[0],1,__ATOMIC_RELAXED);
+        uwp_lock_waited(0,start);
     }
-    ++uwp_lock_takes;
+    uwp_lock_why=why;
+    ++uwp_lock_takes[why];
     uwp_lock_from=uwp_ticks();
 }
+static void uwp_lock(void) { uwp_lock_for(UWP_FOR_OTHER); }
 static void uwp_unlock(void) { uwp_lock_held_for(); ReleaseSRWLockExclusive(&uwp_commit_lock); }
 static void uwp_lock_shared(void) {
     if(TryAcquireSRWLockShared(&uwp_commit_lock)) return;
     const uint64_t start=uwp_ticks();
     AcquireSRWLockShared(&uwp_commit_lock);
-    __atomic_fetch_add(&uwp_lock_wait_ticks[1],uwp_ticks()-start,__ATOMIC_RELAXED);
-    __atomic_fetch_add(&uwp_lock_waits[1],1,__ATOMIC_RELAXED);
+    uwp_lock_waited(1,start);
 }
 static void uwp_unlock_shared(void) { ReleaseSRWLockShared(&uwp_commit_lock); }
 /* The common changes with the lock shared and one of these per page, and the disk without it: a frame of the
  * game changes the protection of thousands of pages, and every thread waited for each other's system calls
  * (45 ms of a slow frame, seven times those of a quick one for the same number of changes).
  * GOW3_MEMORY_LOCK=0: all of it alone, as before. */
-static SRWLOCK uwp_write_windows[64];
+static SRWLOCK uwp_write_windows[256];
+static SRWLOCK *uwp_window(uintptr_t address) { const uintptr_t n=address/PAGE; return &uwp_write_windows[(n^(n>>8))%256]; }
 static int uwp_lock_parts(void) {
     static int on=-1;
     if(on<0) { const char *env=getenv("GOW3_MEMORY_LOCK"); on=!(env && *env=='0'); }
@@ -191,9 +202,30 @@ static void uwp_commit_around(uintptr_t address) {
         if(page->mapped && page->kind==1 && !page->committed) uwp_commit(page);
     }
 }
+/* Most faults are writes the GPU's tracking waits for: nothing to do here, and no need for the lock alone.
+ * The page's window lock: a change of protection under way is over, both on the page and in the books. */
+static int uwp_fault_is_not_ours(uintptr_t address,int access,int guest_code) {
+    int not_ours=0;
+    uwp_lock_shared();
+    const UwpPage *page=uwp_page(address);
+    if(!page || !page->mapped || (page->kind!=1&&page->kind!=3&&page->kind!=4)) not_ours=1;
+    else {
+        const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+        if(!physical->busy && (!guest_code || physical->pinned)) {
+            SRWLOCK *window=uwp_window(address);
+            AcquireSRWLockShared(window);
+            const int wanted=page->protection[(address-page->address)/4096];
+            ReleaseSRWLockShared(window);
+            not_ours=!(access==1 ? (wanted&PROT_WRITE) : access==8 ? (wanted&PROT_EXEC) : (wanted&(PROT_READ|PROT_WRITE|PROT_EXEC)));
+        }
+    }
+    uwp_unlock_shared();
+    return not_ours;
+}
 int runtime_memory_handle_commit_fault_at(uintptr_t address,int access,int guest_code) {
     read_lock();
-    uwp_lock();
+    if(uwp_lock_parts() && uwp_fault_is_not_ours(address,access,guest_code)) { read_unlock(); return 0; }
+    uwp_lock_for(UWP_FOR_FAULT);
     UwpPage *page=uwp_page(address);
     int handled=0;
     if(page && page->mapped && (page->kind==1||page->kind==3||page->kind==4)) {
@@ -350,12 +382,14 @@ static int host_unmap(uintptr_t address,uint64_t size) {
 // take one query and one protection change: the GPU's page tracking unprotects 256 KiB windows here
 // under the commit lock, and page by page the Series X kept guest threads waiting on that lock for
 // hundreds of milliseconds per stall (toggle bit 62: page by page, as before).
-static int uwp_protect_fits(const UwpPage *page) {
-    return (page->kind==1||page->kind==2) && !uwp_physical[page->physical/PAGE].busy;
+/* A private or section page must stay readable, since others may be reading it with the lock shared too; one
+ * of the window is read through the alias. */
+static int uwp_protect_fits(const UwpPage *page,int prot) {
+    if(uwp_physical[page->physical/PAGE].busy) return 0;
+    return page->kind==3 || page->kind==4 || ((page->kind==1||page->kind==2) && (prot&PROT_READ));
 }
-/* With the lock shared, up to the first page that needs it alone: its address. Only changes that leave the
- * page readable, since others may be reading it with the lock shared too. The tracked value is written after
- * the page allows it. */
+/* With the lock shared, up to the first page that needs it alone: its address. The tracked value is written
+ * after the page allows it. */
 static uintptr_t uwp_protect_shared(uintptr_t at,uintptr_t last,int prot,int *result) {
     uwp_lock_shared();
     size_t i=uwp_index(at&~(uintptr_t)(PAGE-1));
@@ -365,10 +399,21 @@ static uintptr_t uwp_protect_shared(uintptr_t at,uintptr_t last,int prot,int *re
         if(i==uwp_count) { at=last; break; }
         UwpPage *page=&uwp_pages[i];
         if(page->address!=base || !page->mapped) { at=end; continue; }
-        if(!uwp_protect_fits(page)) break;
-        SRWLOCK *window=&uwp_write_windows[(base/PAGE)%64];
+        if(!uwp_protect_fits(page,prot)) break;
+        SRWLOCK *window=uwp_window(base);
         DWORD old;
         AcquireSRWLockExclusive(window);
+        if(page->kind==3 || page->kind==4) {
+            // Each 4 KiB is a view of its own. One mapped read-only must be mapped again to be writable: alone.
+            for(;at<end;at+=4096) {
+                const unsigned index=(unsigned)((at-base)/4096);
+                if((page->view_mask&(1u<<index)) && !VirtualProtect((void *)at,4096,win_prot(prot),&old)) break;
+                __atomic_store_n(&page->protection[index],prot,__ATOMIC_RELEASE);
+            }
+            ReleaseSRWLockExclusive(window);
+            if(at<end) break;
+            continue;
+        }
         if((page->kind==2 || page->committed) && !VirtualProtect((void *)at,end-at,uwp_page_prot(page,prot),&old)) *result=-1;
         else for(uintptr_t sub=at;sub<end;sub+=4096) __atomic_store_n(&page->protection[(sub-base)/4096],prot,__ATOMIC_RELEASE);
         ReleaseSRWLockExclusive(window);
@@ -378,16 +423,20 @@ static uintptr_t uwp_protect_shared(uintptr_t at,uintptr_t last,int prot,int *re
     uwp_unlock_shared();
     return at;
 }
-/* With the lock alone; back at the first page that does not need that, if `share`. */
+/* With the lock alone; back at the first page that does not need that, if `share` (after a view that was
+ * mapped again, the next page's probably has to be too). */
 static uintptr_t uwp_protect_alone(uintptr_t at,uintptr_t last,int prot,int share,int *result) {
-    uwp_lock();
-    for(int first=1;at<last;first=0) {
+    uwp_lock_for(UWP_FOR_PROTECT);
+    for(int stay=1;at<last;) {
         UwpPage *page=uwp_page(at); if(!page||!page->mapped) { at+=4096; continue; }
+        if(share && !stay && at==page->address && uwp_protect_fits(page,prot)) break;
         if(page->kind==3||page->kind==4) {
-            if(!uwp_swap_protect(page,(unsigned)((at-page->address)/4096),prot)) { *result=-1; break; }
+            int remapped=0;
+            if(!uwp_swap_protect(page,(unsigned)((at-page->address)/4096),prot,&remapped)) { *result=-1; break; }
+            stay=(at==page->address ? 0 : stay)|remapped;
             at+=4096; continue;
         }
-        if(share && !first && uwp_protect_fits(page)) break;
+        stay=0;
         if(prot&PROT_WRITE) uwp_swap_touched(&uwp_physical[page->physical/PAGE]);
         uintptr_t end=page->address+PAGE<last ? page->address+PAGE : last;
         MEMORY_BASIC_INFORMATION info; DWORD old;
@@ -401,7 +450,7 @@ static uintptr_t uwp_protect_alone(uintptr_t at,uintptr_t last,int prot,int shar
 }
 static int host_protect(uintptr_t address,uint64_t size,int prot) {
     int result=0;
-    const int share=uwp_lock_parts() && (prot&PROT_READ) && !(prot&PROT_EXEC);
+    const int share=uwp_lock_parts() && !(prot&PROT_EXEC);
     const uintptr_t last=(address+size+4095)&~(uintptr_t)4095;
     for(uintptr_t at=address&~(uintptr_t)4095;at<last && !result;) {
         if(share) at=uwp_protect_shared(at,last,prot,&result);
@@ -443,7 +492,7 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
         if(physical->disk && !physical->section) {
             if(!physical->frame) {
                 // A page whose small ranges are read again and again (streamed every frame) belongs in the window.
-                if(size<4096 || done || (size<=PAGE && __atomic_load_n(&physical->direct,__ATOMIC_RELAXED)>=2)) break;
+                if(size<4096 || done || physical->busy==UWP_LOADING || (size<=PAGE && __atomic_load_n(&physical->direct,__ATOMIC_RELAXED)>=2)) break;
                 unsigned char *bounce=uwp_read_bounce();
                 if(!bounce) break;
                 uint64_t pages=1;
@@ -451,21 +500,21 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
                     const UwpPage *next=uwp_page(page->address+pages*PAGE);
                     if(!next||!next->mapped||next->physical!=page->physical+pages*PAGE) break;
                     const UwpPhysical *q=&uwp_physical[next->physical/PAGE];
-                    if(!q->disk||q->section||q->frame) break;
+                    if(!q->disk||q->section||q->frame||q->busy) break;
                     ++pages;
                 }
                 const uint64_t first=page->physical;
                 if(uwp_lock_parts()) {
                     // Not with the lock: who wants it alone waits for its readers, and all others behind him.
                     // The caller's hold on the region table keeps the pages; one used meanwhile is read again.
-                    UwpPhysical seen[UWP_READ_RUN];
-                    memcpy(seen,&uwp_physical[first/PAGE],pages*sizeof(*seen));
+                    unsigned seen[UWP_READ_RUN];
+                    for(uint64_t i=0;i<pages;++i) seen[i]=uwp_physical[first/PAGE+i].version;
                     uwp_unlock_shared();
                     int good=uwp_swap_read(first,bounce,pages*PAGE);
                     uwp_lock_shared();
                     for(uint64_t i=0;i<pages;++i) {
                         const UwpPhysical *q=&uwp_physical[first/PAGE+i];
-                        if(!q->disk||q->section||q->frame||q->busy||q->evicted!=seen[i].evicted||q->stored!=seen[i].stored) good=0;
+                        if(!q->disk||q->section||q->frame||q->busy||q->version!=seen[i]) good=0;
                     }
                     if(!good) break;
                 } else if(!uwp_swap_read(first,bounce,pages*PAGE)) break;
@@ -476,9 +525,11 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
                 if(size<=PAGE) __atomic_fetch_add((unsigned char *)&physical->direct,1,__ATOMIC_RELAXED);
                 break;
             }
+            uwp_swap_ahead_hit(&uwp_physical[page->physical/PAGE]);
             memcpy(dest+done,uwp_swap_alias+(physical->frame-1)*PAGE+offset,n);
+        } else if(page->kind==1 && !page->committed) {
+            if(physical->saved) memcpy(dest+done,physical->saved+offset,n); else memset(dest+done,0,n);
         } else {
-            if(page->kind==1 && !page->committed) break;
             int hidden=0;
             for(uint64_t i=offset/4096;i<=(offset+n-1)/4096;++i) hidden|=!page->protection[i];
             if(hidden) break;
@@ -489,18 +540,24 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
     uwp_unlock_shared();
     return done;
 }
+#define UWP_ALONE_RUN 4 /* pages read or written with the lock alone before the others get a turn */
 static int uwp_backing_read(uintptr_t address,void *dest,uint64_t size) {
+again:
     for(uint64_t done;(done=uwp_backing_read_shared(address,dest,size));) {
         if(done==size) return 1;
         address+=done; dest=(unsigned char *)dest+done; size-=done;
     }
-    uwp_lock();
+    uwp_lock_for(UWP_FOR_READ);
     int result=1;
-    while(size) {
+    for(unsigned pages=0;size;++pages) {
         UwpPage *page=uwp_page(address);
         if(!page||!page->mapped) { result=0; break; }
         uint64_t offset=address-page->address,n=PAGE-offset; if(n>size) n=size;
         UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+        if(pages && uwp_lock_parts() && (pages==UWP_ALONE_RUN || (physical->disk && !physical->section && !physical->frame))) {
+            uwp_unlock();
+            goto again;
+        }
         if(physical->disk && !physical->section) memcpy(dest,uwp_swap_bytes(page->physical)+offset,n);
         else if(page->kind==1 && !page->committed) {
             if(physical->saved) memcpy(dest,physical->saved+offset,n); else memset(dest,0,n);
@@ -527,10 +584,19 @@ static int uwp_backing_write_small(uintptr_t address,const void *source,uint64_t
     int done=0;
     uwp_lock_shared();
     const UwpPage *page=uwp_page(address);
-    if(page && page->mapped && page->kind==1 && page->committed) {
+    if(page && page->mapped && (page->kind==3||page->kind==4) && uwp_lock_parts() && (size==4||size==8) && !(address&(size-1))) {
+        // A page of the window, whatever its views allow: one store that no reader sees half done.
+        const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
+        if(physical->disk && !physical->section && !physical->busy && physical->frame && !physical->hash_valid) {
+            unsigned char *at=uwp_swap_alias+(physical->frame-1)*PAGE+(address-page->address);
+            if(size==8) { uint64_t value; memcpy(&value,source,8); __atomic_store_n((uint64_t *)at,value,__ATOMIC_RELEASE); }
+            else { uint32_t value; memcpy(&value,source,4); __atomic_store_n((uint32_t *)at,value,__ATOMIC_RELEASE); }
+            done=1;
+        }
+    } else if(page && page->mapped && page->kind==1 && page->committed) {
         const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         if(!physical->disk && !physical->section && !physical->busy) {
-            SRWLOCK *window=&uwp_write_windows[(address/PAGE)%64];
+            SRWLOCK *window=uwp_window(address);
             AcquireSRWLockExclusive(window);
             MEMORY_BASIC_INFORMATION info; DWORD old;
             if(VirtualQuery((void *)subpage,&info,sizeof(info)) && info.State==MEM_COMMIT) {
@@ -560,7 +626,7 @@ static uint64_t uwp_backing_write_shared(uintptr_t address,const unsigned char *
         if(!page || !page->mapped || page->kind!=1 || !page->committed) break;
         const UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
         if(physical->disk || physical->section || physical->busy) break;
-        SRWLOCK *window=&uwp_write_windows[(at/PAGE)%64];
+        SRWLOCK *window=uwp_window(at);
         MEMORY_BASIC_INFORMATION info; DWORD old;
         AcquireSRWLockExclusive(window);
         if(!VirtualQuery((void *)subpage,&info,sizeof(info)) || info.State!=MEM_COMMIT) failed=1;
@@ -580,14 +646,16 @@ static uint64_t uwp_backing_write_shared(uintptr_t address,const unsigned char *
 }
 static int uwp_backing_write(uintptr_t address,const void *source,uint64_t size) {
     if(uwp_backing_write_small(address,source,size)) return 1;
+again:
     if(size>64 && uwp_lock_parts()) {
         const uint64_t done=uwp_backing_write_shared(address,source,size);
         if(done==size) return 1;
         address+=done; source=(const unsigned char *)source+done; size-=done;
     }
-    uwp_lock();
+    uwp_lock_for(UWP_FOR_WRITE);
     int result=1;
-    while(size) {
+    for(unsigned pages=0;size;++pages) {
+        if(pages==UWP_ALONE_RUN && uwp_lock_parts()) { uwp_unlock(); goto again; }
         UwpPage *page=uwp_page(address);
         if(!page||!page->mapped) { result=0; break; }
         uint64_t offset=address-page->address,n=PAGE-offset; if(n>size) n=size;

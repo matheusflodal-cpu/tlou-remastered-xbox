@@ -11,6 +11,7 @@
 #include <thread>
 #include <x86intrin.h>
 
+#include "common/spin_lock.h"
 #include "common/thread.h"
 #include "common/types.h"
 
@@ -34,7 +35,7 @@ public:
         if (thread.joinable()) {
             thread.request_stop();
             posted.fetch_add(1, std::memory_order_seq_cst);
-            posted.notify_one();
+            Common::WakeWaiting(posted);
         }
     }
 
@@ -59,7 +60,7 @@ public:
         active = true;
         posted.fetch_add(1, std::memory_order_seq_cst);
         if (sleeping.load(std::memory_order_seq_cst)) {
-            posted.notify_one();
+            Common::WakeWaiting(posted);
         }
     }
 
@@ -97,7 +98,7 @@ private:
                 __builtin_ia32_pause();
                 if (!(spins & 255) && std::chrono::steady_clock::now() >= spin_until) {
                     sleeping.store(true, std::memory_order_seq_cst);
-                    posted.wait(seen, std::memory_order_seq_cst);
+                    Common::WaitWhile(posted, seen);
                     sleeping.store(false, std::memory_order_relaxed);
                 }
                 now = posted.load(std::memory_order_acquire);

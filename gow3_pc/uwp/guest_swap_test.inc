@@ -86,12 +86,16 @@ static void *uwp_swap_test_ranges(void *opaque) {
         const uint64_t at=(seed>>4)%(span-40000), size=65+(seed>>9)%39000;
         for(uint64_t i=0;i<size;i+=97) mine[at+i]=(unsigned char)(seed+i);
         const uintptr_t page=(c->base+at)&~(uintptr_t)4095;
-        read_lock(); const int bad=host_protect(page,size,PROT_READ); read_unlock();
+        read_lock(); const int bad=host_protect(page,size,(seed>>28)&3 ? PROT_READ : 0); read_unlock();
         if(bad) c->error=2;
         else if(!runtime_memory_write_backing(c->base+at,mine+at,size)) c->error=3;
         else if(!runtime_memory_read_backing(c->base+at,seen,size) || memcmp(seen,mine+at,size)) c->error=4;
         read_lock(); const int worse=host_protect(page,size,PROT_READ|PROT_WRITE); read_unlock();
         if(worse) c->error=5;
+        // A fence's store, behind the protections or not, and the same page once more by the game.
+        const uint64_t word=(at+64)&~(uint64_t)7; const uint64_t value=((uint64_t)seed<<32)|c->slot;
+        memcpy(mine+word,&value,8);
+        if(!runtime_memory_write_backing(c->base+word,&value,8) || *(volatile uint64_t *)(c->base+word)!=value) c->error=8;
         mine[at]^=255; *(volatile unsigned char *)(c->base+at)=mine[at];
         if((c->rounds&15)==0 && !c->error &&
            (!runtime_memory_read_backing(c->base,seen,span) || memcmp(seen,mine,span))) c->error=6;

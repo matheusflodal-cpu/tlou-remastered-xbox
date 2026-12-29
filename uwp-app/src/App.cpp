@@ -55,9 +55,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.75 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.76 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -1006,6 +1006,7 @@ private:
             case Item::MotionBlur: v.items.push_back({L"Motion blur", OnOff(settings.motion_blur)}); break;
             case Item::ContactShadows: v.items.push_back({L"Align contact shadows", OnOff(settings.quarter_depth)}); break;
             case Item::NewPaths: v.items.push_back({L"Shorter waits (new, off if it freezes)", OnOff(settings.new_paths)}); break;
+            case Item::Limit30: v.items.push_back({L"Limit to 30 FPS", OnOff(settings.limit_30)}); break;
             case Item::LightTextures:
                 v.items.push_back({L"Lighter textures (less memory)",
                                    settings.light_textures == 0 ? L"Off" : settings.light_textures == 1 ? L"Medium" : L"Strong"});
@@ -1093,6 +1094,7 @@ private:
         case Item::MotionBlur: settings.motion_blur = !settings.motion_blur; break;
         case Item::ContactShadows: settings.quarter_depth = !settings.quarter_depth; break;
         case Item::NewPaths: settings.new_paths = !settings.new_paths; break;
+        case Item::Limit30: settings.limit_30 = !settings.limit_30; break;
         case Item::LightTextures: settings.light_textures = (settings.light_textures + direction + 3) % 3; break;
         case Item::BackgroundShaders: settings.background_shaders = !settings.background_shaders; break;
         case Item::DrawPipe: settings.draw_pipe = !settings.draw_pipe; break;

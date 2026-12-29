@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdlib>
+#include "common/spin_lock.h"
 #include "gow3_own_core.h"
 #include "gow3_threads.h"
 #include "gow3_profiler.h"
@@ -45,7 +46,7 @@ public:
         thread.request_stop();
         published.fetch_add(0, std::memory_order_seq_cst);
         wake.fetch_add(1, std::memory_order_seq_cst);
-        wake.notify_one();
+        Common::WakeWaiting(wake);
     }
 
     /// True on the draw recording thread.
@@ -86,7 +87,7 @@ public:
         ++packets;
         if (sleeping.load(std::memory_order_seq_cst)) {
             wake.fetch_add(1, std::memory_order_seq_cst);
-            wake.notify_one();
+            Common::WakeWaiting(wake);
         }
     }
 
@@ -215,7 +216,7 @@ private:
                         sleeping.store(true, std::memory_order_seq_cst);
                         if (published.load(std::memory_order_seq_cst) == at &&
                             !stop.stop_requested()) {
-                            wake.wait(seen, std::memory_order_seq_cst);
+                            Common::WaitWhile(wake, seen);
                         }
                         sleeping.store(false, std::memory_order_relaxed);
                     }

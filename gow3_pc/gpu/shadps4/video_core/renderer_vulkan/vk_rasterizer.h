@@ -136,6 +136,12 @@ public:
     [[nodiscard]] u64 DrawPipeHead() const {
         return draw_pipe ? draw_pipe->Head() : 0;
     }
+    /// Time stamp cycles so far: the recording thread's work, this thread's waits for it (statistics).
+    [[nodiscard]] std::pair<u64, u64> DrawPipeCycles() const {
+        return draw_pipe ? std::pair{draw_pipe->busy_cycles.load(std::memory_order_relaxed),
+                                     draw_pipe->drain_cycles}
+                         : std::pair<u64, u64>{};
+    }
     [[nodiscard]] bool DrawPipeReached(u64 position) const {
         return !draw_pipe || draw_pipe->Reached(position);
     }

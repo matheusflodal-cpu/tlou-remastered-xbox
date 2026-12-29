@@ -134,6 +134,7 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
         return existing;
     }
 
+    Gow3Stats::Timer timer{Gow3Stats::t_arenas};
     // Every arena the request touches becomes part of the new one, whole.
     std::set<const Buffer*> previous;
     for (bool grown = true; grown;) {
@@ -407,25 +408,59 @@ void BufferCache::MakeRoom(u64 size) {
     if (free_bytes >= wanted) {
         return;
     }
+    Gow3Stats::Timer timer{Gow3Stats::t_make_room};
+    const auto start = std::chrono::steady_clock::now();
     // Replaced arenas wait for the GPU; those the current draw may still name have no tick yet.
-    u64 waiting = 0;
-    for (const auto& [arena, tick] : retired_arenas) {
-        waiting += tick ? arena->size_bytes : 0;
-    }
-    if (waiting) {
-        scheduler.Finish();
+    const auto free_done = [&] {
+        u64 freed = 0;
         std::erase_if(retired_arenas, [&](const auto& retired) {
             if (!retired.second || !scheduler.IsFree(retired.second)) {
                 return false;
             }
+            freed += retired.first->size_bytes;
             arenas.remove_if([&](const Buffer& candidate) { return &candidate == retired.first; });
             return true;
         });
         ArenaFreer::Get().Finish();
         free_bytes = runtime_memory_app_free();
+        return freed;
+    };
+    const u64 had = free_bytes;
+    u64 freed = free_done();
+    if (free_bytes < wanted) {
+        // Only as far into the GPU's work as it takes: all of it stopped this thread for whole frames.
+        std::vector<std::pair<u64, u64>> waiting;
+        for (const auto& [arena, tick] : retired_arenas) {
+            if (tick) {
+                waiting.emplace_back(tick, arena->size_bytes);
+            }
+        }
+        std::ranges::sort(waiting);
+        u64 tick = 0, expected = free_bytes;
+        for (const auto& [at, bytes] : waiting) {
+            tick = at;
+            expected += bytes;
+            if (expected >= wanted) {
+                break;
+            }
+        }
+        if (tick) {
+            scheduler.Wait(tick);
+            freed += free_done();
+        }
     }
+    const u64 left = free_bytes;
     if (free_bytes < wanted) {
         runtime_memory_page_out(wanted - free_bytes);
+    }
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (ms >= 10.0) {
+        std::printf("GPU: %.0f ms to make room for a guest buffer of %llu MiB: %llu MiB left, %llu MiB of "
+                    "replaced ones freed, %llu MiB of the game's memory paged out\n",
+                    ms, static_cast<unsigned long long>(size >> 20), static_cast<unsigned long long>(had >> 20),
+                    static_cast<unsigned long long>(freed >> 20),
+                    static_cast<unsigned long long>(left < wanted ? (wanted - left) >> 20 : 0));
     }
 }
 
@@ -458,6 +493,9 @@ void BufferCache::ReleaseUnusedArenas() {
     // An arena repeats guest memory: without GPU-written bytes the next use only uploads it again.
     const u64 free_bytes = runtime_memory_app_free();
     const u32 max_age = free_bytes < 200_MB ? 2 : free_bytes < 320_MB ? 4 : free_bytes < 600_MB ? 10 : 30;
+    // Splitting copies what stays and most came back together within the minute (23 of 32, for 656 MiB
+    // freed and 772 copied): only what lay idle for long, unless memory is really short.
+    const u32 split_age = free_bytes < 200_MB ? 2 : free_bytes < 320_MB ? 8 : free_bytes < 600_MB ? 30 : 60;
     std::set<const Buffer*> seen;
     for (const auto& [arena, tick] : retired_arenas) {
         seen.insert(arena);
@@ -488,8 +526,9 @@ void BufferCache::ReleaseUnusedArenas() {
         released += size;
         ++count;
     }
-    // One a sweep, the biggest that can be: its pages in use are held twice until the GPU is done.
-    std::vector<const Buffer*> partly_idle;
+    // One a sweep, the one that gives most for the bytes it copies: its pages in use are held twice until
+    // the GPU is done.
+    std::vector<std::pair<s64, const Buffer*>> partly_idle;
     for (const Buffer& arena : arenas) {
         const u64 first_page = arena.cpu_addr >> arena_page_bits;
         const u64 end_page = (arena.cpu_addr + arena.size_bytes) >> arena_page_bits;
@@ -498,15 +537,15 @@ void BufferCache::ReleaseUnusedArenas() {
         }
         u64 idle = 0;
         for (u64 page = first_page; page < end_page; ++page) {
-            idle += stamped - dense_last_use[page] >= max_age;
+            idle += stamped - dense_last_use[page] >= split_age;
         }
         if (idle * arena_page_size >= 16_MB) {
-            partly_idle.push_back(&arena);
+            partly_idle.emplace_back(s64(idle) - s64(end_page - first_page - idle) / 2, &arena);
         }
     }
-    std::ranges::sort(partly_idle, std::greater{}, [](const Buffer* arena) { return arena->size_bytes; });
-    for (const Buffer* arena : partly_idle) {
-        if (SplitArena(*arena, stamped, max_age, free_bytes)) {
+    std::ranges::sort(partly_idle, std::greater{}, &std::pair<s64, const Buffer*>::first);
+    for (const auto& [gain, arena] : partly_idle) {
+        if (SplitArena(*arena, stamped, split_age, free_bytes)) {
             break;
         }
     }
