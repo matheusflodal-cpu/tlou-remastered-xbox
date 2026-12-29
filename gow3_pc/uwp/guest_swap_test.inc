@@ -203,7 +203,7 @@ static void *uwp_swap_test_tracked(void *opaque) {
     return NULL;
 }
 static int uwp_swap_test_tracked_threads(void) {
-    const uint64_t mapped=UINT64_C(2)<<20;
+    const uint64_t mapped=UINT64_C(4)<<20;
     int64_t physical=0; void *mapping=NULL;
     if(direct_allocate(INT64_C(3)<<30,(int64_t)POOL_SIZE,mapped,PAGE,3,&physical) ||
        direct_map(&mapping,mapped,0x33,0,physical,PAGE)) return 1;
