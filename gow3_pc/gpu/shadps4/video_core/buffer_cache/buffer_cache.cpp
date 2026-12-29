@@ -5126,6 +5126,29 @@ void PrintBufferStats() {
 }
 } // namespace
 
+// GOW3_KEEP_MODELS=0: as before 0.3.80, a range that changed once is copied for every draw for good, and so
+// is all that lies where the GPU or the runtime ever wrote.
+bool BufferCache::KeepModels() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_KEEP_MODELS");
+        return !(env && env[0] == '0');
+    }();
+    return enabled;
+}
+
+void BufferCache::DemoteStatic(StaticRange& range, u32 why, u32 now) {
+    // Kept for a while, it was right to; gone again at once, the next try is later.
+    if (range.uploaded) {
+        range.fails = s32(now - range.when) > 5000 ? 0 : std::min<u8>(range.fails + 1, 5);
+    }
+    range.demoted = true;
+    range.looked = false;
+    range.uploaded = false;
+    range.when = now + (why == Recent ? 2000u : 250u << range.fails);
+    ++static_demoted;
+    ++static_why[why];
+}
+
 // gow3 17 Oct 2026: the crowd skinning shader (cs 8f067540, ~1,500 dispatches a frame)
 // reads each character's mesh arrays (5 of 1-8 KB, never written after loading) as small read-only
 // buffers: the stream path copied them from guest memory on every bind, ~43 MB a frame at 4K and
@@ -5156,8 +5179,56 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
         }
         range = {.key = key};
     }
+    const VAddr page_lo = Common::AlignDown(device_addr, 4096);
+    const VAddr page_hi = Common::AlignUp(device_addr + size, 4096);
+    const bool keep_models = KeepModels();
+    bool again = false;
     if (range.demoted) {
-        return 0;
+        // The game loads other data where it changed before, and that may stay as it is for the rest of the
+        // level: two looks some time apart that find the same bytes give the range another chance.
+        if (!keep_models) {
+            return 0;
+        }
+        if (static_now_tick != tick) {
+            static_now_tick = tick;
+            static_now = Gow3Untracked::Now();
+        }
+        if (s32(static_now - range.when) < 0) {
+            return 0;
+        }
+        alignas(64) static thread_local std::array<u64, STREAM_THRESHOLD / 8 + 1> bytes;
+        const u64 words = (u64(size) + 7) / 8;
+        bytes[words - 1] = 0;
+        memory->CopySparseMemory(device_addr, reinterpret_cast<u8*>(bytes.data()), size);
+        u64 hash = size;
+        for (u64 i = 0; i < words; ++i) {
+            hash = std::rotl((hash ^ bytes[i]) * 0x9E3779B97F4A7C15ull, 29);
+        }
+        const u32 seen = u32(hash ^ (hash >> 32));
+        ++static_why[Looks];
+        const bool same = range.looked && range.hash == seen;
+        if (!same) {
+            if (range.looked) {
+                ++static_why[Changed];
+                range.fails = std::min<u8>(range.fails + 1, 5);
+            }
+            range.looked = true;
+            range.hash = seen;
+            range.when = static_now + (250u << range.fails);
+            return 0;
+        }
+        // Not all of a new area at once: each is an upload and a change of protection.
+        if (static_again_at != static_now) {
+            static_again_at = static_now;
+            static_again = 0;
+        }
+        if (++static_again > 32) {
+            range.when = static_now + 16;
+            return 0;
+        }
+        range.demoted = range.looked = range.uploaded = false;
+        range.ticks = 3;
+        again = true;
     }
     if (range.ticks >= 3) {
         range.last_tick = tick;
@@ -5170,7 +5241,7 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
             return 0;
         }
         if (Core::MemoryManager::KeptWritable(device_addr, size)) {
-            range.demoted = true;
+            DemoteStatic(range, Stacks, Gow3Untracked::Now());
             return 0;
         }
         ++static_promoted;
@@ -5180,18 +5251,41 @@ int BufferCache::UseArenaForStatic(VAddr device_addr, u32 size) {
     // and shared pages let the CPU write next to GPU bytes untracked) ever reached its 64 KiB
     // windows. Otherwise the arena copy could go stale where the stream path copied afresh
     // (17 Oct: the integrated GPU run stopped submitting frames with it).
-    const VAddr page_lo = Common::AlignDown(device_addr, 4096);
-    const VAddr page_hi = Common::AlignUp(device_addr + size, 4096);
-    if (Core::MemoryManager::BackingWritten(device_addr, size) ||
-        MayBeGpuWritten(page_lo, page_hi - page_lo)) {
+    if (keep_models) {
+        // Or none for two seconds, with no GPU data left on its pages: any later one shows in the count.
+        const u32 writes = Gow3Untracked::Writes(page_lo, page_hi - page_lo);
+        if (range.uploaded) {
+            if (writes != range.writes) {
+                DemoteStatic(range, Untracked, Gow3Untracked::Now());
+                return 0;
+            }
+        } else {
+            if (writes || again) {
+                const u32 why = Core::MemoryManager::KeptWritable(device_addr, size)          ? Stacks
+                                : !Gow3Untracked::Quiet(page_lo, page_hi - page_lo, 2000)     ? Recent
+                                : HoldsGpuData(page_lo, page_hi - page_lo)                    ? BesideGpuData
+                                : IsCpuWriteHot(page_lo, page_hi - page_lo)                   ? HotWindow
+                                                                                              : StaticCounts;
+                if (why != StaticCounts) {
+                    DemoteStatic(range, why, Gow3Untracked::Now());
+                    return 0;
+                }
+                // The arena may have missed such a write: from guest memory once more.
+                memory_tracker->MarkRegionAsCpuModified(page_lo, page_hi - page_lo);
+                ++static_why[Again];
+            }
+            range.writes = writes;
+            range.when = Gow3Untracked::Now();
+        }
+    } else if (Core::MemoryManager::BackingWritten(device_addr, size) ||
+               MayBeGpuWritten(page_lo, page_hi - page_lo)) {
         range.demoted = true;
         ++static_demoted;
         return 0;
     }
     const bool clean = range.uploaded;
     if (range.uploaded && memory_tracker->IsRegionCpuModified(device_addr, size)) {
-        range.demoted = true;
-        ++static_demoted;
+        DemoteStatic(range, ByGame, Gow3Untracked::Now());
         return 0;
     }
     range.uploaded = true;
@@ -5249,6 +5343,19 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                 stream_copies.clear();
             }
         }
+        LargeStreamCopy* large = nullptr;
+        if (size >= 1024 && !reuse && KeepModels()) {
+            large = &large_stream_copies[(key * 0x9E3779B97F4A7C15ull) >> (64 - LargeStreamCopyBits)];
+            const u32 writes = Gow3Untracked::Writes(device_addr, size);
+            if (large->key == key && large->tick == tick && large->epoch == epoch && large->writes == writes &&
+                large->wraps == stream_buffer.Wraps()) {
+                ++stream_reused;
+                stream_reused_bytes += size;
+                return {&stream_buffer, large->offset};
+            }
+            // (Its place in the stream buffer below; no tick until then.)
+            *large = {.key = key, .tick = ~0ull, .epoch = epoch, .writes = writes};
+        }
         ++stream_copied;
         stream_copied_bytes += size;
         static const bool stream_stats = [] {
@@ -5302,6 +5409,20 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                             std::size_t(std::ranges::count_if(static_ranges, [](const StaticRange& r) {
                                 return r.uploaded && !r.demoted;
                             })));
+                if (KeepModels()) {
+                    std::printf("Copied for every draw (5 s), new: %llu the game wrote, %llu written unseen, %llu "
+                                "beside GPU data, %llu so a moment ago, %llu stacks, %llu in busy windows; looked "
+                                "at again %llu, %llu had changed, %llu kept once more; %zu of all are copied\n",
+                                (unsigned long long)static_why[ByGame], (unsigned long long)static_why[Untracked],
+                                (unsigned long long)static_why[BesideGpuData], (unsigned long long)static_why[Recent],
+                                (unsigned long long)static_why[Stacks], (unsigned long long)static_why[HotWindow],
+                                (unsigned long long)static_why[Looks], (unsigned long long)static_why[Changed],
+                                (unsigned long long)static_why[Again],
+                                std::size_t(std::ranges::count_if(static_ranges, [](const StaticRange& r) {
+                                    return r.demoted;
+                                })));
+                    static_why = {};
+                }
                 std::fflush(stdout);
                 stream_copied = stream_copied_bytes = stream_reused = stream_reused_bytes = 0;
                 static_binds = static_bytes = static_promoted = static_demoted = 0;
@@ -5314,6 +5435,11 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             if (const auto offset = stream_buffer.Reserve(size, instance.UniformMinAlignment())) {
                 if (reuse) {
                     stream_copies[key] = {tick, epoch, stream_buffer.Wraps(), *offset};
+                }
+                if (large) {
+                    large->tick = tick;
+                    large->wraps = stream_buffer.Wraps();
+                    large->offset = *offset;
                 }
                 SmallGuestCopy({
                     .run = &RunGuestCopy,
@@ -5331,6 +5457,11 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         stream_buffer.Commit();
         if (reuse) {
             stream_copies[key] = {tick, epoch, stream_buffer.Wraps(), offset};
+        }
+        if (large) {
+            large->tick = tick;
+            large->wraps = stream_buffer.Wraps();
+            large->offset = offset;
         }
         return {&stream_buffer, offset};
     }

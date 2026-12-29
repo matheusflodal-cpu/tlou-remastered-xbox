@@ -2,6 +2,7 @@
 #include <tuple>
 #include "gow3_stage_time.h"
 #include "gow3_write_log.h"
+#include "gow3_untracked.h"
 // gow3: glue between the C loader and the vendored shadPS4 video core.
 #include "gow3_overlay.h"
 #include "gow3_png.h"
@@ -265,6 +266,7 @@ bool MemoryManager::BackingWritten(VAddr address, u64 size) {
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
     if (size) {
         const VAddr addr = reinterpret_cast<VAddr>(address);
+        Gow3Untracked::Note(addr, size);
         const u64 last = std::min<u64>((addr + size - 1) >> 16, BackingWindowBits - 1);
         for (u64 w = addr >> 16; w <= last; ++w) {
             auto& word = g_backing_windows[w >> 6];

@@ -12,6 +12,7 @@
 #include <string>
 
 #include "gow3_copy.h"
+#include "gow3_untracked.h"
 
 #include <array>
 #include <atomic>
@@ -472,6 +473,17 @@ private:
         u64 wraps;
         u64 offset;
     };
+    /// The same for ranges of 1 KiB and more, without a map (GOW3_KEEP_MODELS).
+    struct LargeStreamCopy {
+        u64 key = 0;
+        u64 tick = 0;
+        u64 epoch = 0;
+        u64 wraps = 0;
+        u64 offset = 0;
+        u32 writes = 0; ///< Gow3Untracked: the command processor's own writes in between
+    };
+    static constexpr u32 LargeStreamCopyBits = 12;
+    std::vector<LargeStreamCopy> large_stream_copies = std::vector<LargeStreamCopy>(1u << LargeStreamCopyBits);
     std::unordered_map<u64, StreamCopy> stream_copies;
     u64 stream_copied = 0, stream_copied_bytes = 0, stream_reused = 0, stream_reused_bytes = 0;
     /// gow3: small read-only ranges bound in several submissions (static mesh data) go to the
@@ -479,10 +491,20 @@ private:
     struct StaticRange {
         u64 key = 0;
         u64 last_tick = 0;
-        u32 ticks = 0;
+        u8 ticks = 0;
         bool uploaded = false;
         bool demoted = false;
+        u8 fails = 0;      ///< GOW3_KEEP_MODELS: times it changed soon after it was thought still
+        bool looked = false; ///< `hash` is of its bytes at the last look
+        u32 hash = 0;
+        u32 when = 0;      ///< ms: demoted, the next look; else, since when it is kept
+        u32 writes = 0;    ///< Gow3Untracked::Writes as it was uploaded
     };
+    /// Why ranges are copied for every draw (of the last five seconds), and how many are kept once more.
+    enum : u32 { ByGame, Untracked, BesideGpuData, Recent, Stacks, HotWindow, Looks, Changed, Again, StaticCounts };
+    std::array<u64, StaticCounts> static_why{};
+    static bool KeepModels();
+    void DemoteStatic(StaticRange& range, u32 why, u32 now);
     // gow3 20 Oct 2026 (laptop CPUs): 2^18 slots (6 MiB) for ~1,900 ranges in use made each
     // lookup a cache and TLB miss (~1.6% of the GPU command thread with the NVIDIA GPU, ~2.2% with
     // the 780M, Ryzen 7840HS); 2^16 (1.5 MiB) touches a quarter of the pages, at ~3% occupancy
@@ -492,6 +514,9 @@ private:
     u64 static_binds = 0, static_bytes = 0, static_promoted = 0, static_demoted = 0;
     /// 0: stream it; 1: arena, synchronize (first use); 2: arena, already uploaded and clean.
     int UseArenaForStatic(VAddr device_addr, u32 size);
+    u64 static_now_tick = ~0ull;
+    u32 static_now = 0; ///< ms, read once a submission
+    u32 static_again_at = 0, static_again = 0; ///< kept once more in that moment
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
     RangeSet dma_copied_ranges;
@@ -502,6 +527,7 @@ private:
     mutable std::shared_mutex gpu_ranges_mutex;
     void GpuRangesAdd(VAddr address, u64 size) {
         if (size) {
+            Gow3Untracked::Note(address, size);
             const u64 first = address >> 16;
             const u64 last = std::min<u64>((address + size - 1) >> 16, GpuWindowBits - 1);
             for (u64 w = first; w <= last; ++w) {

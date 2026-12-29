@@ -487,7 +487,8 @@ static int uwp_swap_keep(UwpPage *page) {
     ++uwp_swap_kept_pages;
     return 1;
 }
-/* The next pages of the window, the ones in steady use (all with any). Takes the locks itself. */
+/* The next pages of the window: the ones in steady use; with any 2, also each that left the window before and
+ * was needed again; with 1 all. Takes the locks itself. */
 static unsigned uwp_swap_keep_some(unsigned count,int any) {
     static uint64_t cursor;
     unsigned kept=0;
@@ -497,7 +498,8 @@ static unsigned uwp_swap_keep_some(unsigned count,int any) {
         if(cursor>=frames) cursor=0;
         const unsigned held=uwp_swap_frames[cursor++];
         if(!held) continue;
-        if(!any && !uwp_physical[held-1].returns) { ++uwp_keep_not[6]; continue; }
+        const UwpPhysical *seen=&uwp_physical[held-1];
+        if(any!=1 && !seen->returns && !(any==2 && seen->evicted && !seen->ahead)) { ++uwp_keep_not[6]; continue; }
         UwpPage *page=uwp_page(uwp_physical[held-1].owner);
         if(!page || page->physical/PAGE!=held-1) continue;
         const int result=uwp_swap_keep(page);
@@ -763,7 +765,11 @@ static void *uwp_pager(void *unused) {
             if(free_bytes>(UINT64_C(520)<<20)) keeping=1;
             if(free_bytes<(UINT64_C(450)<<20)) keeping=0;
         }
-        if(!draining && keeping && uwp_swap_window_frames()>=16384) uwp_swap_keep_some(uwp_early_room() ? 8 : 16,0);
+        if(!draining && keeping && uwp_swap_window_frames()>=16384) {
+            // The last of it for pages the picture waited for and ones in steady use.
+            const int plenty=uwp_early_room() && free_bytes>want+(UINT64_C(450)<<20);
+            uwp_swap_keep_some(uwp_early_room() ? 12 : 16,plenty ? 2 : 0);
+        }
         // A few frames stay free, so that a fault of the game need not wait for one to be written first.
         unsigned emptied=0;
         uwp_lock_shared();
