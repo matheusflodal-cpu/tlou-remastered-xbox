@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "gow3_stage_time.h"
 #include "gow3_profiler.h"
 #include <thread>
 #include <algorithm>
@@ -709,8 +710,21 @@ void Scheduler::Wait(u64 tick, std::source_location caller, u64 submit_ns) {
         Flush(info);
     }
     Gow3Stats::WaitTimer timer{Gow3Stats::tick_wait_ns};
+    const Gow3Stage::Scope stage_scope{Gow3Stage::GpuWait};
     const auto submitted = diagnose ? std::chrono::steady_clock::now() : start;
+    const auto wait_start = Gow3Stats::enabled ? std::chrono::steady_clock::now() : start;
     work_semaphore.Wait(tick);
+    if (Gow3Stats::enabled) {
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_start).count();
+        if (ms >= 20.0) {
+            const std::string_view file{caller.file_name()};
+            const auto slash = file.find_last_of("/\\");
+            std::printf("GPU: a thread waited %.0f ms for the GPU: %s:%u, %s\n", ms,
+                        file.data() + (slash == file.npos ? 0 : slash + 1), caller.line(),
+                        caller.function_name());
+        }
+    }
     if (diagnose) {
         const auto completed = std::chrono::steady_clock::now();
         WaitDiagnostics::Get().Add(caller.file_name(), caller.line(),

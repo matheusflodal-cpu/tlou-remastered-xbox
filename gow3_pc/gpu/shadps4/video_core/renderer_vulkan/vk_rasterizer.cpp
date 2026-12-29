@@ -15,6 +15,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <xxhash.h>
+#include "gow3_stage_time.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "gow3_toggles.h"
 #include "gow3_watch_range.h"
@@ -44,6 +45,10 @@
 #include "video_core/renderer_vulkan/tlou_auto_readback.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+
+#ifdef GOW3_UWP
+extern "C" void runtime_memory_thread_waits(uint64_t* disk_ns, uint64_t* lock_ns); // src/runtime_memory.c
+#endif
 
 namespace Vulkan {
 
@@ -2009,6 +2014,12 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     auto& self = *static_cast<Rasterizer*>(context);
 #ifdef GOW3_UWP
     self.buffer_cache.StampRetiredArenas();
+    if (Gow3Stats::enabled) {
+        u64 disk = 0, lock = 0;
+        runtime_memory_thread_waits(&disk, &lock);
+        Gow3Stage::disk_ns.store(disk, std::memory_order_relaxed);
+        Gow3Stage::lock_ns.store(lock, std::memory_order_relaxed);
+    }
 #endif
     if (*reinterpret_cast<const PacketKind*>(data) == PacketKind::Task) {
         const auto& task = *reinterpret_cast<const TaskPacket*>(data);
@@ -3166,6 +3177,7 @@ void Rasterizer::DispatchDirect() {
 }
 
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Dispatch};
 #ifdef GOW3_UWP
     if (!pipeline->Handle()) {
         return; // refused by the driver (vk_compute_pipeline.cpp)
@@ -3395,6 +3407,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
 
 void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr address,
                                         u32 size) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Dispatch};
 #ifdef GOW3_UWP
     if (!pipeline->Handle()) {
         return; // refused by the driver (vk_compute_pipeline.cpp)
@@ -3559,6 +3572,7 @@ void Rasterizer::PeekSkinOutputs() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
+    Gow3Stats::Timer submit_timer{Gow3Stats::t_on_submit};
     pipeline_cache.ReleasePendingBuilds(); // (the recording thread is done with them)
     buffer_cache.ReclaimArenaMemory();
     buffer_cache.PollPeeks();
@@ -3632,6 +3646,7 @@ void Rasterizer::OnSubmit() {
 // size around the guest addresses in the stage's user data and flattened SRT data.
 // GOW3_DMA_SYNC sets the start mode the same way. GOW3_FRAME_STATS adds 5 s statistics.
 void Rasterizer::SyncDmaMemory(const Shader::Info* stage) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Dma};
     enum class Mode { Full, Off, Pointers };
     static Mode mode = Mode::Full;
     static u64 window = 1_MB;
@@ -4818,6 +4833,7 @@ void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline, const Prepa
 }
 
 void Rasterizer::EmitVertexBuffers() {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Vertices};
     // gow3: only the used entries go into the recording chunk (the static vectors hold 32 of
     // each: ~3 KiB copied per draw).
     auto& v = vertex_binds;
@@ -4971,6 +4987,7 @@ static void NoteClothRead(u64 shader, u32 slot, VAddr address, u64 size, u64 tra
 
 void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
                                       const PreparedDraw* prepared) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Vertices};
     const auto& regs = Regs();
     auto& v = vertex_binds;
     v.num_buffers = 0;
@@ -5567,6 +5584,7 @@ static void FixAimFocusCentre(Core::MemoryManager* memory, VideoCore::BufferCach
 void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,
                              Shader::Backend::Bindings& binding,
                              Shader::PushData& push_data, u32& write_index) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Buffers};
     const u64 alignment = instance.StorageMinAlignment();
     const bool compute_stage = stage.hw_stage == Shader::HwStage::Compute;
     ClothTrace(stage.pgm_hash, ~0u, 0, 0, false, compute_stage);
@@ -6363,6 +6381,7 @@ static bool TracedShader(u64 hash) {
 void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* prepared,
                               Shader::Backend::Bindings& binding, u32& write_index,
                               bool& barrier, bool on_helper) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Textures};
     // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1): a stage without images only binds its samplers (the
     // path below did the same after clearing its lists and initializing ~1 KiB of memo state).
     if (CpuTrims() && stage.images.empty()) {
@@ -6834,6 +6853,7 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
 
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Textures};
     const u32 count = static_cast<u32>(stage.images.size());
     if (!prepared || count == 0 || count > TextureSet::MaxImages ||
         Gow3Toggle::Disabled(Gow3Toggle::TextureSetMemo) || FrameCapture::Active()) {

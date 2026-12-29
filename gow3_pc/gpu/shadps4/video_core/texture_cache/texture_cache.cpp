@@ -5,6 +5,7 @@
 #include <set>
 #include <tuple>
 #include <xxhash.h>
+#include "gow3_stage_time.h"
 #include "video_core/amdgpu/liverpool.h"
 
 #include "gow3_toggles.h"
@@ -1661,6 +1662,7 @@ void TextureCache::RefreshImage(Image& image) {
     ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                      ReadbackSource::ImageRefresh);
     Gow3Stats::Timer timer{Gow3Stats::t_refresh};
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Images};
 
     RENDERER_TRACE;
     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
@@ -2059,6 +2061,16 @@ void TextureCache::GarbageCollectImages() {
         ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+#ifdef GOW3_UWP
+        // This runs once or twice a frame: a few images each time instead of many in one frame.
+        static const bool spread = [] {
+            const char* env = std::getenv("GOW3_EARLY_ROOM");
+            return !(env && env[0] == '0');
+        }();
+        if (spread && !aggresive) {
+            num_deletions = 6;
+        }
+#endif
     };
     const auto clean_up = [&](ImageId image_id) {
         if (num_deletions == 0) {

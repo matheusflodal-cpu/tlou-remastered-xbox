@@ -15,6 +15,7 @@ struct Settings {
     bool cheat_items = false, cheat_tools = false, cheat_dev_menu = false;
     int light_textures = 1; // Textures.h: 0 the game's own, 1 medium, 2 strong
     bool new_paths = true; // the shorter waits since 0.3.75: the game's memory lock and the display wait
+    bool early_room = true; // 0.3.77: memory for big guest buffers made in advance, coldest pages first
     bool limit_30 = false; // hold the game to 30 FPS: even frames where it cannot keep more
     bool quarter_depth = true; // v0.2.2: align contact shadows with object edges
     int vulkan_driver = 0; // 0: auto (Mesa Dozen when the package has it), 1: the Khronos loader (vulkan-1.dll)

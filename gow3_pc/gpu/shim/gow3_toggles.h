@@ -96,7 +96,7 @@ inline std::atomic<std::uint64_t> gpu_frames{0};
 /// Wall time spent in operations suspected of stalls (ns, all threads).
 inline std::atomic<std::uint64_t> t_resident{0}, t_protect{0}, t_image_create{0}, t_refresh{0},
     t_staging{0}, t_host_wait{0}, t_copy{0}, copy_bytes{0}, t_read_faults{0}, read_faults{0},
-    t_write_faults{0}, t_arenas{0}, t_make_room{0}, t_copy_cpu{0}, copy_sys_us{0}, copy_minflt{0}, t_gc{0}, t_readback_wait{0};
+    t_write_faults{0}, t_arenas{0}, t_make_room{0}, t_on_submit{0}, t_copy_cpu{0}, copy_sys_us{0}, copy_minflt{0}, t_gc{0}, t_readback_wait{0};
 /// Diagnostics are collected only with GOW3_FRAME_STATS=1.
 inline const bool enabled = [] {
     const char* env = std::getenv("GOW3_FRAME_STATS");
@@ -114,6 +114,21 @@ struct Timer {
                             std::chrono::steady_clock::now() - start)
                             .count(),
                         std::memory_order_relaxed);
+    }
+};
+/// Pipelines being built now, by any thread, and when the last one ended (steady clock, ms): compiles take
+/// memory at any moment (BufferCache::MakeRoom).
+inline std::atomic<int> pipelines_building{0};
+inline std::atomic<std::int64_t> pipeline_built_at{0};
+inline std::int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct Building {
+    Building() { pipelines_building.fetch_add(1, std::memory_order_relaxed); }
+    ~Building() {
+        pipeline_built_at.store(NowMs(), std::memory_order_relaxed);
+        pipelines_building.fetch_sub(1, std::memory_order_relaxed);
     }
 };
 /// Wall time the GPU command thread waited for guest submissions (ns).

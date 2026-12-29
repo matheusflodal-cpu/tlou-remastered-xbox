@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "gow3_stage_time.h"
 #include "common/spin_lock.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include <cstring>
@@ -594,6 +595,27 @@ void VideoOutDriver::Flip(const Request& req) {
                      (busy - last_busy) * ms, (drained - last_drained) * ms, (lock_ns - last_lock) / 1e6,
                      (arenas_ns - last_arenas) / 1e6, (room_ns - last_room) / 1e6);
             }
+            static u64 last_stage[Gow3Stage::Count], last_disk, last_wait_ns, last_submit;
+            const u64 disk = Gow3Stage::disk_ns.load(), wait_ns = Gow3Stage::lock_ns.load(),
+                      submit = Gow3Stats::t_on_submit.load();
+            if (stall && tsc != last_tsc) {
+                note("       that thread, ms:");
+            }
+            for (int kind = 0; kind < Gow3Stage::Count; ++kind) {
+                const u64 spent = Gow3Stage::cycles[kind].load();
+                if (stall && tsc != last_tsc) {
+                    note(" %s %.1f,", Gow3Stage::Names[kind],
+                         (spent - last_stage[kind]) * (frame_ms / double(tsc - last_tsc)));
+                }
+                last_stage[kind] = spent;
+            }
+            if (stall && tsc != last_tsc) {
+                note(" of all that on the SSD %.1f, in the memory lock %.1f; upkeep at submissions %.1f\n",
+                     (disk - last_disk) / 1e6, (wait_ns - last_wait_ns) / 1e6, (submit - last_submit) / 1e6);
+            }
+            last_disk = disk;
+            last_wait_ns = wait_ns;
+            last_submit = submit;
             last_busy = busy;
             last_drained = drained;
             last_tsc = tsc;
@@ -602,6 +624,49 @@ void VideoOutDriver::Flip(const Request& req) {
             last_room = room_ns;
         }
 #endif
+        // The frames around it: work of two in one shows as a long one next to one with little to do.
+        {
+            struct Work {
+                double ms;
+                u64 draws, dispatches, flips;
+            };
+            static Work before[2]{};
+            static u64 last_flips = 0;
+            const u64 flips = AmdGpu::g_gow3_flips.load(std::memory_order_relaxed);
+            const Work work{frame_ms, draws - last_draws, dispatches - last_dispatches, flips - last_flips};
+            last_flips = flips;
+            const auto say = [&note](const char* when, const Work& w) {
+                note("%s %.0f ms, %llu draws, %llu dispatches, %llu flips recorded;", when, w.ms,
+                     static_cast<unsigned long long>(w.draws), static_cast<unsigned long long>(w.dispatches),
+                     static_cast<unsigned long long>(w.flips));
+            };
+            static double waiting = 0; // the last long frame's, for the line of the one after it
+            if (waiting != 0) {
+                for (auto& [ms, lines] : longest) {
+                    if (ms == waiting) {
+                        std::string own;
+                        own.swap(text);
+                        note("       the frame after it:");
+                        say("", work);
+                        note("\n");
+                        lines += text;
+                        text = std::move(own);
+                        break;
+                    }
+                }
+                waiting = 0;
+            }
+            if (stall) {
+                note("       frames before it:");
+                say("", before[1]);
+                say("", before[0]);
+                say(" itself", work);
+                note("\n");
+                waiting = frame_ms;
+            }
+            before[1] = before[0];
+            before[0] = work;
+        }
         if (stall) {
             longest.emplace_back(frame_ms, std::move(text));
             std::ranges::sort(longest, std::greater{}, &std::pair<double, std::string>::first);

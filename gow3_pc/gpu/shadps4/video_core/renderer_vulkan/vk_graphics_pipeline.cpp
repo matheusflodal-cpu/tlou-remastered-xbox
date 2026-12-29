@@ -7,6 +7,7 @@
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
+#include "gow3_toggles.h"
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
@@ -52,6 +53,7 @@ bool TestPipelineRefusal(bool retry) {
 
 vk::UniquePipeline CreateRefusedAgain(vk::Device device, const vk::GraphicsPipelineCreateInfo& info,
                                       vk::Result first, u64 key_hash, const char* what) {
+    const Gow3Stats::Building building;
     auto result = device.createGraphicsPipelineUnique(nullptr, info);
     if (TestPipelineRefusal(true)) {
         result.result = vk::Result::eErrorInitializationFailed;

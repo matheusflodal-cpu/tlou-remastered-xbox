@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "gow3_stage_time.h"
 #include "gow3_toggles.h"
 #include <ranges>
 #include "common/assert.h"
@@ -699,6 +700,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
       vk_layers{std::max<u32>(info_.resources.layers, layer_capacity)}, info{info_},
       runtime{&runtime_}, slot_image_views{&slot_image_views_} {
     Gow3Stats::Timer timer{Gow3Stats::t_image_create};
+    const Gow3Stage::Scope stage_scope{Gow3Stage::Images};
     if (info.pixel_format == vk::Format::eUndefined) {
         return;
     }

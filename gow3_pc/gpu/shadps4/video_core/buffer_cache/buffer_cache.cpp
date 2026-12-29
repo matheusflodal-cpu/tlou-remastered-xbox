@@ -5,6 +5,7 @@
 #include <vector>
 #include <cstdio>
 #include <functional>
+#include "gow3_stage_time.h"
 #include "common/thread.h"
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -5505,9 +5506,9 @@ void BufferCache::SynchronizeDmaRange(VAddr address, u64 size) {
     });
 }
 
-const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block, std::source_location caller) {
 #ifdef GOW3_UWP
-    return GetDenseArena(first_block, last_block);
+    return GetDenseArena(first_block, last_block, caller.line());
 #endif
     TouchArenaWindows(first_block, last_block);
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
@@ -5903,6 +5904,7 @@ void BufferCache::ReclaimArenaMemory() {
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
                                     bool is_written, bool is_texel_buffer) {
+    const Gow3Stage::Scope scope{Gow3Stage::Upload};
     boost::container::small_vector<vk::BufferCopy, 4> copies;
     size_t total_size_bytes{};
     const Buffer* src_buffer{};

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <source_location>
 #include <shared_mutex>
 
 #include <chrono>
@@ -394,7 +395,8 @@ private:
         return &pending_binds.emplace_back(arena);
     }
 
-    const Buffer* GetArena(u64 first_block, u64 last_block);
+    const Buffer* GetArena(u64 first_block, u64 last_block,
+                           std::source_location caller = std::source_location::current());
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
@@ -603,7 +605,9 @@ private:
 #ifdef GOW3_UWP
     std::list<Buffer> arenas; ///< a list: a replaced arena is freed in place
     void InitializeDenseBuffers();
-    const Buffer* GetDenseArena(u64 first_block, u64 last_block);
+    const Buffer* GetDenseArena(u64 first_block, u64 last_block, u32 line);
+    s64 dense_big_at = 0, dense_busy_at = 0; ///< ms: a big arena made, many textures uploaded
+    u64 dense_seen_uploads = 0;
     void EnsureDenseResident(const Buffer* arena, u64 first_block, u64 last_block);
     struct DenseView {
         const Buffer* arena{};

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdlib>
+#include "gow3_stage_time.h"
 #include "common/spin_lock.h"
 #include "gow3_own_core.h"
 #include "gow3_threads.h"
@@ -245,7 +246,10 @@ private:
                     __builtin_ia32_pause();
                 }
             }
-            handler(context, reinterpret_cast<const u8*>(header + 1), header->payload);
+            {
+                const Gow3Stage::Packet packet;
+                handler(context, reinterpret_cast<const u8*>(header + 1), header->payload);
+            }
             busy_cycles.fetch_add(__rdtsc() - start, std::memory_order_relaxed);
             at += header->size;
             consumed.store(at, std::memory_order_release);

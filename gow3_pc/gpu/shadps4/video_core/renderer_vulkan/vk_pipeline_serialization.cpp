@@ -17,6 +17,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include "gow3_toggles.h"
 #include "common/hash.h"
 #include "common/serdes.h"
 #include "common/scope_exit.h"
@@ -457,6 +458,7 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
     const bool enabled = global_key.keySize && EmulatorSettings.IsPipelineCacheEnabled();
     const auto create = [&](vk::PipelineCache used_cache, const auto& used_info, bool restored) {
         const auto started = std::chrono::steady_clock::now();
+        const Gow3Stats::Building building;
         auto result = device.createGraphicsPipelineUnique(used_cache, used_info);
         const auto ns = u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now() - started)

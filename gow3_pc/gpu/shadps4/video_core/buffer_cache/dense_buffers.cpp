@@ -18,6 +18,7 @@
 #include <set>
 #include <shared_mutex>
 #include <thread>
+#include "gow3_stage_time.h"
 #include "common/thread.h"
 #include "gow3_toggles.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -28,6 +29,7 @@
 
 extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
 extern "C" uint64_t runtime_memory_page_out(uint64_t bytes);
+extern "C" void runtime_memory_want_free(uint64_t bytes);
 
 namespace VideoCore {
 
@@ -122,7 +124,25 @@ std::array<vk::DescriptorBufferInfo, Shader::NUM_DMA_BUFFERS> BufferCache::GetDm
     return views;
 }
 
-const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
+namespace {
+/// GOW3_EARLY_ROOM=0: guest buffers grow, leave and make room as before 0.3.77.
+bool EarlyRoom() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_EARLY_ROOM");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+/// What stays free beside a new guest buffer. Shader compiles take what is left at any moment, and end the
+/// game when nothing is: less of it only while there are none.
+u64 RoomBeside(u64 size) {
+    const bool compiling = !EarlyRoom() || Gow3Stats::pipelines_building.load(std::memory_order_relaxed) > 0 ||
+                           Gow3Stats::NowMs() - Gow3Stats::pipeline_built_at.load(std::memory_order_relaxed) < 3000;
+    return size >= 32_MB ? (compiling ? 192_MB : 112_MB) : (compiling ? 128_MB : 96_MB);
+}
+} // namespace
+
+const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block, u32 line) {
     u64 first_page = first_block >> blocks_per_arena_page_shift;
     u64 last_page = last_block >> blocks_per_arena_page_shift;
     ASSERT_MSG(last_page < address_space.size(), "Buffer request beyond the guest address space");
@@ -135,6 +155,7 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     }
 
     Gow3Stats::Timer timer{Gow3Stats::t_arenas};
+    const Gow3Stage::Scope scope{Gow3Stage::Arenas};
     // Every arena the request touches becomes part of the new one, whole.
     std::set<const Buffer*> previous;
     for (bool grown = true; grown;) {
@@ -153,21 +174,47 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     }
 
     // A big arena that grows page by page (a level's loading) was made again, whole, for each one:
-    // it takes free pages beyond its new end along. Unused ones are split off later.
+    // it takes free pages beyond its new end along. Unused ones are split off later. Its neighbours there
+    // join it at once as well: they came one at a time, each for the whole of it (33 of 63 big ones were made
+    // to gain 16 MiB at most: 4 GiB copied for 256 MiB).
     if (const u64 pages = last_page - first_page + 1; !previous.empty() && pages << arena_page_bits >= 32_MB) {
         u64 old_first = ~u64{0}, old_last = 0;
-        for (const Buffer* old : previous) {
-            old_first = std::min(old_first, old->cpu_addr >> arena_page_bits);
-            old_last = std::max(old_last, (old->cpu_addr + old->size_bytes - 1) >> arena_page_bits);
+        if (EarlyRoom()) {
+            const Buffer* biggest = *std::ranges::max_element(
+                previous, {}, [](const Buffer* old) { return old->size_bytes; });
+            old_first = biggest->cpu_addr >> arena_page_bits;
+            old_last = (biggest->cpu_addr + biggest->size_bytes - 1) >> arena_page_bits;
+        } else {
+            for (const Buffer* old : previous) {
+                old_first = std::min(old_first, old->cpu_addr >> arena_page_bits);
+                old_last = std::max(old_last, (old->cpu_addr + old->size_bytes - 1) >> arena_page_bits);
+            }
         }
-        const u64 spare = std::min<u64>(pages / 4, 16_MB >> arena_page_bits);
+        const bool room = !EarlyRoom() || runtime_memory_app_free() >= (pages << arena_page_bits) + 240_MB;
+        const u64 spare = room ? std::min<u64>(pages / 4, 16_MB >> arena_page_bits) : 0;
+        const u64 joined = EarlyRoom() ? std::min<u64>(pages / 4, 32_MB >> arena_page_bits) : 0;
+        const auto extend = [&](u64& end, s64 step) {
+            u64 empty = spare, others = joined;
+            while (step > 0 ? end + 1 < address_space.size() : end > 0) {
+                const Buffer* next = address_space[end + step];
+                const u64 count = next ? next->size_bytes >> arena_page_bits : 1;
+                u64& budget = next ? others : empty;
+                if (count > budget) {
+                    break;
+                }
+                budget -= count;
+                end += step * s64(count);
+                if (next) {
+                    previous.insert(next);
+                }
+            }
+        };
         const bool upward = last_page > old_last, downward = first_page < old_first;
-        for (u64 i = 0; upward && i < spare && last_page + 1 < address_space.size() &&
-                        !address_space[last_page + 1]; ++i) {
-            ++last_page;
+        if (upward) {
+            extend(last_page, 1);
         }
-        for (u64 i = 0; downward && i < spare && first_page > 0 && !address_space[first_page - 1]; ++i) {
-            --first_page;
+        if (downward) {
+            extend(first_page, -1);
         }
     }
 
@@ -190,10 +237,12 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     if (size < 32_MB) {
         return arena;
     }
-    std::printf("GPU: guest buffer %#llx, %llu MiB (%zu replaced, %zu in use)\n",
+    std::printf("GPU: guest buffer %#llx, %llu MiB (%zu replaced, %zu in use), for %llu KiB asked for in line %u\n",
                 static_cast<unsigned long long>(arena->cpu_addr),
                 static_cast<unsigned long long>(size >> 20), previous.size(),
-                arenas.size() - retired_arenas.size());
+                arenas.size() - retired_arenas.size(),
+                static_cast<unsigned long long>((last_block - first_block + 1) * block_size >> 10), line);
+    dense_big_at = Gow3Stats::NowMs();
     return arena;
 }
 
@@ -402,8 +451,7 @@ bool BufferCache::SplitArena(const Buffer& arena, u32 stamped, u32 max_age, u64 
 }
 
 void BufferCache::MakeRoom(u64 size) {
-    // Shader compiles take what is left at any moment, and end the game when nothing is.
-    const u64 wanted = size + (size >= 32_MB ? 192_MB : 128_MB);
+    const u64 wanted = size + RoomBeside(size);
     u64 free_bytes = runtime_memory_app_free();
     if (free_bytes >= wanted) {
         return;
@@ -483,6 +531,20 @@ void BufferCache::ReleaseUnusedArenas() {
     if (dense_now < dense_next_sweep) {
         return;
     }
+    // Not in the frames that make a big guest buffer or bring many textures (a second later at most), unless
+    // memory is short.
+    if (EarlyRoom()) {
+        const auto now = Gow3Stats::NowMs();
+        const u64 uploaded = Gow3Stats::image_upload_bytes.load(std::memory_order_relaxed);
+        if (uploaded - dense_seen_uploads >= 4_MB) {
+            dense_busy_at = now;
+        }
+        dense_seen_uploads = uploaded;
+        if (now - std::max(dense_big_at, dense_busy_at) < 100 && dense_now < dense_next_sweep + 1 &&
+            runtime_memory_app_free() >= 200_MB) {
+            return;
+        }
+    }
     u64 arena_bytes = 0;
     for (const Buffer& arena : arenas) {
         arena_bytes += arena.size_bytes;
@@ -541,6 +603,27 @@ void BufferCache::ReleaseUnusedArenas() {
         }
         if (idle * arena_page_size >= 16_MB) {
             partly_idle.emplace_back(s64(idle) - s64(end_page - first_page - idle) / 2, &arena);
+        }
+    }
+    // A big one with a neighbour will be joined with it before long, both held twice until the GPU is done:
+    // the pager makes that room meanwhile, not this thread when it needs it.
+    if (EarlyRoom()) {
+        u64 next = 0;
+        for (const Buffer& arena : arenas) {
+            const u64 first_page = arena.cpu_addr >> arena_page_bits;
+            const u64 end_page = (arena.cpu_addr + arena.size_bytes) >> arena_page_bits;
+            if (arena.size_bytes < 64_MB || address_space[first_page] != &arena) {
+                continue;
+            }
+            const Buffer* below = first_page ? address_space[first_page - 1] : nullptr;
+            const Buffer* above = end_page < address_space.size() ? address_space[end_page] : nullptr;
+            const u64 beside = std::max(below ? below->size_bytes : 0, above ? above->size_bytes : 0);
+            if (beside) {
+                next = std::max<u64>(next, arena.size_bytes + beside);
+            }
+        }
+        if (next) {
+            runtime_memory_want_free(std::min<u64>(next + RoomBeside(next), 512_MB));
         }
     }
     std::ranges::sort(partly_idle, std::greater{}, &std::pair<s64, const Buffer*>::first);
