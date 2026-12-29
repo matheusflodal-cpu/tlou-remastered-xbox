@@ -1284,6 +1284,12 @@ void PipelineCache::PrefetchGraphicsPipeline(const PipelineSelection& worker_sel
         if (!info) {
             continue;
         }
+        if (!worker_sel.modules[i]) {
+            // Its code is still in the store: the GPU thread reads it.
+            runtime_fault_recover = nullptr;
+            drop();
+            return;
+        }
         // The published pipeline keeps the program's own Info, as one the GPU thread builds.
         const Shader::Info* live = nullptr;
         for (const auto& stage : worker.stages) {
@@ -2235,6 +2241,20 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         std::unique_lock lk{programs_mutex};
         program->AddPermut(module, std::move(spec));
     } else {
+#ifdef GOW3_UWP
+        if (!it->module && it->stored) {
+            // Left in the store at the start: nothing used lately needs it.
+            const size_t index = std::distance(program->modules.begin(), it);
+            auto loaded = LoadStoredModule(params.hash, index);
+            if (!loaded) {
+                auto start = binding;
+                auto new_info = Shader::Info(hw_stage, sw_stage, params);
+                loaded = CompileModule(new_info, runtime_info, params.code, index, start);
+            }
+            std::unique_lock lk{programs_mutex};
+            it->module = loaded;
+        }
+#endif
         info.AddBindings(binding);
         module = it->module;
         perm_idx = std::distance(program->modules.begin(), it);

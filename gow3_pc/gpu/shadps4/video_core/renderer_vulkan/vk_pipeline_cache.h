@@ -50,8 +50,9 @@ struct AsyncGraphicsCompilation;
 
 struct Program {
     struct Module {
-        vk::ShaderModule module;
+        vk::ShaderModule module; ///< null: `stored`, read when a pipeline needs it (GetProgram)
         Shader::StageSpecialization spec;
+        bool stored = false;
     };
 #ifdef GOW3_UWP
     static constexpr size_t MaxPermutations = 1; ///< nearly all have one; 8 in place took 12 KiB of every program
@@ -251,6 +252,8 @@ private:
                      std::optional<Shader::StageSpecialization> specialization = {});
     void PublishShaders(bool wait = false);
     void PublishGraphics(bool wait = false);
+    /// The module of a permutation whose code was left in the store, null when it is not there.
+    vk::ShaderModule LoadStoredModule(u64 pgm_hash, size_t perm_idx);
     /// GOW3_PREFETCH_PIPELINES: GPU thread, starts the builds the workers requested.
     void DrainPrefetch();
     std::mutex prefetch_mutex;

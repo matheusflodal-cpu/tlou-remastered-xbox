@@ -766,7 +766,7 @@ struct NativeStates {
     };
     static constexpr u32 Magic = 0x534e3347u, Version = 1u, RecordMagic = 0x44524f43u;
     /// Built whole during the warm-up: the ones used last. The console has no memory for all of them.
-    static constexpr size_t BuiltAhead = 1500, Loaded = 4000;
+    static constexpr size_t BuiltAhead = 1500, Loaded = 3000;
     static constexpr u64 MemoryNeeded = 330ull << 20;
 
     std::mutex mutex;
@@ -1729,6 +1729,7 @@ struct PipelineCache::WarmStage {
     std::optional<Shader::Gcn::FetchShaderData> fetch;
     size_t perm_idx{};
     vk::ShaderModule module{};
+    bool stored = false; ///< its code is in the store and stays there for now
     std::once_flag loaded; ///< the first reader that needs it reads it; the others wait
     // GPU thread, from the merge on.
     bool merged = false;
@@ -2023,7 +2024,11 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
                                           stage->perm_idx) &&
                         !StaleRenderSize(stage->program->info, spv)) {
                         const auto module_started = std::chrono::steady_clock::now();
-                        stage->module = CompileSPV(spv, stage->device);
+                        if (shaders_only) {
+                            stage->stored = true;
+                        } else {
+                            stage->module = CompileSPV(spv, stage->device);
+                        }
                         module_time = ElapsedNs(module_started);
                         warm.module_ns += module_time;
                         ++warm.modules;
@@ -2031,7 +2036,7 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
                 }
             }
             warm.shader_io_ns += ElapsedNs(io_started) - module_time;
-            if (!stage->module) {
+            if (!stage->module && !stage->stored) {
                 stage->merged = true; // unusable: info stays null
             }
         });
@@ -2041,6 +2046,22 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
     warm.read.Push(std::move(entry));
 }
 
+vk::ShaderModule PipelineCache::LoadStoredModule(u64 pgm_hash, size_t perm_idx) {
+    std::vector<u32> spv;
+    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                       Serialization::ShaderBinaryName(pgm_hash, perm_idx), spv);
+    static std::atomic<u32> loaded{0}, missing{0};
+    if (spv.empty()) {
+        std::printf("Shader %#llx_%zu is not in the store any more: translated again (%u so far)\n",
+                    static_cast<unsigned long long>(pgm_hash), perm_idx, ++missing);
+        return {};
+    }
+    if (const u32 count = ++loaded; count % 100 == 0) {
+        std::printf("Shaders read from the store when needed: %u\n", count);
+    }
+    return CompileSPV(spv, instance.GetDevice());
+}
+
 bool PipelineCache::MergeWarmStage(WarmStage& stage) {
     stage.merged = true;
     const u64 hash = stage.program->info.pgm_hash;
@@ -2048,6 +2069,7 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
     if (it_pgm == program_cache.end()) {
         Program* program = stage.program.get();
         program->InsertPermut(stage.module, std::move(stage.spec), stage.perm_idx);
+        program->modules[stage.perm_idx].stored = stage.stored;
         program_cache.emplace(hash, std::move(stage.program));
         stage.module_kept = true;
         stage.result = stage.module;
@@ -2066,11 +2088,13 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
         }
         stage.result = it->module;
     } else {
-        if (stage.perm_idx < program.modules.size() && program.modules[stage.perm_idx].module) {
+        if (stage.perm_idx < program.modules.size() &&
+            (program.modules[stage.perm_idx].module || program.modules[stage.perm_idx].stored)) {
             return false;
         }
         stage.spec.info = &program.info;
         program.InsertPermut(stage.module, std::move(stage.spec), stage.perm_idx);
+        program.modules[stage.perm_idx].stored = stage.stored;
         stage.module_kept = true;
         stage.result = stage.module;
     }
@@ -2138,7 +2162,8 @@ void PipelineCache::PumpWarmUp() {
                 if (!stage.merged) {
                     MergeWarmStage(stage);
                 }
-                usable = stage.info != nullptr;
+                // (No module: a pipeline further down the list had its code left in the store.)
+                usable = stage.info != nullptr && (stage.result || entry.shaders_only);
                 infos[i] = stage.info;
                 modules[i] = stage.result;
                 fetch = stage.fetch; // the blocking load keeps the last stage's too

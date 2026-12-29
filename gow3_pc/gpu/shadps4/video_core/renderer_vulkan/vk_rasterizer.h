@@ -341,7 +341,11 @@ private:
         std::array<u64, MaxImages> hashes{};
         std::array<TextureSetEntry, MaxImages> entries{};
     };
+#ifdef GOW3_UWP
+    std::array<TextureSet, 8192> texture_sets{}; ///< 9 MiB instead of 36
+#else
     std::array<TextureSet, 32768> texture_sets{};
+#endif
     /// gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1): BindTextures' resolved set, reused (only the entries
     /// of the stage's images are reset; the GPU command thread alone memoizes sets).
     std::array<TextureSetEntry, TextureSet::MaxImages> texture_set_scratch{};

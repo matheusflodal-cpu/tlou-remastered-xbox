@@ -68,7 +68,9 @@ public:
 
 private:
     std::vector<L1Page*> first_level_map{};
-    Common::ObjectPool<L1Page> page_alloc;
+    // Chunks of a few: of the default 1024 pages the texture cache used under ten, and the rest was
+    // 88 MiB of nothing.
+    Common::ObjectPool<L1Page> page_alloc{4};
 };
 
 } // namespace VideoCore
