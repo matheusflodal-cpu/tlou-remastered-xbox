@@ -160,7 +160,7 @@ static int uwp_swap_test_hidden_threads(void) {
 }
 /* As the GPU's tracking does: pages made read-only, whose next write must be noticed, by its fault or by the
  * pager that made the page private at that moment. Eight threads, each with its own quarters of the pages. */
-#define UWP_TRACKED_PAGES 48
+#define UWP_TRACKED_PAGES 192
 static uintptr_t uwp_test_tracked;
 static int uwp_test_noticed[UWP_TRACKED_PAGES*4];
 static void uwp_test_notice(uint64_t address) {
@@ -221,9 +221,10 @@ static int uwp_swap_test_tracked_threads(void) {
     }
     const uint64_t until=GetTickCount64()+4000;
     for(unsigned n=0;GetTickCount64()<until;++n) {
-        uwp_swap_keep_some(16,1);
-        uwp_swap_reclaim(UINT64_C(1)<<18,0);
-        if(n%8==0) uwp_swap_private_write_out(UINT64_C(1)<<18,0);
+        // (Written all the time, few would leave the pager's way.)
+        uwp_swap_reclaim(UINT64_C(1)<<18,1);
+        for(unsigned i=0;i<4;++i) { Sleep(0); uwp_swap_keep_some(16,1); }
+        if(n%8==0) uwp_swap_reclaim(UINT64_C(1)<<18,0);
         if(n%16==0) { unsigned looked; uwp_swap_view_write_out(&looked); }
     }
     __atomic_store_n(&uwp_swap_test_stop,1,__ATOMIC_RELEASE);
