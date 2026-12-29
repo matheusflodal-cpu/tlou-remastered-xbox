@@ -446,13 +446,17 @@ static uint64_t uwp_swap_slips,uwp_swap_clean; /* such writes; private pages the
 void gow3gpu_guest_wrote(uint64_t address); /* gpu/shim/gow3gpu.cpp */
 static void (*uwp_slip_told)(uint64_t)=gow3gpu_guest_wrote; /* the test has its own */
 static uint64_t uwp_swap_kept_pages;
+/* Why others stayed in the window: not mapped, busy, shared, partly hidden, protected, no memory; not seen again. */
+static uint64_t uwp_keep_not[7];
 static int uwp_swap_keep(UwpPage *page) {
     UwpPhysical *physical=&uwp_physical[page->physical/PAGE];
-    if(!page->mapped || page->kind!=3 || !physical->frame || physical->busy || physical->waiters || physical->pinned ||
-       physical->section || physical->references!=1 || page->view_mask!=15) return 0;
+    if(!page->mapped || page->kind!=3 || !physical->frame) { ++uwp_keep_not[0]; return 0; }
+    if(physical->busy || physical->waiters) { ++uwp_keep_not[1]; return 0; }
+    if(physical->pinned || physical->section || physical->references!=1) { ++uwp_keep_not[2]; return 0; }
+    if(page->view_mask!=15) { ++uwp_keep_not[3]; return 0; }
     for(unsigned i=0;i<4;++i) {
         if(page->protection[i]==(PROT_READ|PROT_WRITE)) continue;
-        if(page->protection[i]!=PROT_READ || !uwp_early_room() || uwp_slipped_count+4>UWP_SLIPPED) return 0;
+        if(page->protection[i]!=PROT_READ || !uwp_early_room() || uwp_slipped_count+4>UWP_SLIPPED) { ++uwp_keep_not[4]; return 0; }
     }
     for(unsigned i=0;i<4;++i)
         if(!UnmapViewOfFile2(GetCurrentProcess(),(void *)(page->address+i*4096),MEM_PRESERVE_PLACEHOLDER))
@@ -464,7 +468,7 @@ static int uwp_swap_keep(UwpPage *page) {
         MEM_REPLACE_PLACEHOLDER,PAGE_WRITECOPY,NULL,0)) {
         // No memory for the copy after all: as it was, the next touch maps it again.
         uwp_swap_split(page);
-        page->kind=4;
+        page->kind=4; ++uwp_keep_not[5];
         return -1;
     }
     // In assembly: the compiler turns an atomic "or 0" into a fence and a read, which copies nothing.
@@ -492,7 +496,8 @@ static unsigned uwp_swap_keep_some(unsigned count,int any) {
     for(uint64_t n=0;n<frames && n<512 && kept<count;++n) {
         if(cursor>=frames) cursor=0;
         const unsigned held=uwp_swap_frames[cursor++];
-        if(!held || (!any && !uwp_physical[held-1].returns)) continue;
+        if(!held) continue;
+        if(!any && !uwp_physical[held-1].returns) { ++uwp_keep_not[6]; continue; }
         UwpPage *page=uwp_page(uwp_physical[held-1].owner);
         if(!page || page->physical/PAGE!=held-1) continue;
         const int result=uwp_swap_keep(page);
@@ -711,6 +716,8 @@ static void uwp_swap_report(void) {
     printf("UWP swap: app free %" PRIu64 " MiB, window %" PRIu64 " MiB, read past it %" PRIu64 " MiB\n",uwp_app_free()>>20,uwp_swap_window_bytes>>20,uwp_swap_direct>>20);
     printf("UWP swap: %" PRIu64 " disk reads, %" PRIu64 " us each, %" PRIu64 " pages read ahead (%" PRIu64 " used, %" PRIu64 " not); %" PRIu64 " waits for another thread's; %" PRIu64 " written ahead, %" PRIu64 " kept, %" PRIu64 " evicted in a fault; %" PRIu64 " MiB private again (%" PRIu64 " writes in between), %" PRIu64 " private pages left as they came; %" PRIu64 " MiB left in advance, %" PRIu64 " reads of pages gone for ten seconds at most, %" PRIu64 " that the drawing thread waited for\n",
            loads,loads ? ticks*1000000/(uint64_t)frequency.QuadPart/loads : 0,ahead,used,wasted,waits,left,kept,forced,uwp_swap_kept_pages*PAGE>>20,uwp_swap_slips,uwp_swap_clean,uwp_swap_early>>20,uwp_swap_soon,uwp_swap_draw_loads);
+    printf("UWP swap: stayed in the window: %" PRIu64 " not mapped, %" PRIu64 " busy, %" PRIu64 " shared, %" PRIu64 " partly hidden, %" PRIu64 " protected, %" PRIu64 " no memory, %" PRIu64 " not seen again\n",
+           uwp_keep_not[0],uwp_keep_not[1],uwp_keep_not[2],uwp_keep_not[3],uwp_keep_not[4],uwp_keep_not[5],uwp_keep_not[6]);
     printf("UWP swap pools: unpinned private=%" PRIu64 " pinned=%" PRIu64 " heap=%" PRIu64 " never paged=%" PRIu64 " MiB\n",resident>>20,pinned>>20,heap>>20,fixed>>20);
 }
 static void *uwp_pager(void *unused) {

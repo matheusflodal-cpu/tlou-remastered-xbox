@@ -213,6 +213,7 @@ static int uwp_swap_test_tracked_threads(void) {
     if(!handler) return 2;
     uwp_slip_told=uwp_test_notice;
     UwpSwapCounter workers[8]; pthread_t threads[8];
+    uint64_t forced=0,turns=0;
     const uint64_t slips=uwp_swap_slips,kept=uwp_swap_kept_pages,clean=uwp_swap_clean;
     __atomic_store_n(&uwp_swap_test_stop,0,__ATOMIC_RELEASE);
     for(unsigned i=0;i<8;++i) {
@@ -222,8 +223,8 @@ static int uwp_swap_test_tracked_threads(void) {
     const uint64_t until=GetTickCount64()+4000;
     for(unsigned n=0;GetTickCount64()<until;++n) {
         // (Written all the time, few would leave the pager's way.)
-        uwp_swap_reclaim(UINT64_C(1)<<18,1);
-        for(unsigned i=0;i<4;++i) { Sleep(0); uwp_swap_keep_some(16,1); }
+        forced+=uwp_swap_reclaim(UINT64_C(1)<<18,1); ++turns;
+        for(unsigned i=0;i<4;++i) { Sleep(1); uwp_swap_keep_some(16,1); }
         if(n%8==0) uwp_swap_reclaim(UINT64_C(1)<<18,0);
         if(n%16==0) { unsigned looked; uwp_swap_view_write_out(&looked); }
     }
@@ -235,6 +236,8 @@ static int uwp_swap_test_tracked_threads(void) {
     uwp_test_tracked=0;
     printf("UWP tracked pages: %" PRIu64 " writes, %" PRIu64 " pages private again, %" PRIu64 " writes in between, %" PRIu64 " left as they came, result %d\n",
            rounds,uwp_swap_kept_pages-kept,uwp_swap_slips-slips,uwp_swap_clean-clean,error);
+    printf("UWP tracked pages: %" PRIu64 " turns, %" PRIu64 " KiB out by force, %u frames in use; stayed: %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+           turns,forced>>10,(unsigned)uwp_swap_frame_count,uwp_keep_not[0],uwp_keep_not[1],uwp_keep_not[2],uwp_keep_not[3],uwp_keep_not[4],uwp_keep_not[5]);
     if(!error && (!rounds || uwp_swap_kept_pages==kept)) error=20;
     if(direct_release((uint64_t)physical,mapped)) return 4;
     return error;
