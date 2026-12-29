@@ -175,11 +175,29 @@ function TrySend([string[]]$Files) {
 }
 
 # Right after an installation the portal can still list the previous version for a while.
-function InstalledVersion([string]$FileName) {
+# The console goes on listing the old version for minutes after the new one is there and runs. The new one's
+# names follow from the old one's: it is taken as installed once the console opens its folder.
+function NewNames($Before, [string]$Version) {
+    if (!$Before -or !$Version) { return $null }
+    $old = ([string]$Before.PackageFullName).Split('_')
+    if ($old.Count -lt 5) { return $null }
+    $old[1] = $Version
+    $after = $Before | Select-Object *
+    $after.PackageFullName = $old -join '_'
+    return $after
+}
+function InstalledVersion([string]$FileName, $Before = $null) {
     $version = if ($FileName -match '_(\d+\.\d+\.\d+\.\d+)_') { $Matches[1] } else { '' }
     foreach ($try in 1..150) {
         $package = Installed
         if ($package -and (!$version -or ([string]$package.PackageFullName).Split('_')[1] -eq $version)) { return $package }
+        $guess = NewNames $Before $version
+        if ($guess -and $try -ge 2) {
+            $look = StateFile $guess 'app.log'
+            $look.Remove('filename')
+            $folder = Portal GET '/api/filesystem/apps/files' $look -Seconds 10
+            if ($folder.Status -eq 200) { Say '  installed (the list of apps is not up to date yet)'; return $guess }
+        }
         Start-Sleep -Seconds 2
     }
     throw "version $version does not show up as installed"
@@ -197,7 +215,7 @@ function InstallBuild([string]$Folder) {
         $began = Get-Date
         $ok = TrySend $files
         Say "  sent in $([int]((Get-Date) - $began).TotalSeconds) s"
-        if ($ok) { return (InstalledVersion $main.Name) }
+        if ($ok) { return (InstalledVersion $main.Name $before) }
         Start-Sleep -Seconds 10
     }
     throw 'the build could not be installed'
