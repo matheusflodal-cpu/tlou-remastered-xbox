@@ -116,3 +116,8 @@ The workflow `.github/workflows/build-tlou-uwp.yml` does all of it on `windows-2
    then `msbuild` with a certificate whose subject is `CN=TLOU-UWP`.
 
 Not affiliated with Sony Interactive Entertainment, Naughty Dog or Microsoft.
+
+
+## Lighter textures
+
+The lighter texture copy (`uwp-app/src/Textures.cpp`) is adapted from [XStation UWP](https://github.com/BBCPrince/XStation-UWP) by BBCPrince (GPL-2.0-or-later).

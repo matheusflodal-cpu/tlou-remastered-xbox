@@ -7,6 +7,7 @@
 #include "Stage.h"
 #include "Receiver.h"
 #include "Prepare.h"
+#include "Textures.h"
 #include "Files.h"
 
 using namespace winrt;
@@ -54,9 +55,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.72 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.73 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -710,6 +711,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             HandleInput();
             AutoPlay();
             CheckPrepare();
+            CheckTextures();
             // Files arrived over Wi-Fi: look at the folders again (at most every 2 seconds).
             const auto now = std::chrono::steady_clock::now();
             if (now - last_scan > std::chrono::seconds(2) && receiver && receiver->TakeChanged()) {
@@ -1003,6 +1005,10 @@ private:
                 break;
             case Item::MotionBlur: v.items.push_back({L"Motion blur", OnOff(settings.motion_blur)}); break;
             case Item::ContactShadows: v.items.push_back({L"Align contact shadows", OnOff(settings.quarter_depth)}); break;
+            case Item::LightTextures:
+                v.items.push_back({L"Lighter textures (less memory)",
+                                   settings.light_textures == 0 ? L"Off" : settings.light_textures == 1 ? L"Medium" : L"Strong"});
+                break;
             case Item::BackgroundShaders: v.items.push_back({L"Shaders in background", OnOff(settings.background_shaders)}); break;
             case Item::DrawPipe: v.items.push_back({L"Draw pipeline", OnOff(settings.draw_pipe)}); break;
             case Item::FrameStats: v.items.push_back({L"Frame statistics", OnOff(settings.frame_stats)}); break;
@@ -1085,6 +1091,7 @@ private:
             return;
         case Item::MotionBlur: settings.motion_blur = !settings.motion_blur; break;
         case Item::ContactShadows: settings.quarter_depth = !settings.quarter_depth; break;
+        case Item::LightTextures: settings.light_textures = (settings.light_textures + direction + 3) % 3; break;
         case Item::BackgroundShaders: settings.background_shaders = !settings.background_shaders; break;
         case Item::DrawPipe: settings.draw_pipe = !settings.draw_pipe; break;
         case Item::FrameStats: settings.frame_stats = !settings.frame_stats; break;
@@ -1185,6 +1192,18 @@ private:
         }
     }
 
+    void CheckTextures() {
+        if (!making_textures) return;
+        const auto p = textures.Snapshot();
+        if (p.running) {
+            status = L"Making the lighter textures (once, a minute or two): " + tlou::Wide(p.step);
+            return;
+        }
+        making_textures = false;
+        AppLog("textures: " + std::string(p.ok ? "done" : "not possible") + " after " + std::to_string(int(p.seconds)) + " s");
+        Play();
+    }
+
     void Fail(const std::wstring& message) {
         AppLog("message: " + tlou::Utf8(message));
         status = message;
@@ -1204,6 +1223,7 @@ private:
             Fail(L"The file check found a problem: " + tlou::Wide(stage.problems.front()));
             return;
         }
+        if (making_textures) return; // it calls Play when done
         if (preparer.Snapshot().running) {
             play_after_prepare = true;
             status = L"Still preparing the game: it starts when that is done.";
@@ -1216,10 +1236,30 @@ private:
             return;
         }
         if (receiver) receiver->Stop();
+        const int light = settings.light_textures;
+        if (light && !tlou::TextureMaker::Ready(roots[root_index], local_state, light) &&
+            !tlou::TextureMaker::Failed(roots[root_index], local_state, light)) {
+            making_textures = true;
+            status = L"Making the lighter textures (once, a minute or two); the game starts by itself after that.";
+            status_warn = false;
+            ULARGE_INTEGER free{};
+            if (GetDiskFreeSpaceExW(local_state.c_str(), &free, nullptr, nullptr))
+                AppLog("textures: " + std::to_string(free.QuadPart >> 20) + " MiB of storage free for the app");
+            textures.Start(roots[root_index], local_state, light, [](const std::string& line) { AppLog(line); });
+            return;
+        }
         LogMissingImports(install_dir);
         LogFileAccess(roots[root_index] / L"CUSA00552" / L"eboot.bin");
         LogMemory("before the runtime");
         launch = tlou::BuildLaunch(stage, settings, user_dir, install_dir, state.core_window);
+        if (light && tlou::TextureMaker::Ready(roots[root_index], local_state, light)) {
+            // Before the update's layer: the first one with the file wins.
+            const auto update = std::find(launch.args.begin(), launch.args.end(), "--app0-overlay");
+            launch.args.insert(update, {"--app0-overlay", tlou::Utf8(tlou::TextureMaker::Folder(local_state, light).wstring())});
+            AppLog("textures: the lighter copy is used, level " + std::to_string(light));
+        } else {
+            AppLog(light ? "textures: the lighter copy could not be made, the game's own are used" : "textures: the game's own");
+        }
         SetEnvironmentBeforeLoad();
         AppLog("play: loading gow3-runtime.dll");
         SetEnvironmentVariableW(L"GOW3_LOAD_LOG", (local_state / L"app.log").c_str());
@@ -1330,6 +1370,8 @@ private:
     fs::path local_state, install_dir, user_dir, prepared_dir;
     tlou::Preparer preparer;
     bool preparing = false, play_after_prepare = false;
+    tlou::TextureMaker textures;
+    bool making_textures = false;
     tlou::Settings settings;
     std::vector<fs::path> roots;
     int root_index = 0;

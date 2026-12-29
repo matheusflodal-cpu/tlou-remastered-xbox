@@ -27,8 +27,8 @@ endif()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../prep ${CMAKE_BINARY_DIR}/prep)
 
 add_executable(TLOUUwp WIN32
-    src/App.cpp src/Host.cpp src/Stage.cpp src/Receiver.cpp src/Files.cpp src/Prepare.cpp
-    src/pch.h src/Host.h src/Stage.h src/Receiver.h src/Files.h src/Prepare.h
+    src/App.cpp src/Host.cpp src/Stage.cpp src/Receiver.cpp src/Files.cpp src/Prepare.cpp src/Textures.cpp
+    src/pch.h src/Host.h src/Stage.h src/Receiver.h src/Files.h src/Prepare.h src/Textures.h
     ${GOW3_UWP_INCLUDE}/gow3_uwp_host.h
     Package.appxmanifest ${ASSETS} ${RUNTIME_FILES})
 target_include_directories(TLOUUwp PRIVATE src ${GOW3_UWP_INCLUDE})

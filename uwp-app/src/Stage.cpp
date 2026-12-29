@@ -45,6 +45,7 @@ Settings Settings::Load(const fs::path& file) {
     s.cheat_items = json.GetNamedBoolean(L"cheat_items", s.cheat_items);
     s.cheat_tools = json.GetNamedBoolean(L"cheat_tools", s.cheat_tools);
     s.cheat_dev_menu = json.GetNamedBoolean(L"cheat_dev_menu", s.cheat_dev_menu);
+    s.light_textures = std::clamp(int(json.GetNamedNumber(L"light_textures", s.light_textures)), 0, 2);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
     s.root = std::wstring(json.GetNamedString(L"root", L""));
@@ -60,6 +61,7 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"cheat_items", JsonValue::CreateBooleanValue(cheat_items));
     json.SetNamedValue(L"cheat_tools", JsonValue::CreateBooleanValue(cheat_tools));
     json.SetNamedValue(L"cheat_dev_menu", JsonValue::CreateBooleanValue(cheat_dev_menu));
+    json.SetNamedValue(L"light_textures", JsonValue::CreateNumberValue(light_textures));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
     json.SetNamedValue(L"root", JsonValue::CreateStringValue(root));
