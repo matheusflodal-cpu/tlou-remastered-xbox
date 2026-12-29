@@ -51,6 +51,8 @@ Settings Settings::Load(const fs::path& file) {
     s.whole_pipelines = json.GetNamedBoolean(L"whole_pipelines", s.whole_pipelines);
     s.keep_models = json.GetNamedBoolean(L"keep_models", s.keep_models);
     s.cheaper_draws = json.GetNamedBoolean(L"cheaper_draws", s.cheaper_draws);
+    s.view_slots = json.GetNamedBoolean(L"view_slots", s.view_slots);
+    s.split_fetch = json.GetNamedBoolean(L"split_fetch", s.split_fetch);
     s.limit_30 = json.GetNamedBoolean(L"limit_30", s.limit_30);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
@@ -73,6 +75,8 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"whole_pipelines", JsonValue::CreateBooleanValue(whole_pipelines));
     json.SetNamedValue(L"keep_models", JsonValue::CreateBooleanValue(keep_models));
     json.SetNamedValue(L"cheaper_draws", JsonValue::CreateBooleanValue(cheaper_draws));
+    json.SetNamedValue(L"view_slots", JsonValue::CreateBooleanValue(view_slots));
+    json.SetNamedValue(L"split_fetch", JsonValue::CreateBooleanValue(split_fetch));
     json.SetNamedValue(L"limit_30", JsonValue::CreateBooleanValue(limit_30));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
@@ -238,10 +242,10 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env["GOW3_EARLY_ROOM"] = settings.early_room ? "1" : "0";
     env["GOW3_WHOLE_PIPELINES"] = settings.whole_pipelines ? "1" : "0";
     env["GOW3_KEEP_MODELS"] = settings.keep_models ? "1" : "0";
-    env["GOW3_CHEAPER_DRAWS"] = env["DZN_VIEW_SLOTS"] = settings.cheaper_draws ? "1" : "0";
-    // Where the three drawing threads spend their time, for two minutes of a session (0.3.82; tools read it).
-    env.emplace("GOW3_PROFILE_STACKS", "28");
-    env.emplace("GOW3_PROFILE_WHEN", "270-330,540-600");
+    env["GOW3_CHEAPER_DRAWS"] = settings.cheaper_draws ? "1" : "0";
+    env["DZN_VIEW_SLOTS"] = settings.view_slots ? "1" : "0";
+    env["GOW3_SPLIT_FETCH"] = settings.split_fetch ? "1" : "0";
+    // (GOW3_PROFILE_STACKS=28 with GOW3_PROFILE_WHEN=270-330,540-600: the same for two minutes of a session.)
     if (settings.limit_30) env["GOW3_FPS_LIMIT"] = "30";
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;

@@ -1,6 +1,7 @@
 // TLOU.Uwp: the launcher (drawn with Direct2D, driven by the controller) and the host of
 // gow3-runtime.dll, which runs the game in this app's CoreWindow.
 #include "pch.h"
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include "Host.h"
@@ -55,9 +56,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.82 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.83 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, CheaperDraws, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, CheaperDraws, ViewSlots, SplitFetch, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -270,16 +271,18 @@ public:
 
         const float list_w = size.width * 0.46f;
         float y = top + 110;
+        // Every line stays on the screen, with room for the status below.
+        const float row = std::clamp((size.height - y - 70) / float(std::max<size_t>(view.items.size(), 1)), 30.0f, 48.0f);
         for (size_t i = 0; i < view.items.size(); ++i) {
             const bool on = int(i) == view.selected;
             if (on) {
-                d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(margin - 14, y - 4, margin + list_w, y + 42), 8, 8),
+                d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(margin - 14, y - 4, margin + list_w, y + row - 6), 8, 8),
                                           accent_brush.Get());
             }
-            Text(view.items[i].first, item_font.Get(), text_brush.Get(), margin, y, list_w * 0.55f, 44);
+            Text(view.items[i].first, item_font.Get(), text_brush.Get(), margin, y, list_w * 0.62f, row);
             Text(view.items[i].second, item_font.Get(), on ? text_brush.Get() : dim_brush.Get(),
-                 margin + list_w * 0.55f, y, list_w * 0.45f - 10, 44);
-            y += 48;
+                 margin + list_w * 0.62f, y, list_w * 0.38f - 10, row);
+            y += row;
         }
         const float px = margin + list_w + 40, pw = size.width - px - margin;
         d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(px, top + 106, px + pw, y), 10, 10), panel_brush.Get());
@@ -335,7 +338,7 @@ private:
                                                   DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &out), "font");
         };
         if (!font(L"Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, 46.0f, title_font) ||
-            !font(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, 28.0f, item_font) ||
+            !font(L"Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, 24.0f, item_font) ||
             !font(L"Consolas", DWRITE_FONT_WEIGHT_NORMAL, 17.0f, small_font)) return false;
         auto brush = [&](D2D1_COLOR_F color, ComPtr<ID2D1SolidColorBrush>& out) {
             return Check(d2d->CreateSolidColorBrush(color, &out), "brush");
@@ -1010,6 +1013,8 @@ private:
             case Item::WholePipelines: v.items.push_back({L"Shaders finished early (new)", OnOff(settings.whole_pipelines)}); break;
             case Item::KeepModels: v.items.push_back({L"Models kept in new areas (new)", OnOff(settings.keep_models)}); break;
             case Item::CheaperDraws: v.items.push_back({L"Cheaper draws (new)", OnOff(settings.cheaper_draws)}); break;
+            case Item::ViewSlots: v.items.push_back({L"Image views made once (new)", OnOff(settings.view_slots)}); break;
+            case Item::SplitFetch: v.items.push_back({L"Drawing does not wait for copies (new)", OnOff(settings.split_fetch)}); break;
             case Item::Limit30: v.items.push_back({L"Limit to 30 FPS", OnOff(settings.limit_30)}); break;
             case Item::LightTextures:
                 v.items.push_back({L"Lighter textures (less memory)",
@@ -1102,6 +1107,8 @@ private:
         case Item::WholePipelines: settings.whole_pipelines = !settings.whole_pipelines; break;
         case Item::KeepModels: settings.keep_models = !settings.keep_models; break;
         case Item::CheaperDraws: settings.cheaper_draws = !settings.cheaper_draws; break;
+        case Item::ViewSlots: settings.view_slots = !settings.view_slots; break;
+        case Item::SplitFetch: settings.split_fetch = !settings.split_fetch; break;
         case Item::Limit30: settings.limit_30 = !settings.limit_30; break;
         case Item::LightTextures: settings.light_textures = (settings.light_textures + direction + 3) % 3; break;
         case Item::BackgroundShaders: settings.background_shaders = !settings.background_shaders; break;

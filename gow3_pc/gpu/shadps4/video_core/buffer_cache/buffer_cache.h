@@ -592,7 +592,46 @@ private:
     /// gow3 21 Oct 2026 (GOW3_FETCH_NO_BLOCK=1): `finished_only` takes only pages whose GPU
     /// writes have finished (false when the page's own have not), so the copy waits for no GPU
     /// work.
-    bool CopyFinishedGpuPage(VAddr page, bool finished_only = false);
+    /// `started` (a guest thread's request): the copy is only submitted, and the guest thread waits for it
+    /// (see SideFetch). Null in it: the copy was waited for here, as without it.
+    struct SideFetch;
+    bool CopyFinishedGpuPage(VAddr page, bool finished_only = false, SideFetch** started = nullptr);
+    /// A page fetch in two parts. The GPU command thread submits the copy and goes on with its draws; the
+    /// guest thread that needs the page waits for the GPU (WaitSideFetch) and sends the second part
+    /// (LandSideFetch), which writes what is still the newest data into guest memory. The wait for the copy
+    /// alone was 16-17% of the command thread on the Xbox. GOW3_SPLIT_FETCH=0: off.
+    struct SideFetch {
+        static constexpr u64 Capacity = 256 * 1024;
+        struct Page {
+            VAddr address;
+            u64 tick; ///< its newest GPU write when the copy was submitted
+            u32 first_piece, end_piece;
+        };
+        vk::CommandBuffer cmd;
+        std::unique_ptr<Buffer> buffer;
+        const Buffer* arena = nullptr;
+        u64 done = 0; ///< of urgent_timeline
+        bool busy = false;
+        std::vector<Page> pages;
+        std::vector<std::pair<VAddr, u64>> pieces;
+        std::vector<u8> before; ///< guest memory's bytes of the pieces at the submission
+    };
+    static bool SplitFetches();
+    SideFetch* StartSideFetch(std::span<const VAddr> pages, u64 wait_tick);
+    void WaitSideFetch(const SideFetch& fetch) const;
+    /// GPU command thread. False: `page` changed meanwhile (new GPU data, or someone else fetched it).
+    bool LandSideFetch(SideFetch& fetch, VAddr page);
+    /// A submitted copy still reads `arena`.
+    bool SideFetchReads(const Buffer* arena) const {
+        return std::ranges::any_of(side_fetches,
+                                   [&](const auto& fetch) { return fetch->busy && fetch->arena == arena; });
+    }
+    std::vector<std::unique_ptr<SideFetch>> side_fetches;
+    /// Submits a copy from `arena` on the second queue after main-queue tick `wait_tick`: the value of
+    /// urgent_timeline it signals, 0 when it could not.
+    u64 SubmitSideCopy(vk::CommandBuffer cmd, const Buffer& arena, vk::Buffer target,
+                       std::span<const vk::BufferCopy> copies, u64 wait_tick);
+    void MakeSideQueueObjects();
     /// gow3: copies GPU data of `pieces` to guest memory with a copy on the second queue that
     /// waits for main-queue tick `wait_tick` only. False: not possible.
     bool SideQueueFetch(std::span<const std::pair<VAddr, u64>> pieces, u64 wait_tick);

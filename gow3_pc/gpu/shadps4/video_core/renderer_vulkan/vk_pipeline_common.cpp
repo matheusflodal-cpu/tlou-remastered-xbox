@@ -31,6 +31,15 @@ bool Pipeline::CheaperDraws() {
     return on;
 }
 
+bool Pipeline::NeedsOneView(const Shader::BufferResource& buffer) {
+    using Shader::IR::Type;
+    u32 types = 0;
+    for (const auto type : {Type::U64, Type::U32, Type::F32, Type::U16, Type::U8}) {
+        types += True(buffer.used_types & type) ? 1 : 0;
+    }
+    return !buffer.is_written && types == 1 && buffer.buffer_type != Shader::BufferType::DmaBuffers;
+}
+
 void Pipeline::BindResources(DescriptorWrites& set_writes,
                              const Shader::PushData& push_data) const {
     const auto bind_point =

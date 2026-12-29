@@ -68,6 +68,10 @@ public:
     /// A binding flag of our Dozen (dzn_private.h, DZN_BINDING_ONLY_READ): a storage buffer the shader
     /// declares NonWritable needs one Direct3D view, not two.
     static constexpr auto OnlyRead = static_cast<vk::DescriptorBindingFlagBits>(1u << 30);
+    /// Only a buffer read as one type: DefineBuffers declares one variable per type, and Mesa's
+    /// merge_ubos_and_ssbos drops NonWritable from two that share a binding, so such a buffer is read
+    /// through the other view (0.3.82 left it empty: the game's menu flickered).
+    static bool NeedsOneView(const Shader::BufferResource& buffer);
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;

@@ -729,7 +729,7 @@ index 9d96f3a..49cba79 100644
                sizeof(layout->vk.blake3)) == 0) {
        VkDescriptorSet previous_handle =
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..86f26b0 100644
+index 23fa521..cf5f6d2 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
 @@ -836,6 +836,12 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
@@ -835,12 +835,16 @@ index 23fa521..86f26b0 100644
  
     /* Must be done after vk_device_init() because this function memset(0) the
      * whole struct.
-@@ -3614,6 +3658,25 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3614,6 +3658,29 @@ dzn_device_create(struct dzn_physical_device *pdev,
        }
     }
  
-+   const char *view_slots = os_get_option("DZN_VIEW_SLOTS");
-+   if (!device->bindless && !(view_slots && view_slots[0] == '0')) {
++   /* (os_get_option answers NULL in the Xbox build.) */
++   char view_slots[8] = "";
++   GetEnvironmentVariableA("DZN_VIEW_SLOTS", view_slots, sizeof(view_slots));
++   if (device->bindless || view_slots[0] == '0') {
++      _debug_printf("DZN: image views kept as descriptors: no\n");
++   } else {
 +      const D3D12_DESCRIPTOR_HEAP_DESC slots = {
 +         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
 +         .NumDescriptors = DZN_VIEW_SLOT_COUNT,
@@ -861,7 +865,7 @@ index 23fa521..86f26b0 100644
     simple_mtx_init(&device->internal_buf_pool.lock, mtx_plain);
     for (uint32_t b = 0; b < ARRAY_SIZE(device->internal_buf_pool.bufs); b++)
        list_inithead(&device->internal_buf_pool.bufs[b]);
-@@ -3796,6 +3859,93 @@ dzn_device_memory_emit_address_binding_report(
+@@ -3796,6 +3863,93 @@ dzn_device_memory_emit_address_binding_report(
                               base_address, size, type);
  }
  
@@ -955,7 +959,7 @@ index 23fa521..86f26b0 100644
  static void
  dzn_device_memory_destroy(struct dzn_device_memory *mem,
                            const VkAllocationCallbacks *pAllocator)
-@@ -3821,6 +3971,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+@@ -3821,6 +3975,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
     if (mem->map_res)
        ID3D12Resource_Release(mem->map_res);
  
@@ -966,7 +970,7 @@ index 23fa521..86f26b0 100644
     if (mem->heap)
        ID3D12Heap_Release(mem->heap);
  
-@@ -4050,6 +4204,23 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4050,6 +4208,23 @@ dzn_device_memory_create(struct dzn_device *device,
  
     VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     HRESULT allocation_hr = S_OK;
@@ -990,7 +994,7 @@ index 23fa521..86f26b0 100644
  
  #ifdef _WIN32
     HANDLE handle_from_name = NULL;
-@@ -4140,6 +4311,10 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4140,6 +4315,10 @@ dzn_device_memory_create(struct dzn_device *device,
               desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
              goto cleanup;
        }
@@ -1001,7 +1005,7 @@ index 23fa521..86f26b0 100644
     } else if (image) {
        if (device->dev10 && image->castable_format_count > 0) {
           D3D12_RESOURCE_DESC1 desc = {
-@@ -4251,6 +4426,14 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4251,6 +4430,14 @@ dzn_device_memory_create(struct dzn_device *device,
     return VK_SUCCESS;
  
  cleanup:
@@ -1016,7 +1020,7 @@ index 23fa521..86f26b0 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
-@@ -4846,8 +5029,18 @@ bool
+@@ -4846,8 +5033,18 @@ bool
  dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
                                  const D3D12_TEXTURE_COPY_LOCATION *loc)
  {

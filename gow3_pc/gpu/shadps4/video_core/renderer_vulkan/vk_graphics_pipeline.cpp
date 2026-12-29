@@ -766,7 +766,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             const auto sharp =
                 preloading ? AmdGpu::Buffer{}
                            : buffer.GetSharp(*stage); // See for the comment in compute PL creation
-            only_read.push_back(!buffer.is_written);
+            only_read.push_back(NeedsOneView(buffer));
             bindings.push_back({
                 .binding = binding++,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,

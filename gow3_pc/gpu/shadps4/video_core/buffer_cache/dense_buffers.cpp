@@ -467,7 +467,7 @@ void BufferCache::MakeRoom(u64 size) {
     const auto free_done = [&] {
         u64 freed = 0;
         std::erase_if(retired_arenas, [&](const auto& retired) {
-            if (!retired.second || !scheduler.IsFree(retired.second)) {
+            if (!retired.second || !scheduler.IsFree(retired.second) || SideFetchReads(retired.first)) {
                 return false;
             }
             freed += retired.first->size_bytes;
@@ -653,7 +653,7 @@ void BufferCache::ReleaseRetiredArenas() {
             retired.second = scheduler.CurrentTick();
             return false;
         }
-        if (!scheduler.IsFree(retired.second)) {
+        if (!scheduler.IsFree(retired.second) || SideFetchReads(retired.first)) {
             return false;
         }
         const auto arena = std::ranges::find_if(

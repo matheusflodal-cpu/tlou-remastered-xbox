@@ -1263,13 +1263,15 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     }();
     u64 deferred_tick = 0;
     bool allow_defer = no_block && is_write && !assume_locks;
+    SideFetch* fetch = nullptr; // submitted, waited for below
+    bool allow_split = is_write && !assume_locks && SplitFetches();
     // gow3 26 Oct 2026 diagnostics (GOW3_FAULT_TIMES=1): how the request ended, and when the GPU
     // command thread took it (TakeWriteFaultNote).
     const char* path = "";
     const char* wait_note = "";
     std::chrono::steady_clock::time_point started{};
     const auto flush_request = [this, device_addr, size, is_write, &deferred_tick, &allow_defer,
-                                &path, &wait_note, &started] {
+                                &fetch, &allow_split, &path, &wait_note, &started] {
         started = std::chrono::steady_clock::now();
         if (!is_write && FaultStatsEnabled() && gpu_modified_ranges.Intersects(device_addr, size)) {
             std::scoped_lock lock{g_writers_mutex};
@@ -1619,7 +1621,11 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
                 return semaphore->IsFree(newest);
             };
             if (batch_mapped && batch_window && arena_host_mapped && instance.GetCopyQueue() &&
-                other_finished_page() && CopyFinishedGpuPage(page)) {
+                other_finished_page() && CopyFinishedGpuPage(page, false, allow_split ? &fetch : nullptr)) {
+                if (fetch) {
+                    path = "batched copy, waited for by the game";
+                    return;
+                }
                 memory_tracker->MarkRegionAsCpuModified(device_addr, size);
                 path = "batched copy";
                 return;
@@ -1701,7 +1707,12 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
                     }
                 }
             }
-            if (ReadFinishedGpuPage(page) || CopyFinishedGpuPage(page, allow_defer)) {
+            if (ReadFinishedGpuPage(page) ||
+                CopyFinishedGpuPage(page, allow_defer, allow_split ? &fetch : nullptr)) {
+                if (fetch) {
+                    path = "copied, waited for by the game";
+                    return;
+                }
                 memory_tracker->MarkRegionAsCpuModified(device_addr, size);
                 path = "copied";
                 return;
@@ -1826,7 +1837,20 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
         // waited for here; the request starts over (the page may have changed meanwhile). After
         // three such waits the old path (the command thread waits) ends it.
         u32 deferrals = 0;
-        for (u32 attempt = 1; deferred_tick; ++attempt) {
+        for (u32 attempt = 1; deferred_tick || fetch; ++attempt) {
+            if (auto* const submitted = std::exchange(fetch, nullptr)) {
+                WaitSideFetch(*submitted);
+                allow_split = attempt < 4;
+                allow_defer = allow_defer && attempt < 3;
+                liverpool->SendFaultCommand([&] {
+                    if (LandSideFetch(*submitted, Common::AlignDown(device_addr, 4096))) {
+                        memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+                    } else {
+                        flush_request();
+                    }
+                });
+                continue;
+            }
             const u64 tick = std::exchange(deferred_tick, 0);
             const auto wait_start = std::chrono::steady_clock::now();
             scheduler.GetWorkSemaphore()->Wait(tick);
@@ -4675,6 +4699,70 @@ static bool UrgentCopiesEnabled() {
     return enabled;
 }
 
+void BufferCache::MakeSideQueueObjects() {
+    const auto device = instance.GetDevice();
+    if (!urgent_pool) {
+        urgent_pool = Vulkan::Check<"urgent copy pool">(device.createCommandPoolUnique({
+            .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer |
+                     vk::CommandPoolCreateFlagBits::eTransient,
+            .queueFamilyIndex = instance.GetGraphicsQueueFamilyIndex(),
+        }));
+        urgent_cmd = Vulkan::Check<"urgent copy buffer">(device.allocateCommandBuffers({
+            .commandPool = *urgent_pool,
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1,
+        }))[0];
+        const vk::SemaphoreTypeCreateInfo timeline_ci = {
+            .semaphoreType = vk::SemaphoreType::eTimeline,
+            .initialValue = 0,
+        };
+        urgent_timeline = Vulkan::Check<"urgent copy timeline">(
+            device.createSemaphoreUnique({.pNext = &timeline_ci}));
+    }
+}
+
+u64 BufferCache::SubmitSideCopy(vk::CommandBuffer cmd, const Buffer& arena, vk::Buffer target,
+                                std::span<const vk::BufferCopy> copies, u64 wait_tick) {
+    std::ignore = cmd.reset();
+    std::ignore = cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    cmd.copyBuffer(arena.Handle(), target, copies);
+#pragma push_macro("MemoryBarrier")
+#undef MemoryBarrier
+    const vk::MemoryBarrier to_host = {
+        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eHostRead,
+    };
+#pragma pop_macro("MemoryBarrier")
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
+    std::ignore = cmd.end();
+    const vk::Semaphore timeline = scheduler.GetWorkSemaphore()->Handle();
+    const vk::Semaphore done = *urgent_timeline;
+    const u64 done_value = urgent_value + 1;
+    const vk::PipelineStageFlags wait_stage = vk::PipelineStageFlagBits::eAllCommands;
+    const vk::TimelineSemaphoreSubmitInfo timeline_si = {
+        .waitSemaphoreValueCount = 1,
+        .pWaitSemaphoreValues = &wait_tick,
+        .signalSemaphoreValueCount = 1,
+        .pSignalSemaphoreValues = &done_value,
+    };
+    const vk::SubmitInfo submit = {
+        .pNext = &timeline_si,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &timeline,
+        .pWaitDstStageMask = &wait_stage,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd,
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores = &done,
+    };
+    if (instance.GetCopyQueue().submit(submit) != vk::Result::eSuccess) {
+        return 0;
+    }
+    urgent_value = done_value;
+    return done_value;
+}
+
 bool BufferCache::SideQueueFetch(std::span<const std::pair<VAddr, u64>> pieces, u64 wait_tick) {
     const vk::Queue queue = instance.GetCopyQueue();
     if (!UrgentCopiesEnabled() || !queue || pieces.empty() || !wait_tick) {
@@ -4700,25 +4788,7 @@ bool BufferCache::SideQueueFetch(std::span<const std::pair<VAddr, u64>> pieces, 
     for (const auto& [address, size] : pieces) {
         total += size;
     }
-    const auto device = instance.GetDevice();
-    if (!urgent_pool) {
-        urgent_pool = Vulkan::Check<"urgent copy pool">(device.createCommandPoolUnique({
-            .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer |
-                     vk::CommandPoolCreateFlagBits::eTransient,
-            .queueFamilyIndex = instance.GetGraphicsQueueFamilyIndex(),
-        }));
-        urgent_cmd = Vulkan::Check<"urgent copy buffer">(device.allocateCommandBuffers({
-            .commandPool = *urgent_pool,
-            .level = vk::CommandBufferLevel::ePrimary,
-            .commandBufferCount = 1,
-        }))[0];
-        const vk::SemaphoreTypeCreateInfo timeline_ci = {
-            .semaphoreType = vk::SemaphoreType::eTimeline,
-            .initialValue = 0,
-        };
-        urgent_timeline = Vulkan::Check<"urgent copy timeline">(
-            device.createSemaphoreUnique({.pNext = &timeline_ci}));
-    }
+    MakeSideQueueObjects();
     const auto staging = staging_pool.Request(total, MemoryType::HostCached);
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     u64 offset = staging.offset;
@@ -4726,43 +4796,12 @@ bool BufferCache::SideQueueFetch(std::span<const std::pair<VAddr, u64>> pieces, 
         copies.push_back({address - arena->cpu_addr, offset, size});
         offset += size;
     }
-    std::ignore = urgent_cmd.reset();
-    std::ignore = urgent_cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    urgent_cmd.copyBuffer(arena->Handle(), staging.buffer->Handle(), copies);
-#pragma push_macro("MemoryBarrier")
-#undef MemoryBarrier
-    const vk::MemoryBarrier to_host = {
-        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-        .dstAccessMask = vk::AccessFlagBits::eHostRead,
-    };
-#pragma pop_macro("MemoryBarrier")
-    urgent_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                               vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
-    std::ignore = urgent_cmd.end();
-    const vk::Semaphore timeline = scheduler.GetWorkSemaphore()->Handle();
-    const vk::Semaphore done = *urgent_timeline;
-    const u64 done_value = urgent_value + 1;
-    const vk::PipelineStageFlags wait_stage = vk::PipelineStageFlagBits::eAllCommands;
-    const vk::TimelineSemaphoreSubmitInfo timeline_si = {
-        .waitSemaphoreValueCount = 1,
-        .pWaitSemaphoreValues = &wait_tick,
-        .signalSemaphoreValueCount = 1,
-        .pSignalSemaphoreValues = &done_value,
-    };
-    const vk::SubmitInfo submit = {
-        .pNext = &timeline_si,
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &timeline,
-        .pWaitDstStageMask = &wait_stage,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &urgent_cmd,
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &done,
-    };
-    if (queue.submit(submit) != vk::Result::eSuccess) {
+    const u64 done_value = SubmitSideCopy(urgent_cmd, *arena, staging.buffer->Handle(), copies, wait_tick);
+    if (!done_value) {
         return false;
     }
-    urgent_value = done_value;
+    const auto device = instance.GetDevice();
+    const vk::Semaphore done = *urgent_timeline;
     const vk::SemaphoreWaitInfo wait_info = {
         .semaphoreCount = 1,
         .pSemaphores = &done,
@@ -4791,7 +4830,164 @@ bool BufferCache::SideQueueFetch(std::span<const std::pair<VAddr, u64>> pieces, 
     return true;
 }
 
-bool BufferCache::CopyFinishedGpuPage(VAddr page, bool finished_only) {
+bool BufferCache::SplitFetches() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_SPLIT_FETCH");
+        const bool wanted = !(env && env[0] == '0');
+        std::printf("GPU: copies of finished GPU pages are waited for on the %s\n",
+                    wanted ? "game's thread (GOW3_SPLIT_FETCH=0: the GPU command thread)" : "GPU command thread");
+        return wanted;
+    }();
+    return on;
+}
+
+BufferCache::SideFetch* BufferCache::StartSideFetch(std::span<const VAddr> pages, u64 wait_tick) {
+    if (!instance.GetCopyQueue() || pages.empty() || !wait_tick) {
+        return nullptr;
+    }
+    const auto* arena = GetArena(pages.front() >> block_shift, (pages.back() + 4095) >> block_shift);
+    if (!arena) {
+        return nullptr;
+    }
+    MakeSideQueueObjects();
+    auto free = std::ranges::find_if(side_fetches, [](const auto& fetch) { return !fetch->busy; });
+    if (free == side_fetches.end()) {
+        if (side_fetches.size() >= 16) {
+            return nullptr;
+        }
+        auto made = std::make_unique<SideFetch>();
+        made->cmd = Vulkan::Check<"side fetch command buffer">(instance.GetDevice().allocateCommandBuffers({
+            .commandPool = *urgent_pool,
+            .level = vk::CommandBufferLevel::ePrimary,
+            .commandBufferCount = 1,
+        }))[0];
+        made->buffer = std::make_unique<Buffer>(instance, 0, SideFetch::Capacity, MemoryType::HostCached,
+                                                "Page fetch");
+        if (made->buffer->mapped_data.empty()) {
+            return nullptr;
+        }
+        side_fetches.push_back(std::move(made));
+        free = std::prev(side_fetches.end());
+    }
+    SideFetch& fetch = **free;
+    fetch.pages.clear();
+    fetch.pieces.clear();
+    u64 total = 0;
+    for (const VAddr page : pages) {
+        const u32 first = static_cast<u32>(fetch.pieces.size());
+        gpu_modified_ranges.ForEachInRange(page, 4096, [&](VAddr lo, VAddr hi) {
+            fetch.pieces.emplace_back(lo, hi - lo);
+            total += hi - lo;
+        });
+        fetch.pages.push_back({page, FetchableWindowTick(page, false), first, static_cast<u32>(fetch.pieces.size())});
+        if (!fetch.pages.back().tick) {
+            return nullptr;
+        }
+    }
+    if (!total || total > SideFetch::Capacity) {
+        return nullptr;
+    }
+    boost::container::small_vector<vk::BufferCopy, 64> copies;
+    fetch.before.resize(total);
+    u64 offset = 0;
+    for (const auto& [address, size] : fetch.pieces) {
+        if (!resident_ranges.Contains(address >> block_shift, ((address + size - 1) >> block_shift) + 1) ||
+            !memory->TryReadBacking(address, fetch.before.data() + offset, size)) {
+            return nullptr;
+        }
+        copies.push_back({address - arena->cpu_addr, offset, size});
+        offset += size;
+    }
+    fetch.done = SubmitSideCopy(fetch.cmd, *arena, fetch.buffer->Handle(), copies, wait_tick);
+    if (!fetch.done) {
+        return nullptr;
+    }
+    fetch.arena = arena;
+    fetch.busy = true;
+    return &fetch;
+}
+
+static std::atomic<u32> g_split_fetches{0}, g_split_again{0};
+static std::atomic<u64> g_split_wait_us{0};
+
+void BufferCache::WaitSideFetch(const SideFetch& fetch) const {
+    const auto start = std::chrono::steady_clock::now();
+    const vk::Semaphore done = *urgent_timeline;
+    const vk::SemaphoreWaitInfo wait_info = {
+        .semaphoreCount = 1,
+        .pSemaphores = &done,
+        .pValues = &fetch.done,
+    };
+    std::ignore = instance.GetDevice().waitSemaphores(wait_info, std::numeric_limits<u64>::max());
+    g_split_wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - start)
+                                  .count(),
+                              std::memory_order_relaxed);
+}
+
+bool BufferCache::LandSideFetch(SideFetch& fetch, VAddr page) {
+    u64 total = 0;
+    for (const auto& piece : fetch.pieces) {
+        total += piece.second;
+    }
+    fetch.buffer->Invalidate(0, total);
+    u8* fetched = fetch.buffer->mapped_data.data();
+    const u8* before = fetch.before.data();
+    std::vector<u8> now;
+    bool landed = false;
+    for (const auto& [address, tick, first, end] : fetch.pages) {
+        // Newer GPU data, a page another thread's request fetched first, one the game wrote since: not ours.
+        const bool ours = FetchableWindowTick(address, false) == tick &&
+                          memory_tracker->IsRegionGpuModified(address, 4096) &&
+                          !memory_tracker->IsRegionCpuModified(address, 4096);
+        for (u32 i = first; i < end; ++i) {
+            const auto [piece, size] = fetch.pieces[i];
+            if (ours) {
+                // Bytes the runtime wrote meanwhile (labels, small copies) are newer than the copy.
+                now.resize(size);
+                if (memory->TryReadBacking(piece, now.data(), size) && std::memcmp(now.data(), before, size) != 0) {
+                    for (u64 byte = 0; byte < size; ++byte) {
+                        if (now[byte] != before[byte]) {
+                            fetched[byte] = now[byte];
+                        }
+                    }
+                }
+                // Only what is still the GPU's: ranges taken back since were written by the CPU side.
+                gpu_modified_ranges.ForEachInRange(piece, size, [&](VAddr lo, VAddr hi) {
+                    const u8* source = fetched + (lo - piece);
+                    if (!memory->TryWriteBacking(std::bit_cast<u8*>(lo), source, hi - lo)) {
+                        std::memcpy(std::bit_cast<void*>(lo), source, hi - lo);
+                    }
+                });
+            }
+            fetched += size;
+            before += size;
+        }
+        if (ours) {
+            FinishPageFetch(address);
+            landed |= address == page;
+        }
+    }
+    fetch.busy = false;
+    fetch.arena = nullptr;
+    g_split_fetches.fetch_add(1, std::memory_order_relaxed);
+    g_split_again.fetch_add(landed ? 0 : 1, std::memory_order_relaxed);
+    if (Gow3Stats::enabled) {
+        static auto reported = std::chrono::steady_clock::now();
+        if (const auto time = std::chrono::steady_clock::now(); time - reported >= std::chrono::seconds{5}) {
+            reported = time;
+            const u32 count = g_split_fetches.exchange(0);
+            const double ms = g_split_wait_us.exchange(0) / 1e3;
+            std::printf("Page fetches (5 s): %u, the game's threads waited %.0f ms for them (%.2f ms each), %u "
+                        "asked for again\n",
+                        count, ms, count ? ms / count : 0.0, g_split_again.exchange(0));
+            std::fflush(stdout);
+        }
+    }
+    return landed;
+}
+
+bool BufferCache::CopyFinishedGpuPage(VAddr page, bool finished_only, SideFetch** started) {
     if (!UrgentCopiesEnabled() || !instance.GetCopyQueue()) {
         return false;
     }
@@ -4857,6 +5053,9 @@ bool BufferCache::CopyFinishedGpuPage(VAddr page, bool finished_only) {
         std::ranges::sort(pages);
     }
     const auto fetch = [&](std::span<const VAddr> list, u64 wait) {
+        if (started && (*started = StartSideFetch(list, wait))) {
+            return true;
+        }
         boost::container::small_vector<std::pair<VAddr, u64>, 64> pieces;
         for (const VAddr fetched : list) {
             gpu_modified_ranges.ForEachInRange(fetched, 4096, [&](VAddr lo, VAddr hi) {
