@@ -91,6 +91,11 @@ public:
         return queue_family_index;
     }
 
+    /// The family of GetCopyQueue: buffer copies only when it is not the graphics one.
+    u32 GetCopyQueueFamilyIndex() const {
+        return copy_queue_family_index;
+    }
+
     u32 GetPresentQueueFamilyIndex() const {
         return queue_family_index;
     }
@@ -598,6 +603,7 @@ private:
     vk::Queue present_queue;
     vk::Queue graphics_queue;
     vk::Queue copy_queue;
+    u32 copy_queue_family_index{0};
     vk::Queue sparse_queue;
     u32 sparse_queue_family_index{0};
     std::vector<vk::PhysicalDevice> physical_devices;

@@ -4705,7 +4705,7 @@ void BufferCache::MakeSideQueueObjects() {
         urgent_pool = Vulkan::Check<"urgent copy pool">(device.createCommandPoolUnique({
             .flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer |
                      vk::CommandPoolCreateFlagBits::eTransient,
-            .queueFamilyIndex = instance.GetGraphicsQueueFamilyIndex(),
+            .queueFamilyIndex = instance.GetCopyQueueFamilyIndex(),
         }));
         urgent_cmd = Vulkan::Check<"urgent copy buffer">(device.allocateCommandBuffers({
             .commandPool = *urgent_pool,

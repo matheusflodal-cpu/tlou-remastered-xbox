@@ -53,6 +53,8 @@ Settings Settings::Load(const fs::path& file) {
     s.cheaper_draws = json.GetNamedBoolean(L"cheaper_draws", s.cheaper_draws);
     s.view_slots = json.GetNamedBoolean(L"view_slots", s.view_slots);
     s.split_fetch = json.GetNamedBoolean(L"split_fetch", s.split_fetch);
+    s.page_pool = json.GetNamedBoolean(L"page_pool", s.page_pool);
+    s.copy_engine = json.GetNamedBoolean(L"copy_engine", s.copy_engine);
     s.limit_30 = json.GetNamedBoolean(L"limit_30", s.limit_30);
     s.quarter_depth = json.GetNamedBoolean(L"quarter_depth", s.quarter_depth);
     s.vulkan_driver = int(json.GetNamedNumber(L"vulkan_driver", s.vulkan_driver));
@@ -77,6 +79,8 @@ void Settings::Save(const fs::path& file) const {
     json.SetNamedValue(L"cheaper_draws", JsonValue::CreateBooleanValue(cheaper_draws));
     json.SetNamedValue(L"view_slots", JsonValue::CreateBooleanValue(view_slots));
     json.SetNamedValue(L"split_fetch", JsonValue::CreateBooleanValue(split_fetch));
+    json.SetNamedValue(L"page_pool", JsonValue::CreateBooleanValue(page_pool));
+    json.SetNamedValue(L"copy_engine", JsonValue::CreateBooleanValue(copy_engine));
     json.SetNamedValue(L"limit_30", JsonValue::CreateBooleanValue(limit_30));
     json.SetNamedValue(L"quarter_depth", JsonValue::CreateBooleanValue(quarter_depth));
     json.SetNamedValue(L"vulkan_driver", JsonValue::CreateNumberValue(vulkan_driver));
@@ -245,7 +249,11 @@ Launch BuildLaunch(const StageInfo& stage, const Settings& settings, const fs::p
     env["GOW3_CHEAPER_DRAWS"] = settings.cheaper_draws ? "1" : "0";
     env["DZN_VIEW_SLOTS"] = settings.view_slots ? "1" : "0";
     env["GOW3_SPLIT_FETCH"] = settings.split_fetch ? "1" : "0";
-    // (GOW3_PROFILE_STACKS=28 with GOW3_PROFILE_WHEN=270-330,540-600: the same for two minutes of a session.)
+    env["GOW3_PAGE_POOL"] = settings.page_pool ? "1" : "0";
+    env["GOW3_COPY_ENGINE"] = settings.copy_engine ? "1" : "0";
+    // Where the drawing threads spend their time, for two minutes of a session (tools read it).
+    env.emplace("GOW3_PROFILE_STACKS", "28");
+    env.emplace("GOW3_PROFILE_WHEN", "270-330,540-600");
     if (settings.limit_30) env["GOW3_FPS_LIMIT"] = "30";
     for (auto& entry : env) launch.env.emplace_back(entry.first, entry.second);
     return launch;

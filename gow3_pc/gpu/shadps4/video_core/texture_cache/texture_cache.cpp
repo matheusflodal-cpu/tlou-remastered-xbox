@@ -33,6 +33,7 @@ extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_fra
 
 #ifdef GOW3_UWP
 extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
+extern "C" void runtime_memory_need(uint64_t bytes); // uwp/guest_swap.inc
 #endif
 
 namespace VideoCore {
@@ -2172,6 +2173,7 @@ bool TextureCache::MakeRoomForImage(const ImageRoom& room, u32 round) {
         return false;
     }
     const u64 periods = std::min(unused_periods[round], gc_tick);
+    runtime_memory_need(128_MB);
     const u64 before = runtime_memory_app_free();
     u64 freed = 0;
     u32 evicted = 0;

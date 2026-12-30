@@ -556,7 +556,17 @@ private:
 };
 } // namespace
 
+#ifdef GOW3_UWP
+extern "C" void runtime_memory_need(uint64_t bytes); // uwp/guest_swap.inc
+#endif
+
 void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
+#ifdef GOW3_UWP
+    // Memory that counts as free holds pages of the game: a big image has its room before it is made.
+    if (u64{image_ci.extent.width} * image_ci.extent.height * image_ci.arrayLayers >= 1024 * 1024) {
+        runtime_memory_need(64_MB);
+    }
+#endif
     this->image_ci = image_ci;
     ASSERT(!image);
     if (ImageRecycler::Enabled() && ImageRecycler::Get().Take(image_ci, *this)) {

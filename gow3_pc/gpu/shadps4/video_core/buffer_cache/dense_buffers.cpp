@@ -28,6 +28,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 extern "C" uint64_t runtime_memory_app_free(void); // src/runtime_memory.c
+extern "C" void runtime_memory_need(uint64_t bytes); // uwp/guest_swap.inc
 extern "C" uint64_t runtime_memory_page_out(uint64_t bytes);
 extern "C" void runtime_memory_want_free(uint64_t bytes);
 
@@ -225,6 +226,8 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block, u32 li
 
     const u64 size = (last_page - first_page + 1) << arena_page_bits;
     MakeRoom(size);
+    // Part of what counts as free holds pages of the game: that much goes now.
+    runtime_memory_need(size);
     const Buffer* arena =
         &arenas.emplace_back(instance, first_page << arena_page_bits, size, MemoryType::DeviceLocal);
     for (const Buffer* old : previous) {

@@ -20,6 +20,8 @@ struct Settings {
     bool keep_models = true; // 0.3.80: buffers that stopped changing stay in GPU memory again
     bool cheaper_draws = true; // 0.3.82: descriptors in fewer bytes, one Direct3D view for buffers only read
     bool view_slots = true; // 0.3.82: Direct3D image views made once
+    bool page_pool = true; // 0.3.84: pages of the game that just left memory stay compressed in what lies free
+    bool copy_engine = true; // 0.3.84: urgent copies of GPU data on the copy engine's queue
     bool split_fetch = true; // 0.3.83: the game's threads wait for their copies of GPU data, not the drawing one
     bool limit_30 = false; // hold the game to 30 FPS: even frames where it cannot keep more
     bool quarter_depth = true; // v0.2.2: align contact shadows with object edges

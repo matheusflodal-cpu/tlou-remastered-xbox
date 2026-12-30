@@ -56,9 +56,9 @@ void AppLog(const std::string& line) {
 }
 
 constexpr wchar_t AppTitle[] = L"The Last of Us Remastered — UWP";
-constexpr wchar_t AppBuild[] = L"0.3.83 (njb-base, D3D12 launcher)";
+constexpr wchar_t AppBuild[] = L"0.3.84 (njb-base, D3D12 launcher)";
 
-enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, CheaperDraws, ViewSlots, SplitFetch, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
+enum class Item { Play, Prepare, WifiReceive, Location, MotionBlur, ContactShadows, LightTextures, NewPaths, EarlyRoom, WholePipelines, KeepModels, CheaperDraws, ViewSlots, SplitFetch, CopyEngine, PagePool, Limit30, BackgroundShaders, DrawPipe, FrameStats, VulkanDriver, CheatItems, CheatTools, CheatDevMenu, Exit, Count };
 
 // Which system DLLs and functions the packaged DLLs want and this system does not have. Windows only
 // says 126 or 127 for the whole chain; this names every one of them in app.log.
@@ -1014,6 +1014,8 @@ private:
             case Item::KeepModels: v.items.push_back({L"Models kept in new areas (new)", OnOff(settings.keep_models)}); break;
             case Item::CheaperDraws: v.items.push_back({L"Cheaper draws (new)", OnOff(settings.cheaper_draws)}); break;
             case Item::ViewSlots: v.items.push_back({L"Image views made once (new)", OnOff(settings.view_slots)}); break;
+            case Item::CopyEngine: v.items.push_back({L"Copies on their own queue (new)", OnOff(settings.copy_engine)}); break;
+            case Item::PagePool: v.items.push_back({L"Recent game memory kept (new)", OnOff(settings.page_pool)}); break;
             case Item::SplitFetch: v.items.push_back({L"Drawing does not wait for copies (new)", OnOff(settings.split_fetch)}); break;
             case Item::Limit30: v.items.push_back({L"Limit to 30 FPS", OnOff(settings.limit_30)}); break;
             case Item::LightTextures:
@@ -1108,6 +1110,8 @@ private:
         case Item::KeepModels: settings.keep_models = !settings.keep_models; break;
         case Item::CheaperDraws: settings.cheaper_draws = !settings.cheaper_draws; break;
         case Item::ViewSlots: settings.view_slots = !settings.view_slots; break;
+        case Item::CopyEngine: settings.copy_engine = !settings.copy_engine; break;
+        case Item::PagePool: settings.page_pool = !settings.page_pool; break;
         case Item::SplitFetch: settings.split_fetch = !settings.split_fetch; break;
         case Item::Limit30: settings.limit_30 = !settings.limit_30; break;
         case Item::LightTextures: settings.light_textures = (settings.light_textures + direction + 3) % 3; break;

@@ -92,7 +92,7 @@ index 425913d..16498cb 100644
           }
           if (non_writeable)
 diff --git a/src/microsoft/vulkan/dzn_cmd_buffer.c b/src/microsoft/vulkan/dzn_cmd_buffer.c
-index 5a92ba0..84ebaae 100644
+index 5a92ba0..0cf3bbe 100644
 --- a/src/microsoft/vulkan/dzn_cmd_buffer.c
 +++ b/src/microsoft/vulkan/dzn_cmd_buffer.c
 @@ -852,6 +852,11 @@ dzn_diagnostic_record_error(struct vk_command_buffer *base, VkResult result,
@@ -131,7 +131,25 @@ index 5a92ba0..84ebaae 100644
           struct dzn_device *device = container_of(cmdbuf->vk.base.device, struct dzn_device, vk);
           ID3D12InfoQueue *queue;
           if (SUCCEEDED(ID3D12Device1_QueryInterface(device->dev, &IID_ID3D12InfoQueue, (void **)&queue))) {
-@@ -3490,6 +3494,12 @@ dzn_cmd_buffer_alloc_internal_buf_impl(struct dzn_cmd_buffer *cmdbuf,
+@@ -2563,6 +2567,8 @@ dzn_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+                         const VkDependencyInfo *info)
+ {
+    VK_FROM_HANDLE(dzn_cmd_buffer, cmdbuf, commandBuffer);
++   if (cmdbuf->type == D3D12_COMMAND_LIST_TYPE_COPY)
++      return;
+ 
+    dzn_raw_image_barriers(cmdbuf, info, true);
+ 
+@@ -3001,6 +3007,8 @@ dzn_CmdPipelineBarrier2_enhanced(VkCommandBuffer commandBuffer,
+                                  const VkDependencyInfo *info)
+ {
+    VK_FROM_HANDLE(dzn_cmd_buffer, cmdbuf, commandBuffer);
++   if (cmdbuf->type == D3D12_COMMAND_LIST_TYPE_COPY)
++      return;
+ 
+    dzn_raw_image_barriers(cmdbuf, info, true);
+    dzn_cmd_buffer_feedback_attachments(cmdbuf, false);
+@@ -3490,6 +3498,12 @@ dzn_cmd_buffer_alloc_internal_buf_impl(struct dzn_cmd_buffer *cmdbuf,
     entry->res = res;
     entry->size = alloc_size;
     entry->init_state = init_state;
@@ -144,7 +162,7 @@ index 5a92ba0..84ebaae 100644
     list_addtail(&entry->link, &cmdbuf->internal_bufs[bucket]);
     *out = entry->res;
     if (offset)
-@@ -5230,9 +5240,12 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
+@@ -5230,9 +5244,12 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
           D3D12_RESOURCE_STATE_GENERIC_READ, 256, &upload, &offset);
        if (result != VK_SUCCESS)
           return;
@@ -159,7 +177,7 @@ index 5a92ba0..84ebaae 100644
           vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_MEMORY_MAP_FAILED);
           return;
        }
-@@ -5240,7 +5253,8 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
+@@ -5240,7 +5257,8 @@ dzn_cmd_buffer_update_sysvals(struct dzn_cmd_buffer *cmdbuf, uint32_t bindpoint)
        memcpy((uint8_t *)mapped + offset, cmdbuf->state.sysvals.gfx.viewport_sizes,
               sizeof(cmdbuf->state.sysvals.gfx.viewport_sizes));
        D3D12_RANGE written = {offset, offset + 256};
@@ -169,7 +187,22 @@ index 5a92ba0..84ebaae 100644
        ID3D12GraphicsCommandList1_SetGraphicsRootConstantBufferView(cmdbuf->cmdlist,
           pipeline->root.viewport_cbv_param_idx, ID3D12Resource_GetGPUVirtualAddress(upload) + offset);
        ID3D12GraphicsCommandList1_SetGraphicsRoot32BitConstants(cmdbuf->cmdlist, sysval_cbv_param_idx,
-@@ -6438,6 +6452,7 @@ dzn_cmd_buffer_alloc_raw_d32_scratch(struct dzn_cmd_buffer *cmdbuf,
+@@ -6274,6 +6292,14 @@ dzn_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(dzn_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(dzn_buffer, src_buffer, info->srcBuffer);
+    VK_FROM_HANDLE(dzn_buffer, dst_buffer, info->dstBuffer);
++   if (cmdbuf->type == D3D12_COMMAND_LIST_TYPE_COPY) {
++      /* Buffers are promoted to the copy states by themselves and decay after the list. */
++      for (uint32_t i = 0; i < info->regionCount; i++)
++         ID3D12GraphicsCommandList1_CopyBufferRegion(cmdbuf->cmdlist, dst_buffer->res, info->pRegions[i].dstOffset,
++                                                     src_buffer->res, info->pRegions[i].srcOffset,
++                                                     info->pRegions[i].size);
++      return;
++   }
+    if (!cmdbuf->enhanced_barriers && src_buffer->res == dst_buffer->res && info->regionCount) {
+       uint32_t size = 0;
+       for (uint32_t i = 0; i < info->regionCount; i++)
+@@ -6438,6 +6464,7 @@ dzn_cmd_buffer_alloc_raw_d32_scratch(struct dzn_cmd_buffer *cmdbuf,
     entry->res = scratch->res;
     entry->size = 0;
     entry->init_state = D3D12_RESOURCE_STATE_COMMON;
@@ -177,7 +210,7 @@ index 5a92ba0..84ebaae 100644
     list_addtail(&entry->link, &cmdbuf->internal_bufs[DZN_INTERNAL_BUF_DEFAULT]);
     return VK_SUCCESS;
  }
-@@ -8023,9 +8038,25 @@ dzn_cmd_buffer_push_descriptors(struct dzn_cmd_buffer *cmdbuf,
+@@ -8023,9 +8050,25 @@ dzn_cmd_buffer_push_descriptors(struct dzn_cmd_buffer *cmdbuf,
           break;
        }
     }
@@ -729,10 +762,20 @@ index 9d96f3a..49cba79 100644
                sizeof(layout->vk.blake3)) == 0) {
        VkDescriptorSet previous_handle =
 diff --git a/src/microsoft/vulkan/dzn_device.c b/src/microsoft/vulkan/dzn_device.c
-index 23fa521..cf5f6d2 100644
+index 23fa521..d3414b6 100644
 --- a/src/microsoft/vulkan/dzn_device.c
 +++ b/src/microsoft/vulkan/dzn_device.c
-@@ -836,6 +836,12 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
+@@ -236,6 +236,9 @@ dzn_buffer_marker_supported(const struct dzn_physical_device *pdev)
+ 
+    for (uint32_t i = 0; i < pdev->queue_family_count; i++) {
+       D3D12_COMMAND_LIST_SUPPORT_FLAGS type_flag;
++      /* The copy family takes buffer copies only. */
++      if (pdev->queue_families[i].desc.Type == D3D12_COMMAND_LIST_TYPE_COPY)
++         continue;
+       switch (pdev->queue_families[i].desc.Type) {
+       case D3D12_COMMAND_LIST_TYPE_DIRECT:
+          type_flag = D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT;
+@@ -836,6 +839,12 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
     ID3D12Device1_CheckFeatureSupport(pdev->dev, D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT,
        &pdev->gpuva_support, sizeof(pdev->gpuva_support));
     dzn_physical_device_get_options(pdev, 0, D3D12_FEATURE_D3D12_OPTIONS, &pdev->options, sizeof(pdev->options));
@@ -745,7 +788,29 @@ index 23fa521..cf5f6d2 100644
     dzn_physical_device_get_options(pdev, 1, D3D12_FEATURE_D3D12_OPTIONS1, &pdev->options1, sizeof(pdev->options1));
     dzn_physical_device_get_options(pdev, 2, D3D12_FEATURE_D3D12_OPTIONS2, &pdev->options2, sizeof(pdev->options2));
     dzn_physical_device_get_options(pdev, 3, D3D12_FEATURE_D3D12_OPTIONS3, &pdev->options3, sizeof(pdev->options3));
-@@ -1398,6 +1404,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
+@@ -905,6 +914,21 @@ dzn_physical_device_cache_caps(struct dzn_physical_device *pdev)
+       },
+    };
+ 
++   /* The copy engine: small buffer copies that must not wait behind the draws, as they do on a second
++    * direct queue (the GPU has one engine for those). vkCmdCopyBuffer and barriers, which do nothing
++    * there: the queue's fence is what the reader waits for. */
++   pdev->queue_families[pdev->queue_family_count++] = (struct dzn_queue_family) {
++      .props = {
++         .queueFlags = VK_QUEUE_TRANSFER_BIT,
++         .queueCount = 1,
++         .timestampValidBits = 0,
++         .minImageTransferGranularity = { 0, 0, 0 },
++      },
++      .desc = {
++         .Type = D3D12_COMMAND_LIST_TYPE_COPY,
++      },
++   };
++
+    assert(pdev->queue_family_count <= ARRAY_SIZE(pdev->queue_families));
+ 
+    D3D12_COMMAND_QUEUE_DESC queue_desc = {
+@@ -1398,6 +1422,13 @@ dzn_physical_device_get_api_version(const struct dzn_physical_device *pdev)
         pdev->options14.IndependentFrontAndBackStencilRefMaskSupported)
        return DZN_API_VERSION;
  
@@ -759,7 +824,7 @@ index 23fa521..cf5f6d2 100644
     return VK_MAKE_VERSION(1, 2, VK_HEADER_VERSION);
  }
  
-@@ -2778,6 +2791,7 @@ dzn_instance_create(const VkInstanceCreateInfo *pCreateInfo,
+@@ -2778,6 +2809,7 @@ dzn_instance_create(const VkInstanceCreateInfo *pCreateInfo,
  
  #ifndef _XBOX_UWP
     instance->factory = try_create_device_factory(instance->d3d12_mod);
@@ -767,7 +832,7 @@ index 23fa521..cf5f6d2 100644
     if (instance->debug_flags & DZN_DEBUG_D3D12)
        d3d12_enable_debug_layer(instance->d3d12_mod, instance->factory);
     if (instance->debug_flags & DZN_DEBUG_GBV)
-@@ -3058,7 +3072,11 @@ dzn_queue_submit(struct vk_queue *q,
+@@ -3058,7 +3090,11 @@ dzn_queue_submit(struct vk_queue *q,
     }
  
     for (uint32_t i = 0; i < info->command_buffer_count; i++)
@@ -779,7 +844,7 @@ index 23fa521..cf5f6d2 100644
  
     for (uint32_t i = 0; i < info->command_buffer_count; i++) {
        struct dzn_cmd_buffer* cmd_buffer =
-@@ -3313,6 +3331,11 @@ dzn_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
+@@ -3313,6 +3349,11 @@ dzn_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
     return VK_SUCCESS;
  }
  
@@ -791,7 +856,7 @@ index 23fa521..cf5f6d2 100644
  static void
  dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllocator)
  {
-@@ -3328,6 +3351,18 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
+@@ -3328,6 +3369,18 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
        dzn_queue_finish(queue);
     }
  
@@ -810,7 +875,7 @@ index 23fa521..cf5f6d2 100644
     dzn_device_query_finish(device);
     dzn_meta_finish(device);
     dzn_device_internal_buf_pool_finish(device);
-@@ -3357,6 +3392,11 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
+@@ -3357,6 +3410,11 @@ dzn_device_destroy(struct dzn_device *device, const VkAllocationCallbacks *pAllo
     if (device->dev13)
        ID3D12Device1_Release(device->dev13);
  
@@ -822,7 +887,7 @@ index 23fa521..cf5f6d2 100644
     mtx_destroy(&device->descriptor_update_lock);
     vk_device_finish(&device->vk);
     vk_free2(&instance->vk.alloc, pAllocator, device);
-@@ -3452,8 +3492,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3452,8 +3510,12 @@ dzn_device_create(struct dzn_physical_device *pdev,
        vk_free2(&pdev->vk.instance->alloc, pAllocator, device);
        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
@@ -835,7 +900,7 @@ index 23fa521..cf5f6d2 100644
  
     /* Must be done after vk_device_init() because this function memset(0) the
      * whole struct.
-@@ -3614,6 +3658,29 @@ dzn_device_create(struct dzn_physical_device *pdev,
+@@ -3614,6 +3676,29 @@ dzn_device_create(struct dzn_physical_device *pdev,
        }
     }
  
@@ -865,7 +930,7 @@ index 23fa521..cf5f6d2 100644
     simple_mtx_init(&device->internal_buf_pool.lock, mtx_plain);
     for (uint32_t b = 0; b < ARRAY_SIZE(device->internal_buf_pool.bufs); b++)
        list_inithead(&device->internal_buf_pool.bufs[b]);
-@@ -3796,6 +3863,93 @@ dzn_device_memory_emit_address_binding_report(
+@@ -3796,6 +3881,93 @@ dzn_device_memory_emit_address_binding_report(
                               base_address, size, type);
  }
  
@@ -959,7 +1024,7 @@ index 23fa521..cf5f6d2 100644
  static void
  dzn_device_memory_destroy(struct dzn_device_memory *mem,
                            const VkAllocationCallbacks *pAllocator)
-@@ -3821,6 +3975,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
+@@ -3821,6 +3993,10 @@ dzn_device_memory_destroy(struct dzn_device_memory *mem,
     if (mem->map_res)
        ID3D12Resource_Release(mem->map_res);
  
@@ -970,7 +1035,7 @@ index 23fa521..cf5f6d2 100644
     if (mem->heap)
        ID3D12Heap_Release(mem->heap);
  
-@@ -4050,6 +4208,23 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4050,6 +4226,23 @@ dzn_device_memory_create(struct dzn_device *device,
  
     VkResult error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     HRESULT allocation_hr = S_OK;
@@ -994,7 +1059,7 @@ index 23fa521..cf5f6d2 100644
  
  #ifdef _WIN32
     HANDLE handle_from_name = NULL;
-@@ -4140,6 +4315,10 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4140,6 +4333,10 @@ dzn_device_memory_create(struct dzn_device *device,
               desc.Properties.MemoryPoolPreference != heap_desc.Properties.MemoryPoolPreference)
              goto cleanup;
        }
@@ -1005,7 +1070,7 @@ index 23fa521..cf5f6d2 100644
     } else if (image) {
        if (device->dev10 && image->castable_format_count > 0) {
           D3D12_RESOURCE_DESC1 desc = {
-@@ -4251,6 +4430,14 @@ dzn_device_memory_create(struct dzn_device *device,
+@@ -4251,6 +4448,14 @@ dzn_device_memory_create(struct dzn_device *device,
     return VK_SUCCESS;
  
  cleanup:
@@ -1020,7 +1085,7 @@ index 23fa521..cf5f6d2 100644
     if (FAILED(allocation_hr)) {
        _debug_printf("Dozen allocation failed HRESULT=0x%08x bytes=%llu memoryType=%u "
                      "heapFlags=0x%x imageFormat=%u resourceFlags=0x%x\n",
-@@ -4846,8 +5033,18 @@ bool
+@@ -4846,8 +5051,18 @@ bool
  dzn_buffer_supports_region_copy(struct dzn_physical_device *pdev,
                                  const D3D12_TEXTURE_COPY_LOCATION *loc)
  {
@@ -2021,9 +2086,18 @@ index 548393b..4a3a99a 100644
        goto out;
  
 diff --git a/src/microsoft/vulkan/dzn_private.h b/src/microsoft/vulkan/dzn_private.h
-index 1a0c087..39d98c7 100644
+index 1a0c087..8aeb8e2 100644
 --- a/src/microsoft/vulkan/dzn_private.h
 +++ b/src/microsoft/vulkan/dzn_private.h
+@@ -205,7 +205,7 @@ dzn_meta_blits_get_context(struct dzn_device *device,
+                            const struct dzn_meta_blit_key *key);
+ 
+ #define MAX_SYNC_TYPES 3
+-#define MAX_QUEUE_FAMILIES 2
++#define MAX_QUEUE_FAMILIES 3
+ 
+ struct dzn_physical_device {
+    struct vk_physical_device vk;
 @@ -286,6 +286,12 @@ d3d12_get_serialize_root_sig(struct util_dl_library *d3d12_mod);
  void
  d3d12_enable_debug_layer(struct util_dl_library *d3d12_mod, ID3D12DeviceFactory *factory);

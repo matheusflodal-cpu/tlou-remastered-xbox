@@ -522,10 +522,15 @@ static uint64_t uwp_backing_read_shared(uintptr_t address,unsigned char *dest,ui
                 if(uwp_lock_parts()) {
                     // Not with the lock: who wants it alone waits for its readers, and all others behind him.
                     // The caller's hold on the region table keeps the pages; one used meanwhile is read again.
-                    unsigned seen[UWP_READ_RUN];
-                    for(uint64_t i=0;i<pages;++i) seen[i]=uwp_physical[first/PAGE+i].version;
+                    unsigned seen[UWP_READ_RUN]; uint64_t bytes[UWP_READ_RUN];
+                    for(uint64_t i=0;i<pages;++i) { seen[i]=uwp_physical[first/PAGE+i].version; bytes[i]=uwp_physical[first/PAGE+i].stored; }
                     uwp_unlock_shared();
-                    int good=uwp_swap_read(first,bounce,pages*PAGE);
+                    // Pages that left a moment ago are still in memory (guest_pool.inc): all of them, or the file.
+                    uint64_t here=0;
+                    while(here<pages && uwp_pool_has(first/PAGE+here,bytes[here])) ++here;
+                    int good=here==pages;
+                    for(uint64_t i=0;good && i<pages;++i) good=uwp_pool_load(first/PAGE+i,bytes[i],bounce+i*PAGE);
+                    if(!good) good=uwp_swap_read(first,bounce,pages*PAGE);
                     uwp_lock_shared();
                     for(uint64_t i=0;i<pages;++i) {
                         const UwpPhysical *q=&uwp_physical[first/PAGE+i];

@@ -712,6 +712,31 @@ bool Instance::CreateDevice() {
                     sparse_queue_family_index, queue_family_index);
     }
 
+    // A queue of the copy engine for the small urgent copies: another queue of the graphics family takes
+    // turns with the frame's draws (1-7 ms a copy on the Xbox, for which the game stood still).
+    copy_queue_family_index = queue_family_index;
+#ifdef GOW3_UWP
+    {
+        const char* env = std::getenv("GOW3_COPY_ENGINE");
+        for (u32 i = 0; !(env && env[0] == '0') && i < family_properties.size(); ++i) {
+            if (family_properties[i].queueCount && i != sparse_queue_family_index &&
+                family_properties[i].queueFlags == vk::QueueFlags{vk::QueueFlagBits::eTransfer}) {
+                copy_queue_family_index = i;
+                queue_infos.push_back(vk::DeviceQueueCreateInfo{
+                    .queueFamilyIndex = i,
+                    .queueCount = 1,
+                    .pQueuePriorities = queue_priorities.data(),
+                });
+                break;
+            }
+        }
+        std::printf("GPU: urgent copies on %s\n",
+                    copy_queue_family_index != queue_family_index
+                        ? "the copy engine's queue (GOW3_COPY_ENGINE=0: a graphics queue)"
+                        : "a second graphics queue");
+    }
+#endif
+
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
     vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
     vk13_features = feature_chain.get<vk::PhysicalDeviceVulkan13Features>();
@@ -993,7 +1018,9 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, queue_count > 2 ? 2 : 0);
-    if (queue_count > 1) {
+    if (copy_queue_family_index != queue_family_index) {
+        copy_queue = device->getQueue(copy_queue_family_index, 0);
+    } else if (queue_count > 1) {
         copy_queue = device->getQueue(queue_family_index, 1);
     }
     std::printf("GPU: presents on %s\n",

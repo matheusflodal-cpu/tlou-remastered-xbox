@@ -352,6 +352,13 @@ static int uwp_swap_selftest(void) {
     if(ranged) { printf("STOP: swap ranges %d\n",ranged); return 90; }
     if(uwp_swap_views || uwp_swap_disk_pages || uwp_swap_frame_count) return 82;
     uwp_swap_view_limit=old_limit;
+    // The reserve of pages that just left: used all along, never wrong, and gone when memory is asked for.
+    uwp_pool_report();
+    const uint64_t pooled=uwp_pool_bytes,really=uwp_app_really_free();
+    if(!uwp_pool_hits || uwp_pool_bad || !pooled) { printf("STOP: page reserve\n"); return 92; }
+    runtime_memory_need(really+pooled);
+    if(uwp_pool_bytes || uwp_app_really_free()+(UINT64_C(16)<<20)<really+pooled) { printf("STOP: page reserve kept %" PRIu64 " MiB\n",uwp_pool_bytes>>20); return 93; }
+    puts("PASS: pages that just left come back from memory, which is given back when it is needed");
     puts("PASS: disk eviction releases private commit and restores all 64 MiB byte patterns");
     puts("PASS: bounded mapped window, checksummed page-in, concurrent readers during eviction");
     puts("PASS: guest file I/O spans a paged range larger than the resident window");
